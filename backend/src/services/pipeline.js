@@ -393,6 +393,21 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
   if (conversation?.source_channel === 'instagram') {
     history = await require('./instagram-quotes').loadInstagramQuotes(getPool(), orgId, conversationId, history);
   }
+  const lastOutbound = history.findLast(message => message.direction === 'outbound');
+  const latestOrderUpdate = /^Actualizamos tu pedido #DR-\d+:/imu.test(String(lastOutbound?.content || ''));
+  if (latestOrderUpdate
+      && (orderInputPolicy.isBareAffirmative(userMessage)
+        || /^as[ií] es(?:[,.! ]+(?:muchas )?gracias)?[.! ]*$/iu.test(String(userMessage || '').trim()))) {
+    if (conversation.pipeline_state === 'collecting_order') {
+      const draft = await db.getOrderDraft(conversationId);
+      if (!draft?.editing_order_id && !draft?.additional_order_for_id) {
+        await db.updatePipelineState(conversationId, 'done', {});
+        return { response: null, skipped: true, newState: 'done', reason: 'ORDER_UPDATE_ACKNOWLEDGED' };
+      }
+    } else {
+      return { response: null, skipped: true, reason: 'ORDER_UPDATE_ACKNOWLEDGED' };
+    }
+  }
   if ((conversation?.source_channel || 'whatsapp') === 'whatsapp') {
     try {
       const photo = await require('./product-media').photoTurn({
@@ -2959,8 +2974,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   }
   // Una fecha relativa o de calendario escrita ahora siempre gana. Un día de
   // semana aislado no reemplaza una fecha ya acordada en turnos anteriores.
-  if (explicitDelivery.date && (!updatedDraft.delivery_date || explicitDelivery.source !== 'weekday')) {
+  if (explicitDelivery.date && (explicitDelivery.ignoredAddressDate
+      || !updatedDraft.delivery_date || explicitDelivery.source !== 'weekday')) {
     updatedDraft.delivery_date = explicitDelivery.date;
+  } else if (explicitDelivery.ignoredAddressDate) {
+    if (orderDraft.delivery_date) updatedDraft.delivery_date = orderDraft.delivery_date;
+    else delete updatedDraft.delivery_date;
   }
   const todayForOrder = todayISOChile(orderNow);
   const requestedDeliveryDate = toISODate(updatedDraft.delivery_date);
