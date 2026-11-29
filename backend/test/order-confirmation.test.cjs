@@ -339,6 +339,46 @@ test('SALIR registra la baja y borra el borrador antes del turno de IA', async (
   assert.equal(calls.claims, 0);
 });
 
+test('responder Así es al aviso de actualización cierra el borrador anterior aun sin pedido activo', async () => {
+  const { pipeline, calls } = fixture({ history: [
+    { direction: 'outbound', content: '¿Todo correcto con el borrador?' },
+    { direction: 'outbound', content: 'Hola 👋\nActualizamos tu pedido #DR-812:\nDirección: Calle de prueba 123' },
+    { direction: 'inbound', content: 'Así es' },
+  ] });
+  const result = await pipeline.processMessage(7, 91, 'Así es');
+  assert.equal(result.reason, 'ORDER_UPDATE_ACKNOWLEDGED');
+  assert.equal(result.response, null);
+  assert.equal(calls.states[0][1], 'done');
+  assert.equal(Object.keys(calls.states[0][2]).length, 0);
+  assert.equal(calls.claims, 0);
+  assert.equal(calls.extractions, 0);
+});
+
+test('un aviso anterior no consume la confirmación del resumen de una compra nueva', async () => {
+  const { pipeline, calls } = fixture({ history: [
+    { direction: 'outbound', content: 'Actualizamos tu pedido #DR-811:\nDirección: Calle de prueba 101' },
+    { direction: 'outbound', content: 'Revisa el resumen antes de crear tu pedido:\n\n📦 1x Huevos XL cafés · Bandeja de 30 — $12.990\n💰 Total: $12.990\n¿Todo correcto?' },
+  ] });
+  const result = await pipeline.processMessage(7, 91, 'Sí, todo correcto');
+  assert.equal(result.orderCreated?.orderId, 812);
+  assert.equal(calls.orders.length, 1);
+});
+
+test('el resumen ignora la fecha confundida por el extractor y conserva una fecha acordada', async () => {
+  for (const previousDate of [undefined, '2099-12-02']) {
+    const { pipeline, calls } = fixture({
+      history: [],
+      draft: { ...draft(), delivery_date: previousDate },
+      extract: previous => ({ ...previous, address: 'Av. 18 de Septiembre 123', delivery_date: '2099-09-18' }),
+    });
+    const result = await pipeline.processMessage(7, 91, 'Avda 18 de Septiembre n° 123, La Serena', null,
+      { now: new Date('2099-11-25T10:00:00Z') });
+    assert.doesNotMatch(result.response, /2099-09-18/);
+    if (previousDate) assert.match(result.response, /2099-12-02/);
+    assert.equal(calls.claims, 0);
+  }
+});
+
 test('el rechazo claro descarta el borrador, incluso con pedidos existentes', async () => {
   for (const message of ['no necesito huevos porque están muy caros', 'NO QUIERO HUEVOS NI HACER PEDIDO..', 'No gracias\nSaludos']) {
     const { pipeline, calls } = fixture({ activeOrder: { id: 812 } });

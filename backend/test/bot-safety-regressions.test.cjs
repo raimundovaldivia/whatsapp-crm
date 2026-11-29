@@ -30,3 +30,15 @@ test('resuelve fechas explícitas en horario de negocio y detecta contradiccione
   assert.equal(conflict.conflict, true);
   assert.equal(conflict.date, null);
 });
+
+test('una calle con nombre de fecha no se convierte en fecha de despacho', () => {
+  const today = '2026-11-25';
+  for (const input of ['Avda 18 de septiembre n° 4363, La Serena', 'Pje. 21 de Mayo 55', 'Mi dirección es 12 de Octubre 123']) {
+    const result = businessDate.resolveExplicitDeliveryDate(input, today);
+    assert.equal(result.date, null, input);
+    assert.equal(result.ignoredAddressDate, true, input);
+  }
+  assert.equal(businessDate.resolveExplicitDeliveryDate('Av. 18 de Septiembre 4363, para mañana', today).date, '2026-11-26');
+  assert.equal(businessDate.resolveExplicitDeliveryDate('Entregar el 1 de diciembre en Av. 18 de Septiembre 4363', today).date, '2026-12-01');
+  assert.equal(businessDate.resolveExplicitDeliveryDate('Para el 18 de septiembre de 2027', today).date, '2027-09-18');
+});
