@@ -21,6 +21,28 @@ function isLikelyAutomaticReply(value) {
   return HIGH_CONFIDENCE_AUTOREPLY_PATTERNS.some(pattern => pattern.test(text));
 }
 
+function isMarketingOptOut(value) {
+  return String(value || '').split(/\r?\n/).some(line => {
+    const text = normalizeInboundText(line).replace(/^[¡!]+|[.!]+$/g, '').trim();
+    return /^(?:salir|baja|stop|unsubscribe|eliminame)(?:[, ]+(?:por favor|gracias))?$/.test(text)
+      || /\b(?:dame|denme|darme) de baja\b/.test(text)
+      || /\bno (?:quiero|deseo) (?:recibir )?(?:mas )?(?:mensajes?|avisos?|noticias|publicidad|promociones|mas info)\b/.test(text)
+      || /\bno me (?:escribas?|escriban|mandes?|manden|envies?|envien|molestes?|molesten)(?: mas| (?:mensajes|avisos|publicidad|promociones)|[.!]*$)\b/.test(text)
+      || /\b(?:no me contacten?|dejar de recibir (?:mensajes|avisos|publicidad|promociones)|(?:sacame|saquenme|eliminame|eliminenme) de (?:la|su) lista)\b/.test(text);
+  });
+}
+
+function isPurchaseDecline(value) {
+  const text = normalizeInboundText(String(value || '').replace(/\r?\n/g, '; '));
+  // Si el cliente propone un cambio o hace una pregunta, el pedido sigue abierto.
+  if (/[?¿]/u.test(text)
+    || /\b(?:pero|sino|en vez|mejor|solo|solamente|excepto|a menos que|si (?:hay|tienen|pueden))\b/u.test(text)
+    || /(?:[,.;]|\by\b)\s*(?:si\s+)?(?:quiero|necesito|mandame|enviame|agregame)\b/u.test(text)) return false;
+  return String(value || '').split(/\r?\n/).map(normalizeInboundText).some(line =>
+    TERMINAL_DECLINE_PATTERNS.some(pattern => pattern.test(line))
+    || /^(?:no[, ]+)?(?:ya )?no (?:quiero|necesito|deseo|voy a querer) (?:mas )?(?:(?:hacer|crear|confirmar|realizar) (?:un |el |ningun )?pedido|(?:el |este |ningun )?pedido|huevitos|huevos|nada)(?:[,.! ]*$| +(?:ni\b|por ahora\b|porque\b|gracias\b))/u.test(line));
+}
+
 function isGiftedStockReply(value) {
   const text = normalizeInboundText(value);
   return /\bme\s+(regalaron|dieron|trajeron)\b.{0,80}\b(huev|producto|mercaderia|mercancia|comida)/.test(text);
@@ -115,6 +137,8 @@ module.exports = {
   isInternalSilenceResponse,
   normalizeInboundText,
   isLikelyAutomaticReply,
+  isMarketingOptOut,
+  isPurchaseDecline,
   isGiftedStockReply,
   isBareLinkMessage,
   isNoResponseNeeded,

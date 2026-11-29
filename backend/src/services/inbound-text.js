@@ -4,6 +4,7 @@ const { resumeDivaOnInbound } = require('./conversation-mode');
 const { notifyAdminHumanPendingReply } = require('./notifications');
 const provider = require('./whatsapp-provider');
 const { isTerminalConversationReply } = require('./inbound-message-policy');
+const { recordMarketingOptOut } = require('./marketing-opt-out');
 const deliveryInboundNotifications = require('./delivery-inbound-notifications');
 const pipelineOutbound = require('./pipeline-outbound');
 const { notifyAdmin } = require('./admin-notify');
@@ -22,6 +23,7 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
     mediaId: parsed.mediaId || null,
   });
   if (!savedMsg) return;
+  const optedOut = await recordMarketingOptOut(db, org.id, conversation, parsed.text);
 
   if (parsed.attribution) {
     await db.saveWhatsappAttribution({
@@ -49,6 +51,7 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
 
   let updatedConv = await db.getConversationById(conversation.id);
   io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: savedMsg, conversation: updatedConv });
+  if (optedOut) return;
   if (typeof deliveryInboundNotifications.notifyAssignedDriversForInbound === 'function') {
     deliveryInboundNotifications.notifyAssignedDriversForInbound(org.id, updatedConv, parsed.text).catch(() => {});
   }

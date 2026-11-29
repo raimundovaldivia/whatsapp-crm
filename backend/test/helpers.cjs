@@ -14,6 +14,9 @@ function load(file, deps = {}, extra = {}) {
         database.getSetting ||= async () => null;
         return database;
       }
+      if (name.endsWith('/inbound-message-policy')) {
+        return { ...require(path.join(root, 'src/services/inbound-message-policy.js')), ...deps[name] };
+      }
       if (Object.hasOwn(deps, name)) return deps[name];
       if (name.endsWith('/order-notices')) {
         const database = { getOrgById: async () => ({ slug: 'test-store' }), ...deps['../db/database'] };
@@ -38,7 +41,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === './pipeline-outbound') return load('src/services/pipeline-outbound.js', deps, extra);
       if (name === './outbound-text-policy') return require(path.join(root, 'src/services/outbound-text-policy.js'));
       if (name === './outbound-policy') return require(path.join(root, 'src/services/outbound-policy.js'));
-      if (name === './inbound-message-policy' || name === '../services/inbound-message-policy') return require(path.join(root, 'src/services/inbound-message-policy.js'));
+      if (name.endsWith('/marketing-opt-out')) return require(path.join(root, 'src/services/marketing-opt-out.js'));
       if (name === './payment-proof-reply' || name === '../services/payment-proof-reply') return require(path.join(root, 'src/services/payment-proof-reply.js'));
       if (name === './order-creation-policy') return require(path.join(root, 'src/services/order-creation-policy.js'));
       if (name === './order-input-policy' || name === '../order-input-policy') return require(path.join(root, 'src/services/order-input-policy.js'));

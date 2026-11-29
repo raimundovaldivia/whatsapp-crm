@@ -1,5 +1,6 @@
 const pricing = require('./order-pricing');
 const { parseConfirmedSummary } = require('./order-quote');
+const { isMarketingOptOut, isPurchaseDecline } = require('./inbound-message-policy');
 
 const key = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -76,7 +77,11 @@ function matchesReview(previous, current, priced, history = []) {
   // mensaje saliente debe ser el resumen, con los mismos productos y total.
   // Solo nuestras aclaraciones de cierre pueden interponerse. Una pregunta
   // distinta, una campaña o una intervención humana invalidan este contexto.
-  const lastOutbound = [...history].reverse().find(m => m.direction === 'outbound' && !isReviewFollowup(m.content));
+  const reviewIndex = history.findLastIndex(m => m.direction === 'outbound' && !isReviewFollowup(m.content));
+  const lastOutbound = history[reviewIndex];
+  if (history.slice(reviewIndex + 1).some(m => m.direction === 'inbound'
+      && (isMarketingOptOut(m.content) || isPurchaseDecline(m.content)
+        || /^(?:no|nop|nope)[.!]*$/i.test(String(m.content || '').trim())))) return false;
   if (previous._reviewed_order) {
     return Boolean(lastOutbound && /todo correcto/i.test(lastOutbound.content)
       && key(lastOutbound.content).includes(key(pricing.summaryBlock(priced))));

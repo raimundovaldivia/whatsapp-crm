@@ -2709,6 +2709,13 @@ async function sendBulk(req, res) {
     let acceptedByProvider = false;
     let acceptedMessageId = null;
     try {
+      const contact = await db.getContact(req.orgId, item.phone);
+      if (contact?.opt_out) {
+        const reason = 'Contacto dado de baja';
+        await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });
+        results.push({ phone: item.phone, success: false, skipped: true, error: reason });
+        continue;
+      }
       if (excludeOrdersThisWeek && await require('../services/broadcast-resume').hasOrderThisWeek(getPool(), req.orgId, item.phone)) {
         const reason = 'Hizo un pedido esta semana (hora de Chile)';
         await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });
@@ -2717,12 +2724,6 @@ async function sendBulk(req, res) {
       }
       const isTemplate = !!item.templateName && !direct;
       if (direct) {
-        const contact = await db.getContact(req.orgId, item.phone);
-        if (contact?.opt_out) {
-          await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: 'Contacto dado de baja' });
-          results.push({ phone: item.phone, success: false, skipped: true, error: 'Contacto dado de baja' });
-          continue;
-        }
         if (!String(item.templateName ? item.previewText || '' : item.message || '').trim()) throw new Error('El mensaje directo está vacío');
         // A queued offer can expire after approval while earlier recipients are sent.
         // Check again even when its draft was already persisted at campaign start.

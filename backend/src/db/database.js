@@ -2638,6 +2638,15 @@ async function updateContactClientType(orgId, phone, clientType) {
 async function setContactOptOut(orgId, phone, value) {
   phone = normalizePhone(phone);
   if (!phone) return null;
+  if (value) {
+    return queryOne(
+      `INSERT INTO contacts (organization_id, phone, opt_out, updated_at)
+       VALUES ($1, $2, TRUE, NOW())
+       ON CONFLICT (organization_id, phone) DO UPDATE SET opt_out = TRUE, updated_at = NOW()
+       RETURNING *`,
+      [orgId, phone],
+    );
+  }
   await pool.query(
     `UPDATE contacts SET opt_out = $3, updated_at = NOW()
      WHERE organization_id = $1 AND phone = $2`,
