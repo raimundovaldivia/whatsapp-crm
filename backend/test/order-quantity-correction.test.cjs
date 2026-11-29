@@ -135,7 +135,7 @@ test('una consulta por pallet se deriva sin mostrar precios empresa ni llamar cl
   assert.equal(f.mode(), 'coordinating');
   assert.equal(f.state(), 'interested');
   assert.equal(result.switchToHuman, true);
-  assert.match(result.response, /equipo comercial/i);
+  assert.match(result.response, /paso tu cotización mayorista al equipo/i);
   assert.doesNotMatch(result.response, /\$\s*\d/);
   assert.match(result.adminNotice, /Consulta mayorista/i);
 });
