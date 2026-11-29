@@ -1,5 +1,111 @@
 .payment-account__summary::-webkit-details-marker { display: none; }
 
+.payment-accounts {
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.payment-accounts :is(button, input, select) {
+  font: inherit;
+}
+
+.payment-accounts button:disabled {
+  opacity: .6;
+}
+
+.payment-accounts__name {
+  font-size: 16px;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.payment-accounts__detail {
+  font-size: 13px;
+}
+
+.payment-account__metric small {
+  font-size: 13px;
+}
+
+.payment-account__order {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.payment-accounts__checkbox {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  accent-color: var(--accounts-accent);
+  cursor: pointer;
+}
+
+.payment-account__order > svg:first-of-type {
+  margin-inline-start: 28px;
+}
+
+.payment-account__order > input + svg {
+  margin-inline-start: 0;
+}
+
+.payment-accounts__selection {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid;
+  border-radius: 8px;
+}
+
+.payment-accounts__selection strong {
+  margin-inline-end: auto;
+}
+
+.payment-accounts__confirm {
+  box-sizing: border-box;
+  width: min(520px, 92vw);
+  max-height: 85vh;
+  margin: auto;
+  overflow: auto;
+  padding: 20px;
+  border: 1px solid;
+  border-radius: 12px;
+}
+
+.payment-accounts__confirm::backdrop {
+  background: rgb(0 0 0 / 65%);
+}
+
+.payment-accounts__confirm h3 {
+  margin-top: 0;
+}
+
+.payment-accounts__confirm ul {
+  max-height: 46vh;
+  overflow: auto;
+  padding-inline-start: 20px;
+}
+
+.payment-accounts__confirm li {
+  margin-block: 6px;
+}
+
+.payment-accounts__confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 @media (max-width: 760px) {
   .payment-accounts {
     padding: 12px !important;
@@ -31,5 +137,5 @@
   }
 }
 
-.payment-accounts__orders th, .payment-accounts__orders td { padding: 12px; text-align: left; font-size: 12px; }
-.payment-accounts__orders th { white-space: nowrap; font-size: 11px; }
+.payment-accounts__orders th, .payment-accounts__orders td { padding: 12px; text-align: left; font-size: 15px; }
+.payment-accounts__orders th { white-space: nowrap; font-size: 14px; }
