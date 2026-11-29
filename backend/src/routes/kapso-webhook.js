@@ -16,6 +16,7 @@ const router         = express.Router();
 const db             = require('../db/database');
 const kapsoService   = require('../services/kapso-whatsapp');
 const pipeline       = require('../services/pipeline');
+const { recordMarketingOptOut } = require('../services/marketing-opt-out');
 const { notifyAdminHandoff, notifyAdminHumanPendingReply, notifyAgentsNewMessage, notifyAgentsPayment } = require('../services/notifications');
 const secretary = require('../services/admin-secretary');
 const { analyzePaymentProof }   = require('../services/analyzePaymentProof');
@@ -275,11 +276,13 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
 
     await db.updateConversationLastMessage(conversation.id, parsed.text, true);
     await db.updateLastInbound(conversation.id);
+    const optedOut = await recordMarketingOptOut(db, org.id, conversation, parsed.text);
     await service.markAsRead(parsed.messageId, whatsappConfig);
 
     // 3. Emitir al CRM en tiempo real (el mensaje siempre aparece inmediatamente)
     const updatedConv = await db.getConversationById(conversation.id);
     io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: savedMsg, conversation: updatedConv });
+    if (optedOut) return;
 
     // 3b. Notificar a agentes con new_messages habilitado (sin await para no bloquear)
     notifyAgentsNewMessage(org.id, updatedConv, parsed.text).catch(() => {});

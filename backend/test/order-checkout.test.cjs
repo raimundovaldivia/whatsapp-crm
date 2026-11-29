@@ -7,6 +7,15 @@ const draft = { customer_name: 'Cliente Prueba', address: 'Plaza de Armas s/n', 
 const priced = { items: [{ name: 'Huevos XL', quantity: 1, price: 11990 }], total: 11990 };
 const history = [{ direction: 'outbound', content: checkout.reviewReply(draft, priced) }];
 
+test('un rechazo posterior invalida el resumen aunque el siguiente mensaje diga OK', () => {
+  for (const content of ['SALIR', 'No.', 'NO QUIERO HUEVOS NI HACER PEDIDO', 'no necesito huevos porque están muy caros']) {
+    const events = [...history, { direction: 'inbound', content }, { direction: 'inbound', content: 'OK' }];
+    assert.equal(checkout.matchesReview(draft, draft, priced, events), false, content);
+    assert.equal(checkout.matchesReview({ ...draft, _reviewed_order: checkout.signature(draft, priced) }, draft, priced, events), false, content);
+    assert.equal(checkout.matchesReview(draft, draft, priced, [...events, ...history]), true, content);
+  }
+});
+
 test('separa solo las comunas completas repetidas al final de la dirección', () => {
   const cases = [
     ['Plaza de Armas s/n, La Serena, LA SERENA', 'La Serena', 'Plaza de Armas s/n'],

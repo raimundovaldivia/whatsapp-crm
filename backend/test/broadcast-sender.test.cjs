@@ -117,6 +117,30 @@ test('direct route never falls back to Kapso, enforces opt-out and pauses before
   assert.equal(sends, 4);
 });
 
+test('una plantilla de campaña omite a un contacto que pidió la baja', async () => {
+  const router = load('src/routes/reengagement.js', {
+    '@anthropic-ai/sdk': class Anthropic {},
+    '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    '../db/database': {
+      normalizePhone: phone => phone,
+      getWhatsappConfig: async () => ({ provider: 'kapso' }),
+      getContact: async (orgId, phone) => {
+        assert.equal(orgId, 7);
+        assert.equal(phone, '56912345678');
+        return { opt_out: true };
+      },
+    },
+    '../services/commercial': { permitted: async () => true },
+    '../services/kapso-whatsapp': { sendTemplate: () => assert.fail('Contacto dado de baja') },
+  });
+  const res = response();
+  await handler(router.router || router, 'post', '/send-bulk')({
+    orgId: 7, body: { items: [{ phone: '56912345678', templateName: 'promo', force: true }] },
+  }, res);
+  assert.equal(res.body.results[0].skipped, true);
+  assert.equal(res.body.results[0].error, 'Contacto dado de baja');
+});
+
 test('history restores exact Evolution text into the original channel without resending', async () => {
   const saved = [], channels = [];
   const router = load('src/routes/reengagement.js', {

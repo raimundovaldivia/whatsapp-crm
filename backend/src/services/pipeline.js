@@ -24,6 +24,7 @@ const keywordOffers = require('./instagram-keyword-offers');
 const campaignOffersStore = require('./campaign-offers-store');
 const { isFutureOrderIntent, isSoftFutureIntent, extractScheduledOrderData, formatDateEs } = require('./scheduled-orders');
 const inboundPolicy = require('./inbound-message-policy');
+const { recordMarketingOptOut } = require('./marketing-opt-out');
 const outboundPolicy = require('./outbound-text-policy');
 const orderInputPolicy = require('./order-input-policy');
 const { requestsAdditionalOrder } = require('./order-creation-policy');
@@ -334,6 +335,12 @@ async function resolveSalesProfile(orgId, conversation) {
 }
 
 async function processMessageInternal(orgId, conversationId, userMessage, log = null, options = {}) {
+  if (inboundPolicy.isMarketingOptOut(userMessage)) {
+    const conversation = await db.getConversationById(conversationId, orgId);
+    if (await recordMarketingOptOut(db, orgId, conversation, userMessage)) {
+      return { response: null, skipped: true, newState: 'opted_out', reason: 'MARKETING_OPT_OUT' };
+    }
+  }
   try { await require('./commercial').consumeBotTurn(orgId); }
   catch(error) {
     if (![403,429].includes(error.status)) throw error;
@@ -343,6 +350,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
   const noop = { step:()=>{}, context:()=>{}, intent:()=>{}, escalation:()=>{}, agent:()=>{}, error:()=>{} };
   const L = log || noop;
   const conversation = await db.getConversationById(conversationId, orgId);
+  if (!conversation) return { response: null, skipped: true, reason: 'CONVERSATION_NOT_FOUND' };
   const { funnel: salesFunnel, lastPurchase } = await resolveSalesProfile(orgId, conversation);
   L.step('sales_funnel', salesFunnel);
   const requestedNow = options.now ? new Date(options.now) : null;
@@ -368,6 +376,17 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
       agentType: 'orchestrator',
       newState: conversation?.pipeline_state || 'exploring',
       switchToHuman: false,
+    };
+  }
+  if (['collecting_order', 'interested', 'template_sent', 'opted_out'].includes(conversation.pipeline_state)
+      && inboundPolicy.isPurchaseDecline(userMessage)) {
+    if (conversation.pipeline_state === 'opted_out') {
+      return { response: null, skipped: true, newState: 'opted_out', reason: 'PURCHASE_DECLINED' };
+    }
+    await db.updatePipelineState(conversationId, 'exploring', {});
+    return {
+      response: 'Entendido, gracias por avisarnos.',
+      agentType: 'orchestrator', newState: 'exploring', reason: 'PURCHASE_DECLINED',
     };
   }
   let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16);
@@ -1317,30 +1336,6 @@ REGLAS ABSOLUTAS:
     // Resetear estado para que la conversación continúe normalmente
     await db.updatePipelineState(conversationId, 'interested');
     console.log(`[Pipeline] 🔥 Template reply detectado (${templateName}) — modo warm lead`);
-  }
-
-  // ── Opt-out automático: cliente pide darse de baja ──────────────────
-  // Detectar ANTES de cualquier clasificación. Si el cliente dice que no quiere
-  // más mensajes, registrarlo y responder una sola vez sin pasarlo a los agentes.
-  const OPT_OUT_PATTERNS = [
-    /\bbaja\b/i, /\bstop\b/i, /\bunsubscribe\b/i,
-    /no\s*(quiero|deseo)\s*(más|mas)\s*(mensajes?|noticias?|publicidad|info)/i,
-    /no\s*me\s*(escribas?|mandes?|envíes?|molestes?)\s*(más|mas)/i,
-    /no\s*me\s*contactes?/i,
-    /dejar\s*de\s*recibir/i,
-    /sác[ae]me\s*de\s*la\s*lista/i,
-    /elimín[ae]me/i,
-    /no\s*me\s*mande[ns]?\s*m[aá]s/i,
-  ];
-  if (OPT_OUT_PATTERNS.some(r => r.test(userMessage))) {
-    console.log(`[Pipeline] 🚫 Opt-out detectado para ${conversation.phone_number}`);
-    await db.setContactOptOut(orgId, conversation.phone_number, true);
-    await db.updatePipelineState(conversationId, 'opted_out');
-    return {
-      response: 'Listo, te damos de baja. No recibirás más mensajes nuestros. Si en algún momento quieres volver, solo escríbenos. ¡Hasta pronto! 👋',
-      agentType: 'orchestrator',
-      newState: 'opted_out',
-    };
   }
 
   const priorityHandoff = orchestrator.priorityHandoff?.(userMessage);

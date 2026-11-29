@@ -275,7 +275,7 @@ test('OFERTA no se activa por negación, otro canal, pausas o por pertenecer a o
 });
 
 function fixture(options = {}) {
-  const calls = { orders: [], states: [], claims: 0, extractions: 0 };
+  const calls = { orders: [], states: [], claims: 0, extractions: 0, optOuts: [] };
   let current = options.draft || draft();
   const db = {
     getConversationById: async () => ({ id: 91, organization_id: 7, whatsapp_channel_id: options.whatsappChannelId ?? (options.boxAd ? 4 : null), phone_number: options.channel ? null : '56911111111', source_channel: options.channel || 'whatsapp', pipeline_state: options.state || 'collecting_order', agent_mode: 'ai' }),
@@ -290,6 +290,7 @@ function fixture(options = {}) {
     getOrderDraft: async () => current,
     getActiveOrderForBot: async () => typeof options.activeOrder === 'function' ? options.activeOrder() : (options.activeOrder || null),
     updatePipelineState: async (...args) => { calls.states.push(args); if (args[2] !== undefined) current = args[2]; },
+    setContactOptOut: async (...args) => calls.optOuts.push(args),
     setAgentMode: async () => {},
     getPool: () => options.pool || ({ query: async () => ({ rows: [], rowCount: 0 }) }),
     claimOrderCreation: async (_id, claimOptions) => { calls.claimOptions = claimOptions; calls.claims++; return !options.duplicate; },
@@ -303,7 +304,7 @@ function fixture(options = {}) {
   };
   const pipeline = load('src/services/pipeline.js', {
     '../db/database': db,
-    './commercial': { consumeBotTurn: async () => {}, permitted: async () => !!options.deliveryEnabled },
+    './commercial': { consumeBotTurn: async () => { if (options.botUnavailable) throw new Error('Bot unavailable'); }, permitted: async () => !!options.deliveryEnabled },
     './inbound-message-policy': { isLikelyAutomaticReply: () => false, isGiftedStockReply: () => false, isBareLinkMessage: () => false },
     './shopify-api': { formatProductsForAI: () => '' },
     './agents/orchestrator': { checkEscalation: async () => ({ escalate: false }), classifyIntent: async () => ({ intent: 'wants_to_order', confidence: 1 }) },
@@ -325,6 +326,31 @@ function fixture(options = {}) {
   });
   return { pipeline, calls };
 }
+
+test('SALIR registra la baja y borra el borrador antes del turno de IA', async () => {
+  const { pipeline, calls } = fixture({ botUnavailable: true });
+  const result = await pipeline.processMessage(7, 91, '¡Salir!\nGracias');
+  assert.equal(result.reason, 'MARKETING_OPT_OUT');
+  assert.equal(result.response, null);
+  assert.deepEqual(calls.optOuts, [[7, '56911111111', true]]);
+  assert.equal(calls.states[0][1], 'opted_out');
+  assert.equal(Object.keys(calls.states[0][2]).length, 0);
+  assert.equal(calls.extractions, 0);
+  assert.equal(calls.claims, 0);
+});
+
+test('el rechazo claro descarta el borrador, incluso con pedidos existentes', async () => {
+  for (const message of ['no necesito huevos porque están muy caros', 'NO QUIERO HUEVOS NI HACER PEDIDO..', 'No gracias\nSaludos']) {
+    const { pipeline, calls } = fixture({ activeOrder: { id: 812 } });
+    const result = await pipeline.processMessage(7, 91, message);
+    assert.equal(result.reason, 'PURCHASE_DECLINED');
+    assert.equal(calls.states[0][1], 'exploring');
+    assert.equal(Object.keys(calls.states[0][2]).length, 0);
+    assert.equal(calls.optOuts.length, 0);
+    assert.equal(calls.extractions, 0);
+    assert.equal(calls.claims, 0);
+  }
+});
 
 test('el anuncio ofrece despacho hoy hasta las 15:00 inclusive y después indica el próximo reparto en Chile', async () => {
   const {AD_ID} = require('../src/services/diez-rios-box-ad');

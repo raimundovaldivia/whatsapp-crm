@@ -7,7 +7,47 @@ const {
   isLikelyAutomaticReply,
   isGiftedStockReply,
   isBareLinkMessage,
+  isMarketingOptOut,
+  isPurchaseDecline,
 } = require('../src/services/inbound-message-policy');
+
+test('la instrucción de baja funciona en mensajes agrupados y no captura menciones casuales', () => {
+  for (const value of ['SALIR', 'Salir por favor.', 'Gracias\n ¡SALIR!', 'No me envíen más publicidad', 'Quiero dejar de recibir avisos']) {
+    assert.equal(isMarketingOptOut(value), true, value);
+  }
+  for (const value of ['¿A qué hora va a salir el reparto?', 'Si baja el precio, quiero dos', 'No quiero huevos']) {
+    assert.equal(isMarketingOptOut(value), false, value);
+  }
+});
+
+test('una alternativa de compra o una consulta conserva el pedido abierto', () => {
+  for (const value of ['No quiero huevos XL, quiero L', 'No quiero huevos, pero quiero queso', 'No quiero huevos\nQuiero manjar', '¿Y si no quiero huevos?', 'No quiero huevos para hoy, ¿reparten mañana?']) {
+    assert.equal(isPurchaseDecline(value), false, value);
+  }
+});
+
+test('Evolution registra la baja aunque el chat esté en modo humano', async () => {
+  const events = [];
+  const conversation = { id: 12, organization_id: 7, phone_number: '56911111111', agent_mode: 'human' };
+  const db = {
+    upsertConversation: async () => conversation,
+    saveMessage: async () => ({ id: 34 }),
+    updateConversationLastMessage: async () => {},
+    getConversationById: async () => conversation,
+    getSetting: async () => assert.fail('La baja debe gestionarse antes de consultar la configuración del bot'),
+    setContactOptOut: async (...args) => events.push(args),
+    updatePipelineState: async (id, state, draft) => {
+      events.push([id, state, Object.keys(draft).length]);
+    },
+  };
+  const service = load('src/services/inbound-text.js', { '../db/database': db });
+  await service.processInboundText({
+    org: { id: 7 }, whatsappConfig: { provider: 'evolution' }, whatsappChannelId: 1,
+    parsed: { from: conversation.phone_number, text: 'Salir', messageId: 'test-inbound-34' },
+    scheduleResponse: () => assert.fail('La baja no tiene que esperar en la cola del bot'),
+  });
+  assert.deepEqual(events, [[7, '56911111111', true], [12, 'opted_out', 0]]);
+});
 
 test('detecta la autorespuesta comercial observada después de una campaña', () => {
   assert.equal(isLikelyAutomaticReply('Gracias por comunicarte con Lilabat. ¿Cómo podemos ayudarte?'), true);
