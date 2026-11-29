@@ -2709,15 +2709,15 @@ async function sendBulk(req, res) {
     let acceptedByProvider = false;
     let acceptedMessageId = null;
     try {
-      const contact = await db.getContact(req.orgId, item.phone);
-      if (contact?.opt_out) {
-        const reason = 'Contacto dado de baja';
+      if (excludeOrdersThisWeek && await require('../services/broadcast-resume').hasOrderThisWeek(getPool(), req.orgId, item.phone)) {
+        const reason = 'Hizo un pedido esta semana (hora de Chile)';
         await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });
         results.push({ phone: item.phone, success: false, skipped: true, error: reason });
         continue;
       }
-      if (excludeOrdersThisWeek && await require('../services/broadcast-resume').hasOrderThisWeek(getPool(), req.orgId, item.phone)) {
-        const reason = 'Hizo un pedido esta semana (hora de Chile)';
+      const contact = await db.getContact(req.orgId, item.phone);
+      if (contact?.opt_out) {
+        const reason = 'Contacto dado de baja';
         await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });
         results.push({ phone: item.phone, success: false, skipped: true, error: reason });
         continue;
