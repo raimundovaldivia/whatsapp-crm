@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Building2, CalendarDays, CheckCircle2, ChevronDown, CircleDollarSign, RefreshCw, UserRound, WalletCards, X } from 'lucide-react';
 import { api, paymentProofsAPI } from '../utils/api.js';
+import { authSession } from '../utils/browser-session.js';
 import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
 import { useTheme } from '../theme.js';
 import './PaymentAccountsPanel.css';
@@ -9,6 +10,22 @@ import { collectionOrders } from '../utils/account-collection.mjs';
 const CLP = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
 const todayMonth = () => new Date().toLocaleDateString('en-CA', { year:'numeric', month:'2-digit', timeZone:'America/Santiago' }).slice(0, 7);
 const fmtDate = value => value ? new Date(value).toLocaleDateString('es-CL', { day:'2-digit', month:'short', year:'numeric', timeZone:'America/Santiago' }) : '—';
+const orderKey = order => `${order.source}:${order.id}`;
+
+function paymentStatus(order) {
+  const status = String(order.status || '').toLowerCase();
+  if (status === 'paid' || (order.source === 'bot' && status === 'payment_received')) return 'paid';
+  if (['cancelled', 'cancelado', 'voided', 'refunded'].includes(status)) return 'closed';
+  // El saldo conciliado puede ser cero antes de que el pedido figure pagado.
+  return 'pending';
+}
+
+function paymentDescription(order) {
+  if (order.payment_method === 'mixto') {
+    return `${CLP(order.cash_amount)} en efectivo y ${CLP(order.transfer_amount)} por transferencia`;
+  }
+  return `${CLP(order.amount)} ${order.payment_method === 'efectivo' ? 'en efectivo' : 'por transferencia'}`;
+}
 
 function evidenceLabel(order) {
   const evidence = order?.evidence;
@@ -31,10 +48,13 @@ export default function PaymentAccountsPanel() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [savingPayment, setSavingPayment] = useState(null);
+  const [selectedKeys, setSelectedKeys] = useState(() => new Set());
   const [paymentNotice, setPaymentNotice] = useState('');
+  const batchDialogRef = useRef(null);
   const paymentRequestRef = useRef(false);
   const accountsRequestRef = useRef(0);
   const [onlyDebtors, setOnlyDebtors] = useState(false);
+  const [statusFilter, setStatusFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [view, setView] = useState('accounts');
   const [from, setFrom] = useState('');
@@ -104,88 +124,170 @@ export default function PaymentAccountsPanel() {
   }, [month]);
   useEffect(() => { load(); }, [load]);
 
-  const markPaid = async order => {
-    if (paymentRequestRef.current) return;
-    const method = order.payment_method;
-    const description = method === 'mixto'
-      ? `${CLP(order.cash_amount)} en efectivo y ${CLP(order.transfer_amount)} por transferencia`
-      : `${CLP(order.amount)} ${method === 'efectivo' ? 'en efectivo' : 'por transferencia'}`;
-    if (!window.confirm(`¿Marcar el pedido ${order.label} como pagado? Se registrará ${description}.`)) return;
+  const markPaid = async selected => {
+    if (paymentRequestRef.current || loading || selected.length === 0) return;
+    const keys = new Set(selected.map(orderKey));
+    const sessionToken = authSession.token;
 
     paymentRequestRef.current = true;
-    setSavingPayment(`${order.source}:${order.id}`);
+    setSavingPayment(keys);
     setPaymentNotice('');
     setError('');
+    const completed = new Set();
+    const failures = [];
+    let alreadyPaid = 0;
     try {
-      const { data: result } = await api.patch('/orders/history-payment', {
-        source: order.source,
-        id: order.id,
-        paymentMethod: method,
-        ...(method === 'mixto' && {
-          paymentCashAmount: order.cash_amount,
-          paymentTransferAmount: order.transfer_amount,
-        }),
+      // Cada pago se guarda por separado para conservar los éxitos si falla otro pedido.
+      for (const order of selected) {
+        if (!authSession.isCurrent(sessionToken)) {
+          failures.push('La sesión cambió. Se detuvo el registro de pedidos pendientes.');
+          break;
+        }
+        const method = order.payment_method;
+        try {
+          const { data: result } = await api.patch('/orders/history-payment', {
+            source: order.source,
+            id: order.id,
+            paymentMethod: method,
+            ...(method === 'mixto' && {
+              paymentCashAmount: order.cash_amount,
+              paymentTransferAmount: order.transfer_amount,
+            }),
+          });
+          completed.add(orderKey(order));
+          if (result.alreadyPaid) alreadyPaid += 1;
+        } catch (err) {
+          failures.push(`${order.label}: ${err.response?.data?.error || err.message || 'No se pudo registrar el pago.'}`);
+        }
+      }
+      setSelectedKeys(previous => {
+        const remaining = new Set(previous);
+        for (const key of completed) remaining.delete(key);
+        return remaining;
       });
-      setPaymentNotice(result.alreadyPaid ? `El pedido ${order.label} ya estaba pagado.` : `Pago registrado en el pedido ${order.label}.`);
-      await load();
-    } catch (err) {
-      setError(err.response?.data?.error || err.message || 'No se pudo registrar el pago.');
+      if (completed.size) {
+        if (selected.length === 1) {
+          setPaymentNotice(alreadyPaid ? `El pedido ${selected[0].label} ya estaba pagado.` : `Pago registrado en el pedido ${selected[0].label}.`);
+        } else {
+          const recorded = completed.size - alreadyPaid;
+          setPaymentNotice(`${recorded === 1 ? '1 pago registrado.' : `${recorded} pagos registrados.`}${alreadyPaid ? ` Ya figuraban como pagados: ${alreadyPaid}.` : ''}`);
+        }
+      }
+      if (authSession.isCurrent(sessionToken)) await load();
+      if (failures.length) {
+        setError(previous => [previous, ...failures].filter(Boolean).join('\n'));
+      }
     } finally {
       paymentRequestRef.current = false;
       setSavingPayment(null);
     }
   };
 
-  const accounts = useMemo(() => (data?.accounts || []).filter(account => {
+  const selectedOrders = useMemo(() => {
+    if (!selectedKeys.size) return [];
+    const selected = new Map();
+    for (const account of data?.accounts || []) {
+      for (const order of account.orders) {
+        const key = orderKey(order);
+        if (selectedKeys.has(key) && paymentStatus(order) === 'pending') selected.set(key, order);
+      }
+    }
+    return [...selected.values()];
+  }, [data, selectedKeys]);
+  const selectionTotal = selectedOrders.reduce((total, order) => total + Number(order.amount), 0);
+
+  const orderCheckbox = order => {
+    if (paymentStatus(order) !== 'pending') return null;
+    const key = orderKey(order);
+    return <input
+      className="payment-accounts__checkbox"
+      type="checkbox"
+      aria-label={`Seleccionar pedido ${order.label}`}
+      checked={selectedKeys.has(key)}
+      disabled={savingPayment !== null}
+      onChange={event => {
+        const checked = event.target.checked;
+        setSelectedKeys(previous => {
+          const next = new Set(previous);
+          if (checked) next.add(key);
+          else next.delete(key);
+          return next;
+        });
+      }}
+    />;
+  };
+
+  const accountsByStatus = useMemo(() => {
+    const source = data?.accounts || [];
+    if (statusFilter === 'all') return source;
+    return source
+      .map(account => ({ ...account, orders: account.orders.filter(order => paymentStatus(order) === statusFilter) }))
+      .filter(account => account.orders.length > 0);
+  }, [data, statusFilter]);
+  const accounts = useMemo(() => accountsByStatus.filter(account => {
     if (onlyDebtors && Number(account.closing_balance) <= 0) return false;
     const q = query.toLowerCase().trim();
     return !q || [account.customer_name, account.customer_phone].some(v => String(v || '').toLowerCase().includes(q));
-  }), [data, onlyDebtors, query]);
+  }), [accountsByStatus, onlyDebtors, query]);
 
-  const orders = useMemo(() => collectionOrders(data?.accounts || [], month, { query, onlyDebtors, from, to }), [data, month, query, onlyDebtors, from, to]);
+  const orders = useMemo(() => collectionOrders(accountsByStatus, month, { query, onlyDebtors, from, to }), [accountsByStatus, month, query, onlyDebtors, from, to]);
   const groups = view === 'dates' ? Object.entries(orders.reduce((result, order) => {
     (result[order.date] ||= []).push(order); return result;
   }, {})) : [['', orders]];
   const inputStyle = { background: colors.bgPanel, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '7px 10px' };
 
   const orderPaymentAction = order => {
-    // El saldo conciliado puede ser cero antes de que el pedido figure pagado.
-    const status = String(order.status || '').toLowerCase();
-    if (status === 'paid' || (order.source === 'bot' && status === 'payment_received')) {
+    const status = paymentStatus(order);
+    if (status === 'paid') {
       return <span style={{ color:colors.success, whiteSpace:'nowrap' }}>✓ Pagado</span>;
     }
-    if (['cancelled', 'cancelado', 'voided', 'refunded'].includes(status)) return null;
+    if (status === 'closed') return <span style={{ color:colors.textSecondary }}>Anulado o reembolsado</span>;
     return <button
       type="button"
       disabled={savingPayment !== null}
-      onClick={() => markPaid(order)}
+      onClick={() => {
+        if (window.confirm(`¿Marcar el pedido ${order.label} como pagado? Se registrará ${paymentDescription(order)}.`)) {
+          void markPaid([order]);
+        }
+      }}
       style={{ ...inputStyle, color:colors.green, borderColor:colors.green, cursor:savingPayment ? 'default' : 'pointer', whiteSpace:'nowrap' }}
-    >{savingPayment === `${order.source}:${order.id}` ? 'Guardando…' : 'Marcar pagado'}</button>;
+    >{savingPayment?.has(orderKey(order)) ? 'Guardando…' : 'Marcar pagado'}</button>;
   };
 
   const card = (label, value, color, hint) => (
     <div style={{ backgroundColor:colors.bgPanel, border:`1px solid ${colors.border}`, borderRadius:'12px', padding:'13px 15px' }}>
-      <div style={{ fontSize:'10px', textTransform:'uppercase', letterSpacing:'.45px', color:colors.textMuted }}>{label}</div>
-      <div style={{ fontSize:'21px', fontWeight:800, color, marginTop:'4px' }}>{value}</div>
-      {hint && <div style={{ fontSize:'10px', color:colors.textMuted, marginTop:'3px' }}>{hint}</div>}
+      <div style={{ fontSize:'12px', textTransform:'uppercase', letterSpacing:'.45px', color:colors.textSecondary }}>{label}</div>
+      <div style={{ fontSize:'23px', fontWeight:800, color, marginTop:'4px' }}>{value}</div>
+      {hint && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginTop:'3px' }}>{hint}</div>}
     </div>
   );
 
   return (
-    <div className="payment-accounts" style={{ flex:1, overflowY:'auto', padding:'16px 24px', backgroundColor:colors.bgApp }}>
+    <div className="payment-accounts" style={{ flex:1, overflowY:'auto', padding:'16px 24px', backgroundColor:colors.bgApp, '--accounts-accent':colors.green }}>
       <div className="payment-accounts__toolbar" style={{ display:'flex', gap:'10px', alignItems:'center', flexWrap:'wrap', marginBottom:'14px' }}>
         <div style={{ display:'flex', alignItems:'center', gap:'8px', color:colors.textPrimary, fontWeight:700 }}><WalletCards size={18} color={colors.green} /> Cuenta corriente</div>
-        <input type="month" min="2026-09" max={todayMonth()} value={month} disabled={savingPayment !== null} onChange={e => { if (e.target.value) { setLoading(true); setMonth(e.target.value); } }}
+        <input type="month" min="2026-09" max={todayMonth()} value={month} disabled={savingPayment !== null} onChange={e => { if (e.target.value && e.target.value !== month) { setSelectedKeys(new Set()); setLoading(true); setMonth(e.target.value); } }}
           style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, border:`1px solid ${colors.border}`, borderRadius:'8px', padding:'7px 10px' }} />
         <input className="payment-accounts__search" value={query} onChange={e => setQuery(e.target.value)} placeholder={view === 'accounts' ? "Buscar persona, empresa o teléfono…" : "Buscar pedido, cliente o teléfono…"}
           style={{ minWidth:'240px', flex:'0 1 320px', backgroundColor:colors.bgPanel, color:colors.textPrimary, border:`1px solid ${colors.border}`, borderRadius:'8px', padding:'8px 11px' }} />
-        <label style={{ display:'flex', alignItems:'center', gap:'6px', fontSize:'12px', color:colors.textSecondary, cursor:'pointer' }}>
+        <label style={{ display:'flex', alignItems:'center', gap:'6px', color:colors.textSecondary }}>
+          Estado <select style={inputStyle} value={statusFilter} disabled={savingPayment !== null} onChange={e => {
+            setStatusFilter(e.target.value);
+            setSelectedKeys(new Set());
+          }}>
+            <option value="all">Todos los estados</option>
+            <option value="pending">Pendientes de marcar</option>
+            <option value="paid">Pagados</option>
+            <option value="closed">Anulados o reembolsados</option>
+          </select>
+        </label>
+        <label style={{ display:'flex', alignItems:'center', gap:'6px', color:colors.textSecondary, cursor:'pointer' }}>
           <input type="checkbox" checked={onlyDebtors} onChange={e => setOnlyDebtors(e.target.checked)} /> Solo con deuda
         </label>
-        <button onClick={load} disabled={savingPayment !== null || loading} style={{ marginLeft:'auto', border:`1px solid ${colors.border}`, backgroundColor:colors.bgPanel, color:colors.textSecondary, borderRadius:'8px', padding:'7px 9px', cursor:'pointer', display:'flex' }}><RefreshCw size={14} /></button>
+        <button aria-label="Actualizar cuentas" onClick={load} disabled={savingPayment !== null || loading} style={{ marginLeft:'auto', border:`1px solid ${colors.border}`, backgroundColor:colors.bgPanel, color:colors.textSecondary, borderRadius:'8px', padding:'7px 9px', cursor:'pointer', display:'flex' }}><RefreshCw size={14} /></button>
       </div>
 
-      <div style={{ fontSize:'11px', color:colors.textMuted, marginBottom:'12px', display:'flex', alignItems:'center', gap:'6px' }}>
+      <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:'12px', display:'flex', alignItems:'center', gap:'6px' }}>
         <CalendarDays size={13} /> Saldo inicial establecido en $0 al 1 de septiembre de 2026. Cada cierre pendiente pasa como saldo inicial del mes siguiente.
       </div>
 
@@ -198,7 +300,7 @@ export default function PaymentAccountsPanel() {
         {card('Cuentas activas', data.summary.customers, colors.infoSoft || '#60a5fa', 'Personas y empresas')}
       </div>}
 
-      {data?.summary && <div style={{ fontSize:'10px', color:colors.textMuted, margin:'-7px 0 13px' }}>
+      {data?.summary && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, margin:'-7px 0 13px' }}>
         Total pedidos usa la fecha de creación. La cuenta corriente registra el cargo completo de cada entrega y separa el pago en efectivo de la transferencia.
       </div>}
 
@@ -206,24 +308,32 @@ export default function PaymentAccountsPanel() {
         {[['accounts','Por cuentas'],['orders','Por pedidos'],['dates','Por fechas']].map(([key,label]) =>
           <button key={key} aria-pressed={view === key} onClick={() => setView(key)} style={{ ...inputStyle, cursor:'pointer', color:view === key ? colors.green : colors.textSecondary, borderColor:view === key ? colors.green : colors.border }}>{label}</button>)}
         {view !== 'accounts' && <>
-          <label style={{ color:colors.textSecondary, fontSize:12 }}>Cargo desde <input aria-label="Cargo desde" type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={inputStyle} /></label>
-          <label style={{ color:colors.textSecondary, fontSize:12 }}>Hasta <input aria-label="Cargo hasta" type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={inputStyle} /></label>
+          <label style={{ color:colors.textSecondary }}>Cargo desde <input aria-label="Cargo desde" type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={inputStyle} /></label>
+          <label style={{ color:colors.textSecondary }}>Hasta <input aria-label="Cargo hasta" type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={inputStyle} /></label>
           {(from || to) && <button style={inputStyle} onClick={() => { setFrom(''); setTo(''); }}>Limpiar fechas</button>}
         </>}
       </div>
-      {view !== 'accounts' && !loading && <div style={{ color:colors.textSecondary, fontSize:12, marginBottom:12 }}>
+      {view !== 'accounts' && !loading && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
         {orders.length} pedidos · Pendiente al cierre: <strong style={{ color:colors.amber }}>{CLP(orders.reduce((sum,o) => sum + o.closing_due,0))}</strong>
         <div style={{ marginTop:5 }}>Incluye pedidos de meses anteriores. Fechas según el cargo; ordenados del más antiguo al más reciente. Los indicadores superiores corresponden al mes completo.</div>
       </div>}
+      {selectedOrders.length > 0 && <div className="payment-accounts__selection" style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
+        <strong>{selectedOrders.length} {selectedOrders.length === 1 ? 'pedido seleccionado' : 'pedidos seleccionados'} · {CLP(selectionTotal)}</strong>
+        <button type="button" style={inputStyle} disabled={loading || savingPayment !== null} onClick={() => setSelectedKeys(new Set())}>Limpiar selección</button>
+        <button type="button" style={{ ...inputStyle, color:colors.green, borderColor:colors.green }} disabled={loading || savingPayment !== null} onClick={() => batchDialogRef.current.showModal()}>
+          {savingPayment ? 'Guardando…' : 'Marcar seleccionados como pagados'}
+        </button>
+      </div>}
       {paymentNotice && <div role="status" style={{ color:colors.success, marginBottom:12 }}>{paymentNotice}</div>}
-      {error && <div role="alert" style={{ color:colors.dangerSoft, padding:'10px', border:`1px solid ${colors.dangerSoft}55`, borderRadius:'8px' }}>{error}</div>}
-      {loading ? <div style={{ color:colors.textMuted, padding:'35px', textAlign:'center' }}>Calculando cuentas…</div> : view !== 'accounts' ? (orders.length === 0 ? <div style={{ color:colors.textMuted, padding:35 }}>No hay pedidos para estos filtros.</div> : groups.map(([date, rows]) => <section key={date || 'orders'} style={{ marginBottom:16 }} >
+      {error && <div role="alert" style={{ color:colors.dangerSoft, padding:'10px', border:`1px solid ${colors.dangerSoft}55`, borderRadius:'8px', whiteSpace:'pre-line' }}>{error}</div>}
+      {loading && !savingPayment ? <div style={{ color:colors.textMuted, padding:'35px', textAlign:'center' }}>Calculando cuentas…</div> : view !== 'accounts' ? (orders.length === 0 ? <div style={{ color:colors.textMuted, padding:35 }}>No hay pedidos para estos filtros.</div> : groups.map(([date, rows]) => <section key={date || 'orders'} style={{ marginBottom:16 }} >
         {date && <h3 style={{ color:colors.textPrimary, fontSize:14 }}>{fmtDate(date + 'T12:00:00Z')} · {rows.length} pedidos · Pendiente {CLP(rows.reduce((sum,o) => sum + o.closing_due,0))}</h3>}
         <div style={{ overflowX:'auto', border:`1px solid ${colors.border}`, borderRadius:10 }}><table className="payment-accounts__orders" style={{ width:'100%', borderCollapse:'collapse', color:colors.textPrimary, background:colors.bgPanel }}>
-          <thead><tr>{['Cliente / teléfono','Pedido','Fecha del cargo','Total','Pagado al cierre','Pendiente al cierre','Respaldo','Estado del pedido'].map(label => <th key={label}>{label}</th>)}</tr></thead>
+          <thead><tr>{['Seleccionar','Cliente / teléfono','Pedido','Fecha del cargo','Total','Pagado al cierre','Pendiente al cierre','Respaldo','Estado del pedido'].map(label => <th key={label}>{label}</th>)}</tr></thead>
           <tbody>{rows.map(order => { const ev = evidenceLabel(order); return <tr key={`${order.source}:${order.id}`} style={{ borderTop:`1px solid ${colors.border}` }}>
-            <td><strong>{order.customer_name}</strong><div style={{ color:colors.textMuted, fontSize:11 }}>{order.customer_phone || 'Sin teléfono'}</div></td>
-            <td>{order.label}<div style={{ color:colors.textMuted, fontSize:10 }}>{order.source === 'bot' ? 'CRM' : 'Shopify'}</div></td>
+            <td>{orderCheckbox(order)}</td>
+            <td><strong>{order.customer_name}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{order.customer_phone || 'Sin teléfono'}</div></td>
+            <td>{order.label}<div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{order.source === 'bot' ? 'CRM' : 'Shopify'}</div></td>
             <td>{fmtDate(order.charge_date)}</td><td>{CLP(order.amount)}</td><td>{CLP(order.closing_paid)}</td>
             <td style={{ color:order.closing_due > 0 ? colors.amber : colors.success, fontWeight:800 }}>{CLP(order.closing_due)}</td>
             <td><span style={{ color:ev.color }}>{ev.text}</span>{order.evidence?.voucher_id && <button style={{ ...inputStyle, marginLeft:8, cursor:'pointer' }} onClick={() => openVoucher(order.evidence.voucher_id)}>Ver voucher</button>}</td>
@@ -239,7 +349,7 @@ export default function PaymentAccountsPanel() {
             <summary className="payment-account__summary" style={{ listStyle:'none', cursor:'pointer', padding:'12px 14px', display:'grid', gridTemplateColumns:'minmax(220px,1.5fr) repeat(4,minmax(95px,.6fr)) 22px', gap:'10px', alignItems:'center' }}>
               <div style={{ display:'flex', gap:'9px', alignItems:'center', minWidth:0 }}>
                 {account.client_type === 'empresa' ? <Building2 size={17} color="#93c5fd" /> : <UserRound size={17} color={colors.textMuted} />}
-                <div style={{ minWidth:0 }}><div style={{ color:colors.textPrimary, fontSize:'13px', fontWeight:800, overflow:'hidden', textOverflow:'ellipsis' }}>{account.customer_name}</div><div style={{ color:colors.textMuted, fontSize:'10px' }}>{account.customer_phone || 'Sin teléfono'} · {account.client_type === 'empresa' ? 'Empresa' : 'Persona'}</div></div>
+                <div style={{ minWidth:0 }}><div className="payment-accounts__name" style={{ color:colors.textPrimary }}>{account.customer_name}</div><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{account.customer_phone || 'Sin teléfono'} · {account.client_type === 'empresa' ? 'Empresa' : 'Persona'}</div></div>
               </div>
               <div className="payment-account__metric"><small style={{ color:colors.textMuted }}>Saldo anterior</small><div style={{ color:colors.textSecondary, fontWeight:700 }}>{CLP(account.opening_balance)}</div></div>
               <div className="payment-account__metric"><small style={{ color:colors.textMuted }}>Cargos</small><div style={{ color:colors.textPrimary, fontWeight:700 }}>{CLP(account.charges)}</div></div>
@@ -250,11 +360,12 @@ export default function PaymentAccountsPanel() {
             <div style={{ borderTop:`1px solid ${colors.border}` }}>
               {account.orders.map(order => {
                 const ev = evidenceLabel(order);
-                return <div key={`${order.source}:${order.id}`} style={{ display:'flex', alignItems:'center', gap:'10px', padding:'10px 14px', borderBottom:`1px solid ${colors.border}`, flexWrap:'wrap' }}>
+                return <div className="payment-account__order" key={orderKey(order)} style={{ borderBottom:`1px solid ${colors.border}` }}>
+                  {orderCheckbox(order)}
                   <CircleDollarSign size={16} color={order.paid ? colors.success : colors.amber} />
-                  <div style={{ flex:'1 1 240px' }}><strong style={{ color:colors.textPrimary, fontSize:'12px' }}>{order.label}</strong><div style={{ color:colors.textMuted, fontSize:'10px' }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
-                  <span style={{ fontSize:'10px', color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'3px 7px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={11} />}{ev.text}{order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
-                  {order.evidence?.voucher_id && <button onClick={() => openVoucher(order.evidence.voucher_id)} style={{ border:`1px solid ${colors.border}`, background:'none', color:colors.textSecondary, borderRadius:'6px', padding:'4px 7px', cursor:'pointer', fontSize:'10px' }}>Ver voucher</button>}
+                  <div style={{ flex:'1 1 220px' }}><strong className="payment-accounts__name" style={{ color:colors.textPrimary }}>{order.label}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
+                  <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
+                  {order.evidence?.voucher_id && <button onClick={() => openVoucher(order.evidence.voucher_id)} style={{ ...inputStyle, cursor:'pointer' }}>Ver voucher</button>}
                   <strong style={{ color:order.balance > 0 ? colors.amber : colors.success, minWidth:'105px', textAlign:'right' }}>{order.balance > 0 ? 'Saldo' : 'Pagado'} {CLP(order.balance > 0 ? order.balance : order.amount)}</strong>
                   {orderPaymentAction(order)}
                 </div>;
@@ -263,6 +374,21 @@ export default function PaymentAccountsPanel() {
           </details>;
         })}
       </div>}
+
+      <dialog ref={batchDialogRef} className="payment-accounts__confirm" aria-labelledby="payment-accounts-confirm-title"
+        style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
+        <h3 id="payment-accounts-confirm-title">Confirmar pagos</h3>
+        <p>{selectedOrders.length} {selectedOrders.length === 1 ? 'pedido' : 'pedidos'} · Total de los pedidos {CLP(selectionTotal)}</p>
+        <ul>
+          {selectedOrders.map(order => <li key={orderKey(order)}><strong>{order.label}</strong> · {paymentDescription(order)}</li>)}
+        </ul>
+        <form method="dialog" className="payment-accounts__confirm-actions">
+          <button type="submit" autoFocus style={inputStyle}>Cancelar</button>
+          <button type="button" style={{ ...inputStyle, color:colors.green, borderColor:colors.green }}
+            disabled={!selectedOrders.length || loading || savingPayment !== null}
+            onClick={() => { batchDialogRef.current.close(); void markPaid(selectedOrders); }}>Confirmar pagos</button>
+        </form>
+      </dialog>
 
       {voucherId && <div
         role="dialog"
