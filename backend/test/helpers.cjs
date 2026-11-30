@@ -18,6 +18,7 @@ function load(file, deps = {}, extra = {}) {
         return { ...require(path.join(root, 'src/services/inbound-message-policy.js')), ...deps[name] };
       }
       if (Object.hasOwn(deps, name)) return deps[name];
+      if (name === './bot-order-add-ons') return { offer: async () => null, reply: async () => null };
       if (name.endsWith('/order-notices')) {
         const database = { getOrgById: async () => ({ slug: 'test-store' }), ...deps['../db/database'] };
         return load('src/services/order-notices.js', { ...deps, '../db/database': database }, extra);
