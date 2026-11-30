@@ -102,3 +102,56 @@ test('las variantes de teléfono no incluyen valores vacíos ni pierden el núme
   assert.deepEqual(phoneVariants(''), []);
   assert.throws(() => phoneVariants('cliente-desconocido'), /inválido/);
 });
+
+test('la cotización manual aplica la promoción del teléfono y respeta las tarifas pactadas y los ajustes', async () => {
+  const { orderOptions, quoteOrder, verify, summary } = require('../src/services/manual-order-pricing');
+  const tray = { id: 7, sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', price: 9990, stock: 100, active: true };
+  const box = { id: 8, sku: 'DR-EGG-BOX-XL-100', title: 'CAJA XL DE 100', price: 32550, stock: 100, active: true };
+  let member = true;
+  let customerType = 'personal';
+  let hasOverride = false;
+  const db = {
+    getSetting: async () => null,
+    getPool: () => ({
+      query: async (sql, args) => {
+        if (sql.includes('WITH customer_context')) return { rows: [tray, box].map(product => ({
+          ...product, customer_type: customerType,
+          effective_price: hasOverride && product === tray ? 7750 : product.price,
+          special_price: hasOverride && product === tray,
+        })) };
+        if (sql.includes('FROM organizations')) return { rows: [{ slug: 'diez-rios-mrs96z69' }] };
+        if (sql.includes('FROM box_ad_customers')) {
+          assert.equal(args[1], '56911111111');
+          return { rows: member ? [{ entry_message_id: '19' }] : [] };
+        }
+        if (sql.includes('FROM orders') || sql.includes('FROM contact_price_overrides')) return { rows: [] };
+        throw new Error('Consulta inesperada: ' + sql);
+      },
+    }),
+  };
+  const phone = '+56 9 1111 1111';
+  const input = { items: [{ productId: 7, quantity: 1 }, { productId: 7, quantity: 1 }, { productId: 8, quantity: 1 }] };
+  const products = await orderOptions(db, 1, phone);
+  assert.deepEqual(products.map(product => product.promotion_price), [9000, 24500]);
+  const quote = await quoteOrder(db, 1, phone, input);
+  assert.equal(quote.total, 40500);
+  assert.deepEqual(quote.items.map(line => line.line_total), [8000, 8000, 24500]);
+  assert.match(summary(quote), /promoción del anuncio/);
+
+  const adjusted = await quoteOrder(db, 1, phone, { items: [{ productId: 7, quantity: 2, unitPrice: 8000, discount: 1000, discountType: 'fixed' }] });
+  assert.equal(adjusted.total, 15000);
+  assert.equal(adjusted.items[0].pricing_source, undefined);
+
+  hasOverride = true;
+  const negotiated = await quoteOrder(db, 1, phone, { items: [{ productId: 7, quantity: 2 }] });
+  assert.equal(negotiated.total, 15500);
+  hasOverride = false;
+
+  customerType = 'empresa';
+  assert.equal((await orderOptions(db, 1, phone))[0].promotion_price, undefined);
+  customerType = 'personal';
+  member = false;
+  const regular = await quoteOrder(db, 1, phone, input);
+  assert.ok(regular.total > quote.total);
+  assert.throws(() => verify(regular, quote.signature), { status: 409 });
+});
