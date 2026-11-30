@@ -66,3 +66,33 @@ test('la ventana de 25 a 30 minutos reclama una sola vez y revalida respuestas, 
     await pool.close();
   }
 });
+
+test('interpreta un sí en función de la pregunta guardada y conserva las correcciones explícitas', () => {
+  const { AGENT_TYPE, PREFIX, expectedAnswer, replyContext, respond } = require('../src/services/ad-follow-up-reply');
+  const cases = [
+    ['sector', '¿En qué sector estás? Así te confirmo el despacho para las dos bandejas.'],
+    ['delivery', '¿Quieres que revise si todavía alcanzamos a llevarte las dos bandejas hoy?'],
+    ['format', '¿Buscas bandejas para la casa o prefieres una caja?'],
+    ['quantity', '¿Cuántas bandejas quieres llevar?'],
+    ['color', 'Para las bandejas, ¿prefieres mixtas o solo café?'],
+    ['confirmation', REVIEW_REMINDER],
+  ];
+  for (const [expected, reminder] of cases) {
+    assert.equal(expectedAnswer(reminder), expected);
+    const outbound = { direction: 'outbound', sent_by: 'ai', agent_type: AGENT_TYPE, prompt_version: PREFIX + expected, content: reminder };
+    const history = [outbound, { direction: 'inbound', content: 'Sí' }];
+    const context = replyContext(history);
+    assert.equal(context.expected, expected);
+    assert.equal(replyContext([{ ...outbound, prompt_version: null }]).expected, expected);
+    assert.equal(replyContext([...history, { direction: 'outbound', sent_by: 'human', content: 'Hola' }]), null);
+    assert.equal(respond(context, 'Sí, pero mejor una caja XL'), null);
+    assert.equal(respond(context, 'Solo estaba cotizando').close, true);
+    const answer = respond(context, 'Sí');
+    if (expected === 'confirmation') assert.equal(answer, null);
+    else assert.ok(answer.response);
+  }
+  const context = { expected: 'delivery' };
+  assert.match(respond(context, 'Sí, revisa').response, /sector o comuna/);
+  assert.equal(respond(context, 'Sí', { sector: 'coquimbo', deliveryReply: place => place }).response, 'coquimbo');
+  assert.equal(respond({ expected: 'color', reminder: 'Para la bandeja, ¿te sirve solo café?' }, 'Sí'), null);
+});

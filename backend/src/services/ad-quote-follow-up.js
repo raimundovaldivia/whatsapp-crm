@@ -11,7 +11,7 @@ const { sameDayPolicy, chileParts } = require('./sales-closing');
 
 const DELAY_MINUTES = 25;
 const EXPIRY_MINUTES = 30;
-const AGENT_TYPE = 'ad_quote_follow_up';
+const { AGENT_TYPE, PREFIX, expectedAnswer, quoteOnly } = require('./ad-follow-up-reply');
 const plain = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const amount = /\$\s*\d+(?:[.,]\d+)*/;
 const eggs = /\b(?:huevos?|huevitos?|bandejas?|cajas?)\b/i;
@@ -45,7 +45,7 @@ function buildMessage(quote, history, draft, delivery, now) {
   const inbound = history.filter(message => message.direction === 'inbound');
   const lastInbound = inbound.at(-1)?.content || '';
   if (!mode || shouldSkipAutomatedFollowUp(history) || isMarketingOptOut(lastInbound) || isPurchaseDecline(lastInbound) ||
-      /\b(?:solo (?:queria|estaba) (?:cotizando|cotizar|consultando|consultar|preguntando|preguntar)|solo cotizo|estoy comparando|cotizo no mas)\b/.test(plain(lastInbound))) return null;
+      quoteOnly(lastInbound)) return null;
 
   const today = chileParts(now).isoDate;
   const policy = sameDayPolicy({ now, cutoffTime: delivery.cutoffTime,
@@ -193,7 +193,7 @@ async function run(io) {
       await pool.query('UPDATE ad_quote_follow_ups SET sent_at = NOW() WHERE quote_message_id = $1', [candidate.quote_id]);
       const saved = await db.saveMessage({
         conversationId: candidate.id, whatsappMessageId: messageId, direction: 'outbound', content: message,
-        sentBy: 'ai', agentType: AGENT_TYPE,
+        sentBy: 'ai', agentType: AGENT_TYPE, promptVersion: PREFIX + expectedAnswer(message),
       });
       await db.updateConversationLastMessage(candidate.id, message, false);
       if (io && saved) {
