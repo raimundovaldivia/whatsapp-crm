@@ -568,7 +568,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
           products = customerPrices.products;
           productosTexto = shopifyApi.formatProductsForAI(products);
           Object.assign(specialPrices, customerPrices.specialPrices);
-          specialPricesSection = [specialPricesSection, customerPrices.reply].filter(Boolean).join('\n');
+          specialPricesSection = [specialPricesSection, customerPrices.reply, customerPrices.salesGuidance].filter(Boolean).join('\n');
           if (customerPrices.fresh || boxCampaign.concernsBoxes(userMessage, orderDraft, customerPrices)) {
             boxOffer = customerPrices;
           }
@@ -1362,6 +1362,7 @@ REGLAS ABSOLUTAS:
     return supplement && !supplement.includes('[NO_RESPONSE]') ? answer + '\n' + supplement : answer;
   }
 
+  const adOpening = activeOrder || currentState === 'collecting_order' ? null : boxCampaign.openingReply(userMessage, boxOffer);
   const adPriceReply = boxCampaign.directPriceReply(userMessage, customerPrices);
   if (triggeredKeyword) {
     const salesOpen = (await db.getSetting(orgId, 'bot_sales_enabled')) !== 'false';
@@ -1374,10 +1375,10 @@ REGLAS ABSOLUTAS:
     }
     return { response: keywordOffers.reply(triggeredKeyword, salesOpen), agentType: 'sales', newState: nextState };
   }
-  if (adPriceReply || (boxOffer?.fresh && !/\b(?:ques\w*|aceitunas?|leche|despacho|env[ií]o|mayor|precio\w*|valor\w*|cu[aá]nt\w*)\b/iu.test(userMessage))) {
+  if (adOpening || adPriceReply) {
     await db.updatePipelineState(conversationId, 'interested', orderDraft);
     const delivery = boxAdDeliveryGreeting(deliverySchedule, deliveryZone, cutoffTime, nowCl, closingPolicy);
-    const response = adPriceReply || (delivery + '\n\n' + (boxCampaign.directPriceReply('Precios', boxOffer) || boxOffer.reply));
+    const response = adOpening ? delivery + '\n\n' + adOpening : adPriceReply;
     return { response: await completeQuote(response, 'producto'), agentType: 'sales', newState: 'interested' };
   }
 
