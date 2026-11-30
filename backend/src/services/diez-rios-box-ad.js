@@ -12,6 +12,7 @@ const PRICES = new Map([
   [XL_BOX_SKU, 24500],
   ['DR-EGG-BOX-XL-180', 45000],
   ['DR-EGG-BOX-JUMBO-100', 32500],
+  ['DR-EGG-V2-M-30-MIXTO', { totals: [7900, 14900, 21900, 28800, 35000, 41400] }],
   [L_TRAY_SKU, { totals: [9000, 16000, 23000, 30000, 37000, 43800] }],
   ['DR-EGG-V2-XL-30-MIXTO', { boxSku: 'DR-EGG-BOX-XL-180', totals: [9900, 17900, 24900, 31900, 38900, 45000] }],
   ['DR-EGG-V2-JUMBO-20-MIXTO', { boxSku: 'DR-EGG-BOX-JUMBO-100', totals: [7900, 13900, 18900, 23400, 27000] }],
@@ -129,7 +130,7 @@ function directPriceReply(message, offer) {
   if (!offer) return null;
   const text = String(message || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   if (!/\b(?:precios?|valor(?:es)?|cuant[oa]s?|cuest\w*|a como|a cuanto|cotiz\w*)\b/.test(text) ||
-      /\b(?:ques\w*|aceitunas?|leche|despacho|envio|mayor|factura|blanc\w*|pedido|confirm\w*|manana|m)\b/.test(text) ||
+      /\b(?:ques\w*|aceitunas?|leche|despacho|envio|mayor|factura|blanc\w*|pedido|confirm\w*|manana)\b/.test(text) ||
       /\bprimera\s+(?:compra|vez|entrega)\b/.test(text)) return null;
   const asksCoffee = /\bcafes?\b/.test(text);
   const asksMixed = /\bmixt[oa]s?\b/.test(text);
@@ -137,6 +138,7 @@ function directPriceReply(message, offer) {
   const tray = /\b(?:bandejas?|20|30|60)\b/.test(text);
   const boxSizes = text.match(/\b(?:100|180)\b/g);
   const kinds = [
+    [/\bm\b/, 'M'],
     [/\b(?:l|primera)\b/, 'L'],
     [/\b(?:xl|extras?)\b/, 'XL'],
     [/\bjumbo\b/, 'JUMBO'],
