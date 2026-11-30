@@ -2926,6 +2926,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const additionalOrderForId = orderDraft.additional_order_for_id;
   delete updatedDraft.additional_order_for_id;
   if (additionalOrderForId) updatedDraft.additional_order_for_id = additionalOrderForId;
+  if (orderDraft._egg_color_pending && orderInputPolicy.isBareAffirmative(userMessage)) updatedDraft.items = orderDraft.items;
   const unexpectedAffirmativeItems = orderInputPolicy.unexpectedItemsFromBareAffirmative(
     userMessage,
     orderDraft,
@@ -3035,6 +3036,15 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       if (sameGift) removedGiftCandidate = true;
       return !sameGift;
     });
+  }
+
+  const colorQuestion = require('./egg-order-color').chooseColors({
+    products, previous: orderDraft, draft: updatedDraft, message: userMessage,
+    affirmative: promotions.isBareAffirmative(userMessage) || orderInputPolicy.isApprovalFragment(userMessage),
+  });
+  if (colorQuestion) {
+    await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+    return { response: colorQuestion, agentType: 'orders', newState: 'collecting_order' };
   }
 
   // 1a. Valorizar el carrito contra el catálogo. Las promociones generales y
