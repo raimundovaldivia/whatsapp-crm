@@ -5,7 +5,7 @@ const { load } = require('./helpers.cjs');
 const { todayISOChile, addDays } = require('../src/services/business-date');
 
 const date = todayISOChile();
-const original = [{ name: 'Huevos XL', quantity: 1, price: 10800, product_id: 7, line_total: 10800 }];
+const original = [{ name: 'Huevos XL Bandeja', quantity: 1, price: 10800, product_id: 7, line_total: 10800 }];
 const products = [{ productId: '7', quantity: 1 }, { productId: '9', quantity: 1 }];
 const request = { source: 'bot', id: 42, mode: 'offer', products };
 
@@ -36,7 +36,7 @@ async function fixture(t) {
   const stops = [{ source: 'bot', id: 42, totalPrice: 12800, items: original }];
   await pool.query("INSERT INTO delivery_routes VALUES (101, 3, 'sent', NULL, $1, $1, '{\"Huevos XL\": true}')", [JSON.stringify(stops)]);
 
-  const catalog = [{ id: 7, title: 'Huevos XL', stock: 2, price: 10800 }, { id: 9, title: 'Manjar', stock: -1, price: 6000 }];
+  const catalog = [{ id: 7, title: 'Huevos XL Bandeja', stock: 2, price: 10800, pairPrice: 19000 }, { id: 9, title: 'Manjar', stock: -1, price: 6000 }];
   const delivery = load('src/services/delivery-items.js', { './delivery-notifications': {} });
   const customerCatalog = {
       getOrderProductCatalog: async (_, org, phone) => {
@@ -56,7 +56,8 @@ async function fixture(t) {
         assert.equal(phone, '56912345678');
         const priced = items.map(({ productId, quantity }) => {
           const product = catalog.find(p => String(p.id) === productId);
-          return { product_id: product.id, productId: product.id, title: product.title, price: product.price, quantity, line_total: product.price * quantity };
+          const total = quantity === 2 && product.pairPrice != null ? product.pairPrice : product.price * quantity;
+          return { product_id: product.id, productId: product.id, title: product.title, price: total / quantity, quantity, line_total: total };
         });
         return { items: priced, total: priced.reduce((total, line) => total + line.line_total, 0), signature: JSON.stringify(priced) };
       },
@@ -132,15 +133,13 @@ async function future(pool) {
 test('el bot omite los extras sin stock y verifica las bandejas ya encargadas', async t => {
   const { pool, db, catalog, bot } = await fixture(t);
   await future(pool);
-  catalog[0].title = 'Huevos XL Bandeja';
   catalog[0].stock = 1;
-  catalog[1].stock = 0;
   assert.equal(await bot.offer(db, 3, whatsapp, 42, { now: new Date() }), null);
-  catalog[1].stock = 1;
+  catalog[0].stock = 2;
   const offer = await bot.offer(db, 3, whatsapp, 42, { now: new Date() });
-  assert.match(offer.response, /Manjar por \$6\.000/);
+  assert.match(offer.response, /promoción de 2 bandejas.*\$8\.200/);
   assert.equal(await bot.offer(db, 3, whatsapp, 42, { now: new Date() }), null);
-  catalog[1].stock = 0;
+  catalog[0].stock = 1;
   const reply = await bot.reply(db, 3, whatsapp, 'Sí, agrégalo', historyOf(offer), new Date());
   assert.match(reply.response, /no tengo stock/);
   const { rows: [order] } = await pool.query('SELECT * FROM orders WHERE id = 42');
@@ -186,4 +185,40 @@ test('una pregunta de despacho continúa el flujo habitual y los extras cierran 
   assert.equal(await bot.reply(db, 3, whatsapp, '¿A qué hora llega el despacho?', historyOf(fresh), beforeCutoff), null);
   const unrelatedYes = await bot.reply(db, 3, whatsapp, 'Sí', historyOf(fresh), beforeCutoff);
   assert.equal(unrelatedYes.skipped, true);
+});
+
+test('la segunda bandeja cobra la diferencia de la promoción y conserva el precio de la primera', async t => {
+  const { pool, db, bot, catalog } = await fixture(t);
+  await future(pool);
+  delete catalog[0].pairPrice;
+  assert.equal(await bot.offer(db, 3, whatsapp, 42, { now: new Date() }), null);
+  catalog[0].pairPrice = 19000;
+  const offer = await bot.offer(db, 3, whatsapp, 42, { now: new Date() });
+  assert.match(offer.response, /\$8\.200/);
+  const confirmed = await bot.reply(db, 3, whatsapp, 'Sí, agrégalo', historyOf(offer), new Date());
+  assert.match(confirmed.response, /\$21\.000/);
+  const { rows: [order] } = await pool.query('SELECT items, total_price FROM orders WHERE id = 42');
+  const [first, second] = JSON.parse(order.items);
+  assert.equal(first.price + second.price, 19000);
+  assert.equal(Number(order.total_price), 21000);
+});
+
+test('desde dos bandejas, incluso de formatos distintos, solo ofrece aceitunas o queso con stock', async t => {
+  const { pool, db, bot, catalog } = await fixture(t);
+  await future(pool);
+  const anotherTray = { name: 'Huevos L Bandeja', product_id: 12, quantity: 1, price: 8500 };
+  await pool.query('UPDATE orders SET items = $1', [JSON.stringify([...original, anotherTray])]);
+  catalog[0].stock = 10;
+  catalog.push({ id: 11, title: 'Aceitunas verdes', stock: 0, price: 5000 },
+    { id: 13, title: 'Queso de cabra', stock: 2, price: 7000 });
+  const cheese = await bot.offer(db, 3, whatsapp, 42, { now: new Date() });
+  assert.match(cheese.response, /Queso de cabra por \$7\.000/);
+  await pool.exec('UPDATE orders SET bot_add_on = NULL');
+  catalog.at(-2).stock = 1;
+  const olives = await bot.offer(db, 3, whatsapp, 42, { now: new Date() });
+  assert.match(olives.response, /Aceitunas verdes por \$5\.000/);
+  await pool.exec('UPDATE orders SET bot_add_on = NULL');
+  catalog.at(-1).stock = 0;
+  catalog.at(-2).stock = 0;
+  assert.equal(await bot.offer(db, 3, whatsapp, 42, { now: new Date() }), null);
 });
