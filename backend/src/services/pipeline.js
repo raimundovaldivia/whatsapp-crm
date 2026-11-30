@@ -27,6 +27,7 @@ const inboundPolicy = require('./inbound-message-policy');
 const { recordMarketingOptOut } = require('./marketing-opt-out');
 const outboundPolicy = require('./outbound-text-policy');
 const orderInputPolicy = require('./order-input-policy');
+const adFollowUp = require('./ad-follow-up-reply');
 const { requestsAdditionalOrder } = require('./order-creation-policy');
 const deliveryCoverage = require('./delivery-coverage');
 const { resolveExplicitDeliveryDate, todayISOChile, toISODate, addDays, formatDateEs: formatDeliveryDate } = require('./business-date');
@@ -1138,7 +1139,27 @@ Reglas estrictas:
   const quoteGuidance = history.some(m => m.instagramQuote)
     ? 'La cita de Instagram identifica a qué responde el cliente. Si responde a una oferta de la tienda, retoma ese producto y presentación. Si ofrece su ubicación, acepta la dirección y pregunta cuántos envases quiere si aún falta la cantidad. Distingue las unidades por envase de la cantidad solicitada. Si ya envió la dirección, úsala. Respeta los precios y la vigencia verificados al cotizar.'
     : '';
-  const storeCustomPrompt = [dateSection, closingSection, quoteGuidance, campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, deliverySection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, currentSalesState].filter(Boolean).join('\n\n---\n\n');
+  const followUpContext = !activeOrder && (conversation.source_channel || 'whatsapp') === 'whatsapp'
+    && ['exploring', 'interested', 'collecting_order'].includes(currentState) ? adFollowUp.replyContext(history) : null;
+  if (followUpContext) {
+    const previousCustomerMessages = history.filter(message => message.direction === 'inbound').slice(-6).reverse();
+    const sector = deliveryCoverage.resolveCoveredPlace(orderDraft.city, deliveryZone)
+      || previousCustomerMessages.map(message => deliveryCoverage.resolveCoveredPlace(message.content, deliveryZone)).find(Boolean);
+    const answer = adFollowUp.respond(followUpContext, userMessage, {
+      sector,
+      deliveryReply: place => {
+        if (!deliveryEnabled) return 'Puedo revisar el despacho para tu sector. El pedido todavía está pendiente.';
+        const label = place === 'la serena' ? 'La Serena' : 'Coquimbo';
+        return boxAdDeliveryGreeting(deliverySchedule, label, cutoffTime, nowCl, closingPolicy)
+          + (orderDraft.address ? '' : ' ¿Me indicas la calle y el número para revisar la cobertura exacta?');
+      },
+    });
+    if (answer) {
+      if (answer.close) await db.updatePipelineState(conversationId, 'exploring', {});
+      return { response: answer.response, agentType: 'sales', newState: answer.close ? 'exploring' : currentState };
+    }
+  }
+  const storeCustomPrompt = [dateSection, closingSection, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, deliverySection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, currentSalesState].filter(Boolean).join('\n\n---\n\n');
   orderCtx.storeContext = storeCustomPrompt;
 
   if (isSoftFutureIntent(userMessage) && !['scheduled', 'collecting_order', 'confirmed', 'awaiting_payment'].includes(currentState)) {
