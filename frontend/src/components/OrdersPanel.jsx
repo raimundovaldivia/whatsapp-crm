@@ -2083,7 +2083,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
                         onChange={e => selectProduct(idx, e.target.value)}>
                         <option value="">— Seleccionar o escribir —</option>
                         {products.map(p => (
-                          <option key={p.id} value={String(p.id)}>{p.title} · ${Number(p.promotion_price ?? p.price).toLocaleString('es-CL')}{p.promotion_price != null ? ' · Promo anuncio' : p.special_price ? ' · Precio especial' : ''}</option>
+                          <option key={p.id} value={String(p.id)}>{p.title} · ${Number(p.promotion_price ?? p.price).toLocaleString('es-CL')}{p.promotion_price != null ? ' · Precio promocional' : p.special_price ? ' · Precio especial' : ''}</option>
                         ))}
                       </select>
                     ) : null}

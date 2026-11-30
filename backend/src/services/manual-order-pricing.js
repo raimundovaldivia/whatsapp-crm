@@ -24,7 +24,7 @@ function reduction(base, value, type = 'percent') {
   return pct ? Math.round(base * n / 100) : n;
 }
 
-function calculate(input, catalog, context, promotionPrices = {}) {
+function calculate(input, catalog, context, promotionPrices = {}, manualPromotion = false) {
   if (!Array.isArray(input.items) || !input.items.length || input.items.length > 100) invalid('Agrega entre 1 y 100 líneas de productos.');
   const groups = new Map();
   const lines = input.items.map(item => {
@@ -41,7 +41,7 @@ function calculate(input, catalog, context, promotionPrices = {}) {
     if (p) {
       line.product_id = p.id;
       line.productId = p.id;
-      if (!override && !p.is_business && !p.special_price) {
+      if (!override && !p.is_business && (!p.special_price || promotionPrices[p.id])) {
         let group = groups.get(p.id);
         if (!group) {
           group = { id: p.id, title, price, quantity: 0, lines: [] };
@@ -72,7 +72,7 @@ function calculate(input, catalog, context, promotionPrices = {}) {
       qty += line.quantity;
       const running = Math.round(product.price * qty);
       line.volume_total = running - assigned;
-      if (promotionPrices[product.id]) line.pricing_source = 'ad_promotion';
+      if (promotionPrices[product.id]) line.pricing_source = manualPromotion ? 'customer_promotion' : 'ad_promotion';
       assigned = running;
     }
   }
@@ -104,17 +104,16 @@ function calculate(input, catalog, context, promotionPrices = {}) {
   return quote;
 }
 async function resolvePromotion(pool, orgId, phone, catalog, context) {
-  if (!context.enabled) return {};
+  if (!context.enabled) return null;
   const [normalized] = phoneVariants(phone);
-  if (!normalized) return {};
+  if (!normalized) return null;
   const products = catalog
-    .filter(product => product.customer_type !== 'empresa' && !product.is_business && !product.special_price)
+    .filter(product => product.customer_type !== 'empresa' && !product.is_business)
     .map(product => ({ ...product, inventoryQuantity: product.stock === -1 ? null : product.stock }));
-  if (!products.length) return {};
-  const offer = await boxAd.resolve({
+  if (!products.length) return null;
+  return boxAd.resolve({
     pool, orgId, isDiezRios: true, phone: normalized, products, allowEnrollment: false,
   });
-  return offer?.specialPrices || {};
 }
 
 async function orderOptions(db, orgId, phone) {
@@ -122,9 +121,9 @@ async function orderOptions(db, orgId, phone) {
   const catalog = await getOrderProductCatalog(pool, orgId, phone);
   if (!phone || !catalog.length) return catalog;
   const context = await xlPricing.context(pool, orgId, phone);
-  const promotionPrices = await resolvePromotion(pool, orgId, phone, catalog, context);
+  const offer = await resolvePromotion(pool, orgId, phone, catalog, context);
   return catalog.map(product => {
-    const rule = promotionPrices[product.id];
+    const rule = offer?.specialPrices[product.id];
     return rule ? { ...product, promotion_price: rule.totals?.[0] ?? rule } : product;
   });
 }
@@ -136,8 +135,8 @@ async function quoteOrder(db, orgId, phone, input) {
     quantityPricing.loadConfig(db, orgId),
     xlPricing.context(pool, orgId, phone),
   ]);
-  const promotionPrices = await resolvePromotion(pool, orgId, phone, catalog, context);
-  return calculate(input, quantityPricing.decorate(catalog, config), context, promotionPrices);
+  const offer = await resolvePromotion(pool, orgId, phone, catalog, context);
+  return calculate(input, quantityPricing.decorate(catalog, config), context, offer?.specialPrices, offer?.manual);
 }
 function verify(quote, signature) {
   if (quote.signature !== signature) throw Object.assign(new Error('Los precios cambiaron. Revisa el total actualizado antes de crear el pedido.'), { status: 409 });
@@ -146,7 +145,10 @@ const money = n => '$' + n.toLocaleString('es-CL');
 function summary(quote) {
   const lines = quote.items.map(i => {
     const savings = [];
-    if (i.base_total > i.volume_total) savings.push((i.pricing_source === 'ad_promotion' ? 'promoción del anuncio −' : 'por cantidad −') + money(i.base_total - i.volume_total));
+    if (i.base_total > i.volume_total) {
+      const label = { ad_promotion: 'promoción del anuncio', customer_promotion: 'promoción del cliente' }[i.pricing_source] || 'por cantidad';
+      savings.push(label + ' -' + money(i.base_total - i.volume_total));
+    }
     if (i.item_discount) savings.push('descuento del producto −' + money(i.item_discount));
     return '• ' + i.title + ' ×' + i.quantity + ' — ' + money(i.before_order_discount) + (savings.length ? ' (' + savings.join(', ') + ')' : '');
   });

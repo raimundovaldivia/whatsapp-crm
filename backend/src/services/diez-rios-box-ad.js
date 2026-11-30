@@ -1,10 +1,12 @@
 const { normalizePhone, phoneVariants } = require('./customer-identity');
 const { loadPurchases } = require('./broadcast-purchases');
+const { STORE_SLUG } = require('./xl-welcome-pricing');
 
 const AD_ID = '120251921295630010';
 const PREVIOUS_AD_ID = '120251917404930010';
 const PREVIOUS_REEL_ID = '120251480763710010';
 const KAPSO_EGG_AD = '120251607371080010';
+const MANUAL_SOURCE = 'manual_customer_promotion';
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
 const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
 const XL_BOX_SKU = 'DR-EGG-BOX-XL-100';
@@ -46,21 +48,63 @@ function offerLine(product, prices) {
     (price.boxSku ? ' Si llevas la caja completa del mismo calibre, cada bandeja adicional de esta presentación cuesta ' + money(extra) + '.' : '');
 }
 
-async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inbound, draft, products, businessDate, allowEnrollment = true }) {
+function promotionPhone(phone) {
   const normalized = normalizePhone(phone);
-  if (!isDiezRios || !/^[+\d ().-]+$/.test(phone || '') || !/^[1-9]\d{7,14}$/.test(normalized || '')) return null;
+  return /^[+\d ().-]+$/.test(phone || '') && /^[1-9]\d{7,14}$/.test(normalized || '') ? normalized : null;
+}
+
+async function manualPricingContact(pool, orgId, phone) {
+  const normalized = promotionPhone(phone);
+  if (!normalized) return null;
+  const { rows: [customer] } = await pool.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM box_ad_customers
+       WHERE organization_id = $1 AND phone = $2 AND ad_id = $4
+     ) AS active
+     FROM organizations
+     WHERE id = $1 AND slug = $5
+       AND NOT EXISTS (
+         SELECT 1 FROM contacts WHERE organization_id = $1 AND phone = ANY($3::text[]) AND client_type = 'empresa'
+       )
+       AND (
+         EXISTS (SELECT 1 FROM contacts WHERE organization_id = $1 AND phone = ANY($3::text[]))
+         OR EXISTS (SELECT 1 FROM orders WHERE organization_id = $1 AND customer_phone = ANY($3::text[]))
+         OR EXISTS (SELECT 1 FROM shopify_orders WHERE organization_id = $1 AND customer_phone = ANY($3::text[]))
+       )`,
+    [orgId, normalized, phoneVariants(normalized), MANUAL_SOURCE, STORE_SLUG]);
+  return customer ? { phone: normalized, active: customer.active } : null;
+}
+
+async function setManualPricing(pool, orgId, phone, active) {
+  if (active) {
+    await pool.query(
+      `INSERT INTO box_ad_customers (organization_id, phone, ad_id, entry_message_id)
+       VALUES ($1, $2, $3, $3) ON CONFLICT (organization_id, phone, ad_id) DO NOTHING`,
+      [orgId, phone, MANUAL_SOURCE]);
+  } else {
+    await pool.query('DELETE FROM box_ad_customers WHERE organization_id = $1 AND phone = $2 AND ad_id = $3',
+      [orgId, phone, MANUAL_SOURCE]);
+  }
+}
+
+async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inbound, draft, products, businessDate, allowEnrollment = true, allowManual = true }) {
+  const normalized = promotionPhone(phone);
+  if (!isDiezRios || !normalized) return null;
+  const sources = [AD_ID, PREVIOUS_AD_ID, PREVIOUS_REEL_ID, KAPSO_EGG_AD];
+  if (allowManual) sources.push(MANUAL_SOURCE);
   const {rows: [member]} = await pool.query(
-    'SELECT entry_message_id FROM box_ad_customers WHERE organization_id=$1 AND phone=$2 AND ad_id=ANY($3::text[]) ORDER BY ad_id LIMIT 1',
-    [orgId, normalized, [AD_ID, PREVIOUS_AD_ID, PREVIOUS_REEL_ID, KAPSO_EGG_AD]]);
+    'SELECT ad_id, entry_message_id FROM box_ad_customers WHERE organization_id=$1 AND phone=$2 AND ad_id=ANY($3::text[]) ORDER BY (ad_id=$4) DESC, ad_id LIMIT 1',
+    [orgId, normalized, sources, MANUAL_SOURCE]);
+  const manual = member?.ad_id === MANUAL_SOURCE;
   const kapsoAd = ad?.ad_id === KAPSO_EGG_AD && ad.provider === 'kapso';
   const directAd = ad?.ad_id === AD_ID && ad.provider === 'evolution' &&
     new Date(ad.first_seen_at) >= new Date(PROMO_SWITCH_AT) && normalizePhone(destination) === '56942876413';
   const matchingAd = (kapsoAd || directAd) && ad.source_type !== 'manual_recovery' && ad.message_id != null;
-  const fresh = Boolean(matchingAd && inbound?.id != null && String(inbound.id) === String(ad.message_id));
+  const fresh = Boolean(!manual && matchingAd && inbound?.id != null && String(inbound.id) === String(ad.message_id));
   let entryMessageId = member?.entry_message_id;
   // A delivered follow-up can be answered on a different sales line than the original ad.
   let trial = null;
-  if (businessDate === '2026-11-09' && allowEnrollment) {
+  if (!manual && businessDate === '2026-11-09' && allowEnrollment) {
     const {rows} = await pool.query(`SELECT r.whatsapp_message_id FROM broadcast_campaign_recipients r
       JOIN broadcast_campaigns b ON b.organization_id=r.organization_id AND b.id=r.campaign_id
       WHERE r.organization_id=$1 AND r.destination_phone=ANY($2::text[]) AND b.template_name=$3
@@ -101,7 +145,7 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
   for (const [sku, rule] of prices) {
     if (sku.endsWith('-MIXTO')) prices.set(coffeeSku(sku), rule);
   }
-  const offers = products.filter(p => prices.has(p.sku) && p.active !== false &&
+  const offers = products.filter(p => prices.has(p.sku) && p.active !== false && (!p.special_price || manual) &&
     (p.inventoryQuantity == null || p.inventoryQuantity > 0));
   const specialPrices = Object.fromEntries(offers.map(product => {
     const rule = prices.get(product.sku);
@@ -110,7 +154,7 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
     return [product.id, { totals: rule.totals, boxProductId: box?.id }];
   }));
   return {
-    messageId: entryMessageId, fresh, offers, specialPrices,
+    messageId: entryMessageId, fresh, manual, offers, specialPrices,
     salesGuidance: 'Responde primero lo que pidió el cliente. Si busca mayor cantidad o pregunta por cajas en general, recomienda la caja XL de 100 cuando figure disponible. Si busca los huevos más grandes o pide Jumbo, ofrece el formato Jumbo disponible. Usa los precios indicados y conserva el formato que el cliente elija.',
     products: products.map(product => {
       const rule = prices.get(product.sku);
@@ -179,4 +223,4 @@ function concernsBoxes(message, draft, offer) {
     offer.offers.some(product => product.title === (item.product_name || item.name)));
 }
 
-module.exports = { AD_ID, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply };
+module.exports = { AD_ID, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing };

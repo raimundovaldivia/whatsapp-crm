@@ -561,6 +561,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
           phone: conversation.phone_number, ad, draft: orderDraft, products,
           businessDate: salesClosing.chileParts(nowCl).isoDate,
           allowEnrollment: promotionsEnabled,
+          allowManual: !isEmpresa,
           inbound: history.filter(message => message.direction === 'inbound').at(-1),
         });
         if (customerPrices) {
