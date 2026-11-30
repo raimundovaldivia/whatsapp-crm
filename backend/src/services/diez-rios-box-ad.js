@@ -16,6 +16,8 @@ const PRICES = new Map([
   ['DR-EGG-V2-XL-30-MIXTO', { boxSku: 'DR-EGG-BOX-XL-180', totals: [9900, 17900, 24900, 31900, 38900, 45000] }],
   ['DR-EGG-V2-JUMBO-20-MIXTO', { boxSku: 'DR-EGG-BOX-JUMBO-100', totals: [7900, 13900, 18900, 23400, 27000] }],
 ]);
+const mixedSku = sku => String(sku || '').replace(/-CAFE$/, '-MIXTO');
+const coffeeSku = sku => sku.replace(/-MIXTO$/, '-CAFE');
 const money = amount => '$' + amount.toLocaleString('es-CL');
 
 function openingReply(message, offer) {
@@ -24,10 +26,11 @@ function openingReply(message, offer) {
   if (/\b(?:cajas?|bandejas?|xl|extra(?:s)?|jumbo|primera|l|m|ques\w*|aceitunas?|leche|manjar|despach\w*|repart\w*|envio|mayor|factura|blanc\w*|cafe\w*|mixt\w*|pedid\w*|pedir|comprar|confirm\w*|manana|todos?|todas?|lista|catalogo|formatos?|\d+)\b/.test(text)) return null;
   if (!/\b(?:hola|buenas|buenos|info(?:rmacion)?|precios?|valores?|cuanto|huevos?|huevitos|ofertas?|promocion|promo)\b/.test(text)) return null;
 
-  const tray = offer.offers.find(product => product.sku === L_TRAY_SKU);
-  if (!tray) return directPriceReply('Precios', offer) || offer.reply;
-  const total = offer.specialPrices[tray.id].totals[1];
-  return `¡Hola! Somos Diez Ríos 👋 Nuestra promo es de 2 bandejas de 30 huevos de primera (L mixtos), 60 huevos por ${money(total)}. ¿En qué sector te gustaría recibirlos?`;
+  const trays = offer.offers.filter(product => mixedSku(product.sku) === L_TRAY_SKU);
+  if (!trays.length) return directPriceReply('Precios', offer) || offer.reply;
+  const color = trays.length > 1 ? 'mixtos o cafés' : trays[0].sku === L_TRAY_SKU ? 'mixtos' : 'cafés';
+  const total = offer.specialPrices[trays[0].id].totals[1];
+  return `¡Hola! Somos Diez Ríos 👋 Nuestra promo es de 2 bandejas de 30 huevos de primera (L ${color}), 60 huevos por ${money(total)}. ¿En qué sector te gustaría recibirlos?`;
 }
 
 function offerLine(product, prices) {
@@ -36,10 +39,10 @@ function offerLine(product, prices) {
   const totals = price.totals;
   const choices = totals.map((total, i) => (i + 1) + ' por ' + money(total));
   const extra = totals.at(-1) / totals.length;
-  const title = product.sku === L_TRAY_SKU ? product.title + ' (huevos de primera)' : product.title;
+  const title = mixedSku(product.sku) === L_TRAY_SKU ? product.title + ' (huevos de primera)' : product.title;
   return title + ' (totales por cantidad)\n' + choices.join(' · ') +
     '\nDesde ' + totals.length + ' bandejas, ' + money(extra) + ' por bandeja.' +
-    (price.boxSku ? ' Si llevas la caja completa del mismo calibre, cada bandeja mixta adicional cuesta ' + money(extra) + '.' : '');
+    (price.boxSku ? ' Si llevas la caja completa del mismo calibre, cada bandeja adicional de esta presentación cuesta ' + money(extra) + '.' : '');
 }
 
 async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inbound, draft, products, businessDate, allowEnrollment = true }) {
@@ -94,6 +97,9 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
     const standard = prices.get(sku);
     prices.set(sku, { ...standard, totals: [9000, 15000, ...standard.totals.slice(2)] });
   }
+  for (const [sku, rule] of prices) {
+    if (sku.endsWith('-MIXTO')) prices.set(coffeeSku(sku), rule);
+  }
   const offers = products.filter(p => prices.has(p.sku) && p.active !== false &&
     (p.inventoryQuantity == null || p.inventoryQuantity > 0));
   const specialPrices = Object.fromEntries(offers.map(product => {
@@ -123,8 +129,10 @@ function directPriceReply(message, offer) {
   if (!offer) return null;
   const text = String(message || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   if (!/\b(?:precios?|valor(?:es)?|cuant[oa]s?|cuest\w*|a como|a cuanto|cotiz\w*)\b/.test(text) ||
-      /\b(?:ques\w*|aceitunas?|leche|despacho|envio|mayor|factura|blanc\w*|cafe\w*|pedido|confirm\w*|manana|m)\b/.test(text) ||
+      /\b(?:ques\w*|aceitunas?|leche|despacho|envio|mayor|factura|blanc\w*|pedido|confirm\w*|manana|m)\b/.test(text) ||
       /\bprimera\s+(?:compra|vez|entrega)\b/.test(text)) return null;
+  const asksCoffee = /\bcafes?\b/.test(text);
+  const asksMixed = /\bmixt[oa]s?\b/.test(text);
   const box = /\b(?:cajas?|100|180)\b/.test(text);
   const tray = /\b(?:bandejas?|20|30|60)\b/.test(text);
   const boxSizes = text.match(/\b(?:100|180)\b/g);
@@ -141,7 +149,7 @@ function directPriceReply(message, offer) {
     : offer.offers;
   const lines = offeredProducts.flatMap(p => {
     // Box and tray SKUs share the caliber and size positions after DR-EGG.
-    const [, , type, grade, count] = p.sku.split('-');
+    const [, , type, grade, count, color] = p.sku.split('-');
     const isBox = type === 'BOX';
     if ((box !== tray && isBox !== box) || (kinds.length && !kinds.includes(grade))) return [];
     const units = Number(count);
@@ -151,7 +159,14 @@ function directPriceReply(message, offer) {
     const price = offer.specialPrices[p.id];
     if (isBox && /\b(?:dos|2)\s+cajas?\b/.test(text)) return [`Dos cajas de ${units} huevos ${kind} cada una (${2*units} huevos): ${money(price*2)} en total.`];
     if (isBox) return [`Caja de ${units} huevos ${kind}: ${money(price)}.`];
-    return [`Bandeja de ${units} huevos ${kind} mixtos: ${money(price.totals[0])}. Dos bandejas (${units*2} huevos): ${money(price.totals[1])} en total.`];
+    const hasMixed = offer.offers.some(product => product.sku === mixedSku(p.sku));
+    const hasCoffee = offer.offers.some(product => product.sku === coffeeSku(p.sku));
+    if (asksCoffee && !asksMixed && color !== 'CAFE') return [];
+    if (asksMixed && !asksCoffee && color !== 'MIXTO') return [];
+    if (asksCoffee === asksMixed && color === 'CAFE' && hasMixed) return [];
+    const colorLabel = asksCoffee === asksMixed && color === 'MIXTO' && hasCoffee ? 'mixtos o cafés'
+      : color === 'CAFE' ? 'cafés' : 'mixtos';
+    return [`Bandeja de ${units} huevos ${kind} ${colorLabel}: ${money(price.totals[0])}. Dos bandejas (${units*2} huevos): ${money(price.totals[1])} en total.`];
   });
   return lines.length ? lines.join('\n') : null;
 }
