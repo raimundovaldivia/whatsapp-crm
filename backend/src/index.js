@@ -219,6 +219,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
     require('./services/social-stories').startSocialStoriesJob();
     startFollowUpJob(io);
     startHotClosingJob(io);
+    require('./services/ad-quote-follow-up').start(io);
     startScheduledFollowUpJob(io);
     startCampaignFollowUpJob(io);
     startJourneyRunner(io);
@@ -250,6 +251,7 @@ async function shutdown() {
   try {
     require('./services/referral-automation').stop();
     require('./services/outbound-message-queue').stop();
+    await require('./services/ad-quote-follow-up').stop();
     await require('./services/order-notice-queue').stop();
     require('./services/meta-purchase-sync').stopMetaPurchaseSyncJob();
     require('./services/social-stories').stopSocialStoriesJob();

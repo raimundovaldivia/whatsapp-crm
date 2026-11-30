@@ -1,0 +1,68 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { PGlite } = require('@electric-sql/pglite');
+const { buildMessage, findCandidates, claim } = require('../src/services/ad-quote-follow-up');
+const { REVIEW_REMINDER } = require('../src/services/order-checkout');
+
+const quote = 'Nuestra promo es de 2 bandejas de 30 huevos de primera (L mixtos o cafés), 60 huevos por $16.000. ¿En qué sector te gustaría recibirlos?';
+const summaries = 'Revisa el resumen antes de crear tu pedido:\n📦 2x Huevos L cafés · Bandeja de 30 — $16.000\n¿Todo correcto?';
+const now = new Date('2026-11-30T15:00:00Z');
+
+test('retoma el precio exacto o aclara una sola cosa sin prometer cupo', () => {
+  const history = [{ direction: 'inbound', content: 'Hola, quiero información' }, { direction: 'outbound', content: quote }];
+  const reply = (last, draft = {}) => buildMessage(last, history, draft, { zone: 'La Serena y Coquimbo' }, now);
+  assert.match(reply(quote), /sector.*\$16\.000/);
+  assert.match(reply(quote, { city: 'La Serena' }), /revise si.*\$16\.000 hoy/);
+  assert.match(reply('Bandeja XL de 30: $9.900.\nCaja de 100 huevos XL: $24.500.'), /bandeja XL o la caja XL/);
+  assert.equal(reply(summaries), REVIEW_REMINDER);
+  assert.match(reply(summaries, { delivery_date: '2026-11-29' }), /próximo reparto disponible/);
+  assert.equal(buildMessage(quote, [{ direction: 'inbound', content: 'Solo estaba cotizando' }], {}, {}, now), null);
+  assert.equal(buildMessage(quote, [{ direction: 'inbound', content: 'SALIR' }], {}, {}, now), null);
+  const color = 'Para las 2 bandejas, ¿prefieres mixtas (café y blancos) o solo café?';
+  assert.equal(buildMessage(color, [...history, { direction: 'inbound', content: 'Las dos' }, { direction: 'outbound', content: color }], {}, {}, now), color);
+});
+
+test('la ventana de 25 a 30 minutos reclama una sola vez y revalida respuestas, actividad humana, pedidos y bajas', async () => {
+  const pool = new PGlite();
+  try {
+    await pool.exec(
+      'CREATE TABLE settings (organization_id int, key text, value text);' +
+      'CREATE TABLE conversations (id int, organization_id int, phone_number text, whatsapp_channel_id int, order_draft text, sales_started_at timestamp, same_day_hold_until timestamp, source_channel text, agent_mode text, pipeline_state text, hot_lead_excluded bool, campaign_manual_hold bool, agent_mode_changed_at timestamp, last_message_at timestamp, last_inbound_at timestamp);' +
+      'CREATE TABLE whatsapp_channels (id int, organization_id int, provider text, assigned_user_id int);' +
+      'CREATE TABLE messages (id int, conversation_id int, direction text, sent_by text, agent_type text, type text, status text, content text, created_at timestamp);' +
+      'CREATE TABLE ad_quote_follow_ups (quote_message_id int PRIMARY KEY);' +
+      'CREATE TABLE whatsapp_attributions (organization_id int, conversation_id int, provider text, source_type text, message_id int, ad_id text, ctwa_clid text, last_seen_at timestamptz);' +
+      'CREATE TABLE contacts (organization_id int, phone text, opt_out bool);' +
+      'CREATE TABLE orders (organization_id int, conversation_id int, customer_phone text, status text, created_at timestamp);' +
+      'CREATE TABLE shopify_orders (organization_id int, customer_phone text, financial_status text, raw_json jsonb, shopify_created_at timestamp, synced_at timestamp);' +
+      'CREATE TABLE payment_proofs (organization_id int, conversation_id int, created_at timestamp);'
+    );
+    await pool.exec(
+      "INSERT INTO settings VALUES (7, 'ad_quote_follow_up_since', '2026-11-30T14:00:00Z');" +
+      "INSERT INTO conversations VALUES (1, 7, '56911111111', 1, '{}', NULL, NULL, 'whatsapp', 'ai', 'interested', false, false, NULL, '2026-11-30 14:35:00', '2026-11-30 14:34:00');" +
+      "INSERT INTO whatsapp_channels VALUES (1, 7, 'evolution', NULL);" +
+      "INSERT INTO whatsapp_attributions VALUES (7, 1, 'evolution', 'click_to_whatsapp', 1, '1234', NULL, '2026-11-30T14:34:00Z');" +
+      "INSERT INTO messages VALUES (1, 1, 'inbound', 'client', NULL, 'text', 'read', 'Hola', '2026-11-30 14:34:00');"
+    );
+    await pool.query("INSERT INTO messages VALUES (2, 1, 'outbound', 'ai', 'sales', 'text', 'sent', $1, '2026-11-30 14:35:00')", [quote]);
+    assert.equal((await findCandidates(pool, new Date('2026-11-30T14:59:59Z'))).length, 0);
+    assert.equal((await findCandidates(pool, new Date('2026-11-30T15:05:00Z'))).length, 0);
+    assert.deepEqual((await findCandidates(pool, now)).map(row => row.quote_id), [2]);
+    assert.deepEqual(await Promise.all([claim(pool, 2), claim(pool, 2)]), [true, false]);
+    assert.equal((await findCandidates(pool, now)).length, 0);
+    assert.equal((await findCandidates(pool, now, 2)).length, 1);
+
+    await pool.exec("INSERT INTO messages VALUES (3, 1, 'inbound', 'client', NULL, 'text', 'read', 'Sí', '2026-11-30 14:59:00')");
+    assert.equal((await findCandidates(pool, now, 2)).length, 0);
+    await pool.exec("DELETE FROM messages WHERE id = 3; UPDATE conversations SET campaign_manual_hold = true");
+    assert.equal((await findCandidates(pool, now, 2)).length, 0);
+    await pool.exec("UPDATE conversations SET campaign_manual_hold = false; INSERT INTO orders VALUES (7, 2, '+56 9 1111 1111', 'confirmed', '2026-11-30 14:50:00')");
+    assert.equal((await findCandidates(pool, now, 2)).length, 0);
+    await pool.exec("DELETE FROM orders; INSERT INTO contacts VALUES (7, '+56 9 1111 1111', true)");
+    assert.equal((await findCandidates(pool, now, 2)).length, 0);
+    await pool.exec("DELETE FROM contacts; UPDATE settings SET value = '2026-11-30T14:36:00Z'");
+    assert.equal((await findCandidates(pool, now, 2)).length, 0);
+  } finally {
+    await pool.close();
+  }
+});
