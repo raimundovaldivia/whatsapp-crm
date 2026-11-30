@@ -989,8 +989,9 @@ async function getHotClosingCandidates(now = new Date()) {
            c.pipeline_state, c.order_draft, c.agent_mode,
            c.sales_started_at, c.same_day_hold_until,
            c.hot_follow_up_sent_at, c.hot_follow_up_count, c.hot_follow_up_stage,
-           c.last_inbound_at, c.last_message_at
+           c.last_inbound_at, c.last_message_at, delivery.value AS delivery_info
       FROM conversations c
+      LEFT JOIN settings delivery ON delivery.organization_id = c.organization_id AND delivery.key = 'delivery_info'
      WHERE c.agent_mode = 'ai'
        AND NOT ${isAdQuoteFollowUpConversation('c')}
        AND c.pipeline_state IN ('interested','collecting_order')

@@ -690,7 +690,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   const deliveryRaw   = await db.getSetting(orgId, 'delivery_info');
   const freeShippingRaw = deliveryEnabled && xlContext.web ? await db.getSetting(orgId, 'store_free_shipping') : null;
   let deliverySection = '';
-  let cutoffTime = previousXlContext.enabled ? '13:00' : null;
+  let cutoffTime = null;
   let deliveryZone = '';
   let deliverySchedule = '';   // el horario tal cual, para responder "¿a qué hora llega?" con dato real
   if (deliveryRaw) {
@@ -698,7 +698,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
       const d = JSON.parse(deliveryRaw);
       deliverySchedule = (d.schedule || '').trim();
       deliveryZone = (d.zone || '').trim();
-      cutoffTime = salesClosing.deliveryCutoff(d) || cutoffTime;
+      cutoffTime = salesClosing.deliveryCutoff(d);
       const lines = [];
       if (d.schedule)       lines.push(`📅 Horarios de entrega: ${d.schedule}`);
       if (d.zone)           lines.push(`📍 Zona de reparto: ${d.zone}`);

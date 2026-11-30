@@ -190,7 +190,7 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
         skipped++;
         continue;
       }
-      const delivery = await db.getSetting(candidate.organization_id, 'delivery_info');
+      const delivery = candidate.delivery_info;
       const cutoffTime = salesClosing.deliveryCutoff(delivery ? JSON.parse(delivery) : null);
       const policy = salesClosing.sameDayPolicy({
         now,
