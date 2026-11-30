@@ -30,7 +30,7 @@ test('cotiza la consulta corta del anuncio en Kapso y respeta el precio de prueb
   }
 });
 
-test('solo las dos bandejas mixtas acordadas usan la escala permanente por SKU', async () => {
+test('solo los calibres y formatos acordados usan la escala permanente por SKU', async () => {
   const catalog = [
     ['XL','mixtos',30,'MIXTO',11990], ['Jumbo','mixtos',20,'MIXTO',9990],
     ['XL','blancos',30,'BLANCO',10990], ['Jumbo','cafés',20,'CAFE',10990],
@@ -53,7 +53,8 @@ test('solo las dos bandejas mixtas acordadas usan la escala permanente por SKU',
   assert.equal(quote([line(products[0],1),line(catalog[0],1)]).total,52500);
   assert.equal(quote([line(products[1],1),line(catalog[1],1)]).total,37900);
   assert.equal(quote([line(products[1],1),line(catalog[0],1)]).total,42400);
-  for (const other of catalog.slice(2)) {
+  assert.equal(quote([line(catalog[3], 2)]).total, 13900);
+  for (const other of catalog.slice(2).filter(product => product !== catalog[3])) {
     assert.equal(promo.specialPrices[other.id],undefined);
     assert.ok(!promo.reply.includes(other.title));
     const publicTotal=xlPricing.applyQuote(priceItems([line(other,2)],catalog),xlPricing.forStore({enabled:true})).total;
@@ -185,4 +186,34 @@ test('cierra acceso ante compra anterior, mensaje directo, otra marca, otro anun
     {ad:{...ad,ad_id:PREVIOUS_AD_ID}},{phone:''},{phone:'123456789012345@lid'},{phone:'00000001'},{destination:'56900000000'}]) {
     assert.equal(await resolve({...incoming,...patch}),null);
   }
+});
+
+test('las bandejas cafés usan la escala de su presentación mixta y conservan el color en el pedido', async () => {
+  const { openingReply, directPriceReply } = require('../src/services/diez-rios-box-ad');
+  const specs = [['L',30,9000,16000], ['XL',30,9900,17900], ['Jumbo',20,7900,13900]];
+  const catalog = specs.flatMap(([grade, units], index) => ['MIXTO', 'CAFE'].map((color, variant) => ({
+    id: String(10 + 2 * index + variant),
+    sku: `DR-EGG-V2-${grade.toUpperCase()}-${units}-${color}`,
+    title: `Huevos ${grade} ${color === 'CAFE' ? 'cafés' : 'mixtos'} · Bandeja de ${units}`,
+    priceMin: 12990,
+  })));
+  const offer = await resolve({...incoming, products:catalog});
+  assert.match(openingReply('Hola', offer), /mixtos o cafés.*16\.000/);
+  for (const [index, [grade, units, single, pair]] of specs.entries()) {
+    const [mixed, coffee] = catalog.slice(2 * index, 2 * index + 2);
+    assert.deepEqual(offer.specialPrices[coffee.id], offer.specialPrices[mixed.id]);
+    const reply = directPriceReply(`Precio bandeja ${grade} cafés`, offer);
+    assert.match(reply, /cafés/);
+    assert.ok(reply.includes(pair.toLocaleString('es-CL')));
+    assert.doesNotMatch(reply, /mixtos/);
+    assert.match(directPriceReply(`Precio bandeja ${grade} mixtos`, offer), /mixtos:/);
+    for (const [quantity, total] of [[1,single],[2,pair]]) {
+      const quote = priceItems([{ product_name: coffee.title, quantity }], offer.products, { specialPrices: offer.specialPrices });
+      assert.equal(quote.total, total);
+      assert.equal(quote.items[0].product_id, coffee.id);
+    }
+  }
+  assert.equal(directPriceReply('Precio bandeja XL cafés de 20', offer), null);
+  const coffeeOnly = await resolve({...incoming, products:catalog.filter(p => p.sku.endsWith('-CAFE'))});
+  assert.match(openingReply('Hola', coffeeOnly), /L cafés.*16\.000/);
 });
