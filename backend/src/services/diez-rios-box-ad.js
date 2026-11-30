@@ -7,8 +7,9 @@ const PREVIOUS_REEL_ID = '120251480763710010';
 const KAPSO_EGG_AD = '120251607371080010';
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
 const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
+const XL_BOX_SKU = 'DR-EGG-BOX-XL-100';
 const PRICES = new Map([
-  ['DR-EGG-BOX-XL-100', 24500],
+  [XL_BOX_SKU, 24500],
   ['DR-EGG-BOX-XL-180', 45000],
   ['DR-EGG-BOX-JUMBO-100', 32500],
   [L_TRAY_SKU, { totals: [9000, 16000, 23000, 30000, 37000, 43800] }],
@@ -16,6 +17,18 @@ const PRICES = new Map([
   ['DR-EGG-V2-JUMBO-20-MIXTO', { boxSku: 'DR-EGG-BOX-JUMBO-100', totals: [7900, 13900, 18900, 23400, 27000] }],
 ]);
 const money = amount => '$' + amount.toLocaleString('es-CL');
+
+function openingReply(message, offer) {
+  if (!offer?.fresh) return null;
+  const text = String(message || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/\b(?:cajas?|bandejas?|xl|extra(?:s)?|jumbo|primera|l|m|ques\w*|aceitunas?|leche|manjar|despach\w*|repart\w*|envio|mayor|factura|blanc\w*|cafe\w*|mixt\w*|pedid\w*|pedir|comprar|confirm\w*|manana|todos?|todas?|lista|catalogo|formatos?|\d+)\b/.test(text)) return null;
+  if (!/\b(?:hola|buenas|buenos|info(?:rmacion)?|precios?|valores?|cuanto|huevos?|huevitos|ofertas?|promocion|promo)\b/.test(text)) return null;
+
+  const tray = offer.offers.find(product => product.sku === L_TRAY_SKU);
+  if (!tray) return directPriceReply('Precios', offer) || offer.reply;
+  const total = offer.specialPrices[tray.id].totals[1];
+  return `¡Hola! Somos Diez Ríos 👋 Nuestra promo es de 2 bandejas de 30 huevos de primera (L mixtos), 60 huevos por ${money(total)}. ¿En qué sector te gustaría recibirlos?`;
+}
 
 function offerLine(product, prices) {
   const price = prices.get(product.sku);
@@ -91,6 +104,7 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
   }));
   return {
     messageId: entryMessageId, fresh, offers, specialPrices,
+    salesGuidance: 'Responde primero lo que pidió el cliente. Si busca mayor cantidad o pregunta por cajas en general, recomienda la caja XL de 100 cuando figure disponible. Si busca los huevos más grandes o pide Jumbo, ofrece el formato Jumbo disponible. Usa los precios indicados y conserva el formato que el cliente elija.',
     products: products.map(product => {
       const rule = prices.get(product.sku);
       if (!rule) return product;
@@ -122,7 +136,10 @@ function directPriceReply(message, offer) {
   const traySizes = text.match(/\b(?:20|30|60)\b/g);
   // Specific multi-pack quantities go through the existing quantity calculator.
   if (/\b(?:[3-9]|\d{2,}|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(?:bandejas?|cajas?)\b/.test(text)) return null;
-  const lines = offer.offers.flatMap(p => {
+  const offeredProducts = box && !tray && !boxSizes && !kinds.length
+    ? [...offer.offers.filter(p => p.sku === XL_BOX_SKU), ...offer.offers.filter(p => p.sku !== XL_BOX_SKU)]
+    : offer.offers;
+  const lines = offeredProducts.flatMap(p => {
     // Box and tray SKUs share the caliber and size positions after DR-EGG.
     const [, , type, grade, count] = p.sku.split('-');
     const isBox = type === 'BOX';
@@ -145,4 +162,4 @@ function concernsBoxes(message, draft, offer) {
     offer.offers.some(product => product.title === (item.product_name || item.name)));
 }
 
-module.exports = { AD_ID, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply };
+module.exports = { AD_ID, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply };
