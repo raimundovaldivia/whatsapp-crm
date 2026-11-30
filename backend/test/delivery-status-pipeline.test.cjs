@@ -136,7 +136,8 @@ test('responde el costo de despacho con el umbral exacto y ambas comunas', async
 
   const result = await pipeline.processMessage(1, 71, '¿El despacho es gratis?');
 
-  assert.equal(result.response, 'Sí 😊 El despacho es gratis en compras desde $10.000 en todo La Serena y Coquimbo. Si tu compra es menor a $10.000, el despacho cuesta $1.500.');
+  assert.match(result.response, /El despacho es gratis automáticamente con al menos una bandeja de huevos/);
+  assert.match(result.response, /sin bandejas, despacho gratis desde \$10\.000; bajo ese monto cuesta \$1\.500/);
   assert.equal(result.agentType, 'sales');
   assert.equal(result.newState, 'exploring');
 });

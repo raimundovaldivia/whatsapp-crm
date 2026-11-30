@@ -239,7 +239,7 @@ function deliveryPriceLine(ctx, rawThreshold, shippingRule) {
   if (shippingRule?.freeWithEggTray) {
     const threshold = shippingRule.freeFrom ?? deliveryThreshold(rawThreshold);
     const fee = shippingRule.fee ?? 1500;
-    return `🚚 Despacho gratis automáticamente con al menos una bandeja de huevos en La Serena y Coquimbo, dentro de cobertura. Para pedidos sin bandejas, despacho gratis desde ${money(threshold)}; bajo ese monto cuesta ${money(fee)}.`;
+    return `🚚 El despacho es gratis automáticamente con al menos una bandeja de huevos en La Serena y Coquimbo, dentro de cobertura. Para pedidos sin bandejas, despacho gratis desde ${money(threshold)}; bajo ese monto cuesta ${money(fee)}.`;
   }
   if (!ctx?.web) return '';
   const threshold = deliveryThreshold(rawThreshold);
