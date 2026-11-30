@@ -304,6 +304,7 @@ function fixture(options = {}) {
   };
   const pipeline = load('src/services/pipeline.js', {
     '../db/database': db,
+    ...(options.botAddOns ? { './bot-order-add-ons': options.botAddOns } : {}),
     './commercial': { consumeBotTurn: async () => { if (options.botUnavailable) throw new Error('Bot unavailable'); }, permitted: async () => !!options.deliveryEnabled },
     './inbound-message-policy': { isLikelyAutomaticReply: () => false, isGiftedStockReply: () => false, isBareLinkMessage: () => false },
     './shopify-api': { formatProductsForAI: () => '' },
@@ -880,4 +881,37 @@ test('un sí al recordatorio del resumen vigente sí registra el pedido', async 
   const result = await f.pipeline.processMessage(7, 91, 'Sí');
   assert.equal(f.calls.orders.length, 1);
   assert.equal(result.newState, 'confirmed');
+});
+
+test('el flujo real ofrece el extra después de guardar y retoma la aceptación antes de abrir otro pedido', async () => {
+  const history = [];
+  const promptVersion = 'order-add-on:812:12345678-1234-1234-1234-123456789abc';
+  let offeredOrderId;
+  let accepted = 0;
+  const f = fixture({ history, webPricing: true, deliveryEnabled: true, botAddOns: {
+    offer: async (_db, orgId, conversation, id) => {
+      assert.equal(orgId, 7);
+      assert.equal(conversation.id, 91);
+      assert.equal(f.calls.orders.length, 1);
+      offeredOrderId = id;
+      return { response: '¿Agrego un manjar por $6.000?', promptVersion };
+    },
+    reply: async (_db, _org, _conversation, message, recent) => {
+      if (message !== 'Sí, agrégalo' || recent.at(-1)?.prompt_version !== promptVersion) return null;
+      accepted++;
+      return { response: 'Agregué el manjar.', orderUpdated: { orderId: 812 }, agentType: 'orders', newState: 'done' };
+    },
+  } });
+  const review = await f.pipeline.processMessage(7, 91, 'Estos son mis datos');
+  assert.equal(offeredOrderId, undefined);
+  history.push({ direction: 'outbound', content: review.response });
+  const confirmed = await f.pipeline.processMessage(7, 91, 'Sí, todo correcto');
+  assert.equal(offeredOrderId, 812);
+  assert.equal(confirmed.promptVersion, promptVersion);
+  assert.match(confirmed.response, /Agrego un manjar por \$6\.000/);
+  history.push({ direction: 'outbound', content: confirmed.response, prompt_version: confirmed.promptVersion });
+  const extra = await f.pipeline.processMessage(7, 91, 'Sí, agrégalo');
+  assert.equal(accepted, 1);
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(extra.orderUpdated.orderId, 812);
 });
