@@ -1,0 +1,118 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { PGlite } = require('@electric-sql/pglite');
+const { load } = require('./helpers.cjs');
+const { todayISOChile } = require('../src/services/business-date');
+
+const date = todayISOChile();
+const original = [{ name: 'Huevos XL', quantity: 1, price: 10800, product_id: 7, line_total: 10800 }];
+const products = [{ productId: '7', quantity: 1 }, { productId: '9', quantity: 1 }];
+const request = { source: 'bot', id: 42, mode: 'offer', products };
+
+async function fixture(t) {
+  const pool = new PGlite();
+  t.after(() => pool.close());
+  await pool.exec(
+    'CREATE TABLE orders (id int, organization_id int, conversation_id int, customer_phone text, status text, ' +
+      'items text, total_price text, delivery_date date, delivered_at timestamp, payment_marked_at timestamp, ' +
+      'payment_method text, payment_cash_amount numeric, payment_transfer_amount numeric, updated_at timestamp);' +
+    'CREATE TABLE shopify_orders (shopify_order_id text, organization_id int, shopify_name text, customer_phone text, ' +
+      'crm_status text, financial_status text, fulfillment_status text, items jsonb, total_price numeric, ' +
+      'delivery_date date, delivered_at timestamp, payment_marked_at timestamp, payment_method text, payment_cash_amount numeric, ' +
+      'payment_transfer_amount numeric, synced_at timestamp, delivery_modified boolean, raw_json jsonb);' +
+    'CREATE TABLE payment_proofs (organization_id int, order_id int, status text);' +
+    'CREATE TABLE conversations (id int, organization_id int, phone_number text, source_channel text, last_message_at timestamp, pipeline_state text);' +
+    'CREATE TABLE contacts (organization_id int, phone text, opt_out boolean);' +
+    'CREATE TABLE messages (conversation_id int);' +
+    "INSERT INTO conversations VALUES (15, 3, '56912345678', 'whatsapp', NOW(), 'confirmed'), " +
+      "(16, 3, '56912345678', 'whatsapp', NOW() + interval '1 day', 'confirmed'), (17, 5, '56912345678', 'whatsapp', NOW(), 'confirmed');" +
+    'INSERT INTO messages VALUES (15), (16), (17);' +
+    'CREATE TABLE delivery_routes (id int, organization_id int, status text, started_at timestamp, orders jsonb, optimized_route jsonb, load_checklist jsonb);'
+  );
+  await pool.query("INSERT INTO orders VALUES (42, 3, 15, '912345678', 'asignado_ruta', $1, '12800', $2, NULL, NULL, 'transferencia', 0, 12800, NOW())", [JSON.stringify(original), date]);
+  await pool.query("INSERT INTO shopify_orders VALUES ('75', 3, '#075', '912345678', 'nuevo', 'pending', 'unfulfilled', $1, 12800, $2, NULL, NULL, NULL, NULL, NULL, NOW(), FALSE, '{}')", [JSON.stringify(original), date]);
+  const stops = [{ source: 'bot', id: 42, totalPrice: 12800, items: original }];
+  await pool.query("INSERT INTO delivery_routes VALUES (101, 3, 'sent', NULL, $1, $1, '{\"Huevos XL\": true}')", [JSON.stringify(stops)]);
+
+  const catalog = [{ id: 7, title: 'Huevos XL', stock: 2, price: 10800 }, { id: 9, title: 'Manjar', stock: -1, price: 6000 }];
+  const delivery = load('src/services/delivery-items.js', { './delivery-notifications': {} });
+  const service = load('src/services/order-add-ons.js', {
+    './business-date': require('../src/services/business-date'),
+    './order-product-catalog': {
+      getOrderProductCatalog: async (_, org, phone) => {
+        assert.equal(org, 3);
+        assert.equal(phone, '56912345678');
+        return catalog;
+      },
+      phoneVariants: phone => [String(phone).replace(/^9/, '569')],
+    },
+    './manual-order-pricing': {
+      quoteOrder: async (_, org, phone, { items }) => {
+        assert.equal(org, 3);
+        assert.equal(phone, '56912345678');
+        const priced = items.map(({ productId, quantity }) => {
+          const product = catalog.find(p => String(p.id) === productId);
+          return { product_id: product.id, productId: product.id, title: product.title, price: product.price, quantity, line_total: product.price * quantity };
+        });
+        return { items: priced, total: priced.reduce((total, line) => total + line.line_total, 0), signature: JSON.stringify(priced) };
+      },
+    },
+    './delivery-items': delivery,
+  });
+  const client = {
+    query: async (...args) => {
+      const result = await pool.query(...args);
+      return { ...result, rowCount: result.rows.length };
+    },
+    release() {},
+  };
+  const db = { getPool: () => ({ ...client, connect: async () => client }) };
+  return { pool, db, service, catalog };
+}
+
+test('prepara una oferta en el chat asociado al pedido y respeta la baja comercial', async t => {
+  const { pool, db, service } = await fixture(t);
+  const offer = await service.preview(db, 3, request);
+  assert.equal(offer.conversationId, 15);
+  assert.match(offer.message, /#DR-42/);
+  assert.match(offer.message, /Manjar — \$6\.000/);
+  assert.equal(offer.total, 29600);
+  const current = await pool.query('SELECT items FROM orders WHERE id = 42');
+  assert.deepEqual(JSON.parse(current.rows[0].items), original);
+  await pool.exec("INSERT INTO contacts VALUES (3, '+56 9 1234 5678', TRUE)");
+  await assert.rejects(service.preview(db, 3, request), /dejar de recibir ofertas/);
+});
+
+test('suma los extras a la carga y preserva el total original y sus líneas', async t => {
+  const { pool, db, service } = await fixture(t);
+  const input = { ...request, mode: 'add' };
+  const preview = await service.preview(db, 3, input);
+  const result = await service.apply(db, 3, { ...input, signature: preview.signature });
+  assert.deepEqual(JSON.parse(result.after.items)[0], original[0]);
+  assert.equal(JSON.parse(result.after.items).length, 3);
+  assert.equal(Number(result.after.total_price), 29600);
+  assert.equal(Number(result.after.payment_transfer_amount), 29600);
+  assert.equal(result.syncedRoutes, 1);
+  const { rows: [route] } = await pool.query('SELECT * FROM delivery_routes WHERE id = 101');
+  assert.equal(route.orders[0].totalPrice, 29600);
+  assert.equal(route.optimized_route[0].items.length, 3);
+  assert.deepEqual(route.load_checklist, {});
+  await assert.rejects(service.apply(db, 3, { ...input, signature: preview.signature }), /cambiaron/);
+});
+
+test('guarda los extras de Shopify y protege pedidos pagados, iniciados o sin stock', async t => {
+  const { pool, db, service, catalog } = await fixture(t);
+  const input = { ...request, source: 'shopify', id: '75', mode: 'add' };
+  const quote = await service.preview(db, 3, input);
+  catalog[0].stock = 0;
+  await assert.rejects(service.apply(db, 3, { ...input, signature: quote.signature }), /stock suficiente/);
+  catalog[0].stock = 2;
+  const result = await service.apply(db, 3, { ...input, signature: quote.signature });
+  assert.equal(result.after.delivery_modified, true);
+  assert.equal(result.after.items.length, 3);
+
+  await pool.exec("UPDATE shopify_orders SET financial_status = 'paid'; UPDATE orders SET status = 'en_camino';");
+  await assert.rejects(service.preview(db, 3, input), /pago registrado/);
+  await assert.rejects(service.preview(db, 3, request), /antes del despacho/);
+  await assert.rejects(service.preview(db, 5, request), /no encontrado/);
+});
