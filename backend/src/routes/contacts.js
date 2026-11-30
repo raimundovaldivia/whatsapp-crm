@@ -944,6 +944,34 @@ router.get('/:phone/prices', async (req, res) => {
   }
 });
 
+router.route('/:phone/promotional-pricing')
+  .all(requireAdminAccess)
+  .get(async (req, res) => {
+    try {
+      const { manualPricingContact } = require('../services/diez-rios-box-ad');
+      const customer = await manualPricingContact(db.getPool(), req.orgId, req.params.phone);
+      res.json({ eligible: Boolean(customer), active: customer?.active ?? false });
+    } catch (err) {
+      console.error('[contacts] Error leyendo promoción del cliente:', err.message);
+      res.status(500).json({ error: 'No se pudo consultar la promoción.' });
+    }
+  })
+  .put(async (req, res) => {
+    const { active } = req.body || {};
+    if (typeof active !== 'boolean') return res.status(400).json({ error: 'Indica si quieres activar o quitar la promoción.' });
+    try {
+      const { manualPricingContact, setManualPricing } = require('../services/diez-rios-box-ad');
+      const pool = db.getPool();
+      const customer = await manualPricingContact(pool, req.orgId, req.params.phone);
+      if (!customer) return res.status(404).json({ error: 'La promoción está disponible para clientes particulares de Diez Ríos.' });
+      await setManualPricing(pool, req.orgId, customer.phone, active);
+      res.json({ active });
+    } catch (err) {
+      console.error('[contacts] Error guardando promoción del cliente:', err.message);
+      res.status(500).json({ error: 'No se pudo guardar la promoción.' });
+    }
+  });
+
 /**
  * PUT /api/contacts/:phone/prices
  * Crea o actualiza un precio especial para un producto.
