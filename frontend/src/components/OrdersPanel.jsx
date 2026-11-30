@@ -1973,7 +1973,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
 
   const selectProduct = (idx, productId) => {
     const product = products.find(p => String(p.id) === productId);
-    updateItem(idx, { productId: product ? productId : '', unitPriceEdited: false, discount: '', discountType: 'percent', name: product?.title || '', price: product ? String(product.price) : '' });
+    updateItem(idx, { productId: product ? productId : '', unitPriceEdited: false, discount: '', discountType: 'percent', name: product?.title || '', price: product ? String(product.promotion_price ?? product.price) : '' });
   };
 
   const pricingItems = items.map(item => ({
@@ -2083,7 +2083,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
                         onChange={e => selectProduct(idx, e.target.value)}>
                         <option value="">— Seleccionar o escribir —</option>
                         {products.map(p => (
-                          <option key={p.id} value={String(p.id)}>{p.title} · ${Number(p.price).toLocaleString('es-CL')}</option>
+                          <option key={p.id} value={String(p.id)}>{p.title} · ${Number(p.promotion_price ?? p.price).toLocaleString('es-CL')}{p.promotion_price != null ? ' · Promo anuncio' : p.special_price ? ' · Precio especial' : ''}</option>
                         ))}
                       </select>
                     ) : null}
@@ -2098,7 +2098,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
                     onChange={e => updateItem(idx, { quantity: e.target.value })} />
                   {/* Precio */}
                   <input style={{ ...inp, width: '90px', flexShrink: 0 }}
-                    type="number" min="0" value={item.productId && !item.unitPriceEdited ? (products.find(p => String(p.id) === item.productId)?.price ?? item.price) : item.price}
+                    type="number" min="0" value={item.productId && !item.unitPriceEdited ? (products.find(p => String(p.id) === item.productId)?.promotion_price ?? products.find(p => String(p.id) === item.productId)?.price ?? item.price) : item.price}
                     onChange={e => updateItem(idx, { price: e.target.value, unitPriceEdited: true })}
                     placeholder="Precio" />
                   {items.length > 1 && (
