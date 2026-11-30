@@ -375,7 +375,7 @@ test('WhatsApp del anuncio: la bienvenida, el resumen y la orden guardada respet
   const id = require('../src/services/diez-rios-box-ad').AD_ID;
   for (const [sku,title,price,promo,quantity] of [
     ['DR-EGG-BOX-XL-180','Huevos XL · Caja de 180',55000,45000,2],
-    ['DR-EGG-BOX-JUMBO-100','Huevos Jumbo · Caja de 100',37000,27000,1],
+    ['DR-EGG-BOX-JUMBO-100','Huevos Jumbo · Caja de 100',37000,32500,1],
   ]) {
     const history = [{id:1,direction:'inbound',content:'Hola'}];
     const options = {history,webPricing:true,state:'exploring',draft:{},
@@ -434,7 +434,7 @@ for (const scenario of ['orgánico nuevo', 'anuncio', 'recompra orgánica']) {
       boxAd:referral && {ad_id:referral.adId, message_id:1, provider:'evolution', first_seen_at:'2026-11-07T20:00:00Z'},
       extract:previous => ({...previous, ...draft(), items:itemSelection})};
     const f = fixture(options);
-    const expected = scenario === 'orgánico nuevo' ? [55000,37000] : [45000,27000];
+    const expected = scenario === 'orgánico nuevo' ? [55000,37000] : [45000,32500];
     const total = expected[0] + expected[1];
     const first = await f.pipeline.processMessage(7,91,message);
     if (viaAd) {
@@ -812,5 +812,47 @@ test('confirmar un resumen guardado sigue comprobando el precio y el stock vigen
     const result = await f.pipeline.processMessage(7, 91, 'Sí, confirmo el pedido');
     assert.equal(f.calls.orders.length, 0);
     assert.notEqual(result.newState, 'confirmed');
+  }
+});
+
+test('WhatsApp confirma color antes del resumen en L, XL, M y Jumbo y recalcula una de cada', async () => {
+  for (const [grade, units, answer, expected] of [
+    ['L', 30, 'una de cada', ['MIXTO', 'CAFE']],
+    ['XL', 30, 'café', ['CAFE']],
+    ['M', 30, 'sí', ['MIXTO']],
+    ['JUMBO', 20, 'me da lo mismo', ['MIXTO']],
+  ]) {
+    const products = (grade === 'M' ? ['MIXTO'] : ['MIXTO', 'CAFE']).map((color, index) => ({
+      id: 41 + index, sku: `DR-EGG-V2-${grade}-${units}-${color}`, active: true, stock: 10,
+      title: `Huevos ${grade === 'JUMBO' ? 'Jumbo' : grade} ${color === 'CAFE' ? 'cafés' : 'mixtos'} · Bandeja de ${units}`, price: 9990,
+    }));
+    const initial = { ...draft(), items: [{ product_name: products[0].title, quantity: 2 }] };
+    const history = [];
+    const options = { history, products, draft: initial, webPricing: true, whatsappChannelId: 4,
+      pool: { query: async sql => ({ rows: sql.includes('FROM box_ad_customers') ? [{ entry_message_id: '19' }] : [] }) } };
+    const f = fixture(options);
+    async function turn(message) {
+      history.push({ direction: 'inbound', content: message });
+      const result = await f.pipeline.processMessage(7, 91, message);
+      history.push({ direction: 'outbound', content: result.response });
+      return result.response;
+    }
+    const question = await turn('Anótame dos bandejas');
+    assert.match(question, /mixtas \(café y blancos\)/, grade);
+    assert.equal(f.calls.orders.length, 0);
+    if (grade !== 'M') {
+      assert.match(question, /solo café/);
+      assert.match(await turn('Sí'), /solo café/);
+      assert.equal(f.calls.orders.length, 0);
+    }
+    const review = await turn(answer);
+    assert.match(review, /¿Todo correcto\?/);
+    if (grade === 'L') assert.match(review, /18\.000/);
+    assert.equal(f.calls.orders.length, 0);
+    await turn('Sí, todo correcto');
+    assert.equal(f.calls.orders.length, 1);
+    const ordered = f.calls.orders[0].items;
+    assert.deepEqual(ordered.map(line => products.find(product => product.title === line.name).sku.split('-').at(-1)), expected);
+    assert.equal(ordered.reduce((sum, line) => sum + line.quantity, 0), 2);
   }
 });
