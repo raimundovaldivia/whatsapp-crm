@@ -20,12 +20,14 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "express-rate-limit": "^8.0.0",
+    "html-to-text": "^10.0.1",
     "ipaddr.js": "^2.2.0",
     "jsonwebtoken": "^9.0.3",
     "pdfjs-dist": "^6.3.289",
     "pg": "^8.11.5",
     "sharp": "0.35.5",
     "socket.io": "^4.7.5",
+    "svix": "^2.11.2",
     "twilio": "^6.0.2"
   },
   "devDependencies": {
