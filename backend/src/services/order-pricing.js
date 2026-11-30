@@ -55,6 +55,12 @@ function explicitPackageType(value) {
   return null;
 }
 
+function boxUnits(text) {
+  const match = text.match(/\bcaja\s+(?:(?:m|l|xl|jumbo|extra|super extra)\s+)?(?:de\s+)?(\d{2,3})\b/)
+    || text.match(/\b(\d{2,3})\s*(?:huevos?|unidades?)\b/);
+  return match ? Number(match[1]) : null;
+}
+
 function candidatePackageType(candidate) {
   const explicit = explicitPackageType(candidate?.title);
   if (explicit) return explicit;
@@ -158,15 +164,9 @@ function matchProduct(name, catalog) {
     // "La caja" no identifica una presentación: para Diez Ríos la cantidad
     // de huevos es el dato que distingue el formato. No se deduce del calibre,
     // del historial ni de un número que podría ser un precio.
-    const unitMatch = q.match(/\bcaja\s*(?:de\s*)?(\d{2,3})\b/)
-      || q.match(/\b(\d{2,3})\s*(?:huevos?|unidades?)\b/);
-    if (!unitMatch) return null;
-    const requestedUnits = Number(unitMatch[1]);
-    candidates = candidates.filter(candidate => {
-      const title = norm(candidate.title);
-      return new RegExp(`\\b${requestedUnits}\\s*(?:huevos?|unidades?)\\b`).test(title)
-        || new RegExp(`\\bcaja\\s*(?:de\\s*)?${requestedUnits}\\b`).test(title);
-    });
+    const requestedUnits = boxUnits(q);
+    if (!requestedUnits) return null;
+    candidates = candidates.filter(candidate => boxUnits(norm(candidate.title)) === requestedUnits);
     if (!candidates.length) return null;
   }
 

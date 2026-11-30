@@ -7,6 +7,7 @@ const PREVIOUS_REEL_ID = '120251480763710010';
 const KAPSO_EGG_AD = '120251607371080010';
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
 const PRICES = new Map([
+  ['DR-EGG-BOX-XL-100', 24500],
   ['DR-EGG-BOX-XL-180', 45000],
   ['DR-EGG-BOX-JUMBO-100', 27000],
   ['DR-EGG-V2-XL-30-MIXTO', { boxSku: 'DR-EGG-BOX-XL-180', totals: [9900, 17900, 24900, 31900, 38900, 45000] }],
@@ -107,15 +108,17 @@ function directPriceReply(message, offer) {
       /\b(?:ques\w*|aceitunas?|leche|despacho|envio|mayor|factura|primera|blanc\w*|cafe\w*|pedido|confirm\w*|manana|l|m)\b/.test(text)) return null;
   const box = /\b(?:cajas?|100|180)\b/.test(text);
   const tray = /\b(?:bandejas?|20|30|60)\b/.test(text);
-  const xl = /\b(?:xl|extras?|180|30|60)\b/.test(text);
-  const jumbo = /\b(?:jumbo|100|20)\b/.test(text);
+  const boxSizes = text.match(/\b(?:100|180)\b/g);
+  const xl = /\b(?:xl|extras?|30|60)\b/.test(text);
+  const jumbo = /\b(?:jumbo|20)\b/.test(text);
   // Specific multi-pack quantities go through the existing quantity calculator.
   if (/\b(?:[3-9]|\d{2,}|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(?:bandejas?|cajas?)\b/.test(text)) return null;
   const lines = offer.offers.flatMap(p => {
     const isBox = p.sku.includes('-BOX-');
     const isXL = p.sku.includes('-XL-');
     if ((box !== tray && isBox !== box) || (xl !== jumbo && isXL !== xl)) return [];
-    const units = isBox ? (isXL ? 180 : 100) : (isXL ? 30 : 20);
+    const units = isBox ? Number(p.sku.split('-').at(-1)) : (isXL ? 30 : 20);
+    if (isBox && boxSizes && !boxSizes.includes(String(units))) return [];
     const kind = isXL ? 'XL' : 'Jumbo';
     const price = offer.specialPrices[p.id];
     if (isBox && /\b(?:dos|2)\s+cajas?\b/.test(text)) return [`Dos cajas de ${units} huevos ${kind} cada una (${2*units} huevos): ${money(price*2)} en total.`];
