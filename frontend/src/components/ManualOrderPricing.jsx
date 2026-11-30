@@ -58,7 +58,7 @@ export default function ManualOrderPricing({ colors, pricing, items, onLineChang
       return <div key={index} style={{ borderBottom: '1px solid ' + colors.border, paddingBottom: 7 }}>
         <div style={{ ...row, ...label }}><strong>{item.quantity || 0} × {name}</strong>
           {line && <strong>{money(line.before_order_discount)}</strong>}</div>
-        {line && line.base_total > line.volume_total && <div style={{ ...label, color: colors.green }}>Por cantidad: −{money(line.base_total - line.volume_total)}</div>}
+        {line && line.base_total > line.volume_total && <div style={{ ...label, color: colors.green }}>{line.pricing_source === 'ad_promotion' ? 'Promo del anuncio' : 'Por cantidad'}: −{money(line.base_total - line.volume_total)}</div>}
         <div style={{ ...row, ...label, marginTop: 4 }}><span>Descuento del producto</span>
           {discountInput('Descuento de ' + name, item.discount, item.discountType, changes => onLineChange(index, changes))}</div>
       </div>;
