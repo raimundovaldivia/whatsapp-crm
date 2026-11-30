@@ -856,3 +856,28 @@ test('WhatsApp confirma color antes del resumen en L, XL, M y Jumbo y recalcula 
     assert.equal(ordered.reduce((sum, line) => sum + line.quantity, 0), 2);
   }
 });
+
+test('un sí al seguimiento de despacho de un pedido con datos completos no registra el pedido', async () => {
+  const prompt = '¿Quieres que revise si todavía alcanzamos a llevarte las dos bandejas hoy?';
+  const history = [{ direction: 'outbound', sent_by: 'ai', agent_type: 'ad_quote_follow_up',
+    prompt_version: 'ad_quote_follow_up:v1:delivery', content: prompt }];
+  const f = fixture({ history, draft: draft() });
+  const result = await f.pipeline.processMessage(7, 91, 'Sí, revisa');
+  assert.match(result.response, /sector o comuna/);
+  assert.equal(f.calls.extractions, 0);
+  assert.equal(f.calls.orders.length, 0);
+});
+
+test('un sí al recordatorio del resumen vigente sí registra el pedido', async () => {
+  const { REVIEW_REMINDER } = require('../src/services/order-checkout');
+  const history = [];
+  const f = fixture({ history, draft: draft() });
+  const review = await f.pipeline.processMessage(7, 91, 'Estos son mis datos');
+  assert.match(review.response, /¿Todo correcto\?/);
+  history.push({ direction: 'outbound', sent_by: 'ai', content: review.response },
+    { direction: 'outbound', sent_by: 'ai', agent_type: 'ad_quote_follow_up',
+      prompt_version: 'ad_quote_follow_up:v1:confirmation', content: REVIEW_REMINDER });
+  const result = await f.pipeline.processMessage(7, 91, 'Sí');
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(result.newState, 'confirmed');
+});
