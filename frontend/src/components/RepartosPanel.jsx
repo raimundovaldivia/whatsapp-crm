@@ -15,6 +15,7 @@ import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
 import { Truck, Package, RotateCcw, Send, Check, X, MapPin, ChevronDown, ChevronRight, Phone, Download } from 'lucide-react';
 import { alertOrderEditNotification } from '../utils/order-edit-notification.js';
+import { summarizeRouteLoad } from '../utils/route-load-summary.js';
 
 function uniqueOrders(list) {
   const seen = new Set();
@@ -2337,8 +2338,10 @@ function HistorialRepartos({ colors }) {
                       ? route.optimized_route
                       : (Array.isArray(route.orders) ? route.orders : []);
                     const details = buildManifestDetails(stops);
+                    const { totalAmount, totalEggs, unknownEggPackages } = summarizeRouteLoad(stops);
                     if (!details.length) return (
                       <div style={{ marginBottom: '14px', padding: '12px', border: `1px solid ${colors.border}`, borderRadius: '10px', color: colors.red, fontSize: '12px' }}>
+                        <div style={{ color: colors.textPrimary, fontWeight: 700 }}>Monto de la ruta {CLP(totalAmount)}</div>
                         Esta ruta no tiene productos detallados. Revisa los pedidos antes de iniciar el reparto.
                       </div>
                     );
@@ -2354,6 +2357,15 @@ function HistorialRepartos({ colors }) {
                           <Package size={16} color={colors.green} />
                           <div style={{ flex: 1 }}>
                             <div style={{ color: colors.textPrimary, fontWeight: 800, fontSize: '13px' }}>Carga de esta ruta</div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 18px', marginTop: '4px', color: colors.textPrimary, fontSize: '14px', fontWeight: 700 }}>
+                              <span>Monto de la ruta {CLP(totalAmount)}</span>
+                              <span>{totalEggs.toLocaleString('es-CL')} huevos{unknownEggPackages > 0 ? ' contabilizados' : ' en total'}</span>
+                            </div>
+                            {unknownEggPackages > 0 && (
+                              <div style={{ color: colors.textSecondary, fontSize: '11px', marginTop: '2px' }}>
+                                Formato sin confirmar en {unknownEggPackages.toLocaleString('es-CL')} envases de huevos.
+                              </div>
+                            )}
                             <div style={{ color: colors.textMuted, fontSize: '11px', marginTop: '2px' }}>
                               {totalUnits} unidades · {checklistInvalidated ? 'checklist desactivado' : `${reviewed}/${details.length} productos revisados`}
                             </div>
