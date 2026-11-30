@@ -95,7 +95,8 @@ async function catalogFor(db, orgId, order, conversation, pool) {
   const phone = await addOns.customerPhone(pool, orgId, order);
   const chatId = await addOns.findConversation(pool, orgId, order, phone);
   if (String(chatId) !== String(conversation.id)) return null;
-  return getOrderProductCatalog(pool, orgId, phone);
+  const catalog = await getOrderProductCatalog(pool, orgId, phone);
+  return catalog.filter(addOns.isActive);
 }
 
 async function offer(db, orgId, conversation, id, { now, cutoffTime }) {
@@ -214,7 +215,9 @@ async function reply(db, orgId, conversation, text, history, now) {
       if (error.status === 409 && await close()) {
         return result(conversation, error.message.includes('stock')
           ? 'Ya no tengo stock suficiente para agregar ese extra. Tu pedido sigue agendado.'
-          : 'El pedido ya no está disponible para sumar ese extra.');
+          : error.message.startsWith('Un producto')
+            ? 'Ese extra dejó de estar disponible. Tu pedido sigue agendado.'
+            : 'El pedido ya no está disponible para sumar ese extra.');
       }
       if (error.status === 409) return result(conversation, null, { skipped: true, reason: 'ORDER_ADD_ON_HANDLED' });
       throw error;
