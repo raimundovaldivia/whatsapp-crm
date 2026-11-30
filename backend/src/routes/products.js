@@ -13,7 +13,7 @@ const router     = express.Router();
 const db         = require('../db/database');
 const shopifyApi = require('../services/shopify-api');
 const r2         = require('../services/r2-storage');
-const { getOrderProductCatalog } = require('../services/order-product-catalog');
+const manualPricing = require('../services/manual-order-pricing');
 const { getFavoriteCounts } = require('../services/product-favorites');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
@@ -23,7 +23,7 @@ router.use(requireAuth);
 // cliente seleccionado y sin productos históricos/deprecados.
 router.get('/order-options', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
   try {
-    const products = await getOrderProductCatalog(db.getPool(), req.orgId, req.query.phone);
+    const products = await manualPricing.orderOptions(db, req.orgId, req.query.phone);
     res.json({ products });
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });
@@ -32,7 +32,7 @@ router.get('/order-options', requireRole('owner', 'admin', 'supervisor'), async 
 
 router.post('/order-quote', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
   try {
-    const quote = await require('../services/manual-order-pricing').quoteOrder(db, req.orgId, req.body.phone, req.body);
+    const quote = await manualPricing.quoteOrder(db, req.orgId, req.body.phone, req.body);
     res.json(quote);
   } catch (error) {
     res.status(error.status || 500).json({ error: error.message });

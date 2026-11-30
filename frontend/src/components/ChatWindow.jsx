@@ -2248,7 +2248,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                       <div style={{ fontWeight:600, fontSize:'13px', color:colors.textPrimary }}>{p.title}</div>
                       <button type="button" aria-label={`Editar ${p.title}`} disabled={creatingOrder} onClick={() => setEditingOrderProduct(p)} style={{ display:'inline-flex', alignItems:'center', gap:'4px', padding:'5px 0', background:'none', border:0, color:colors.green, cursor:'pointer', fontSize:'12px' }}><Pencil size={12} /> Editar</button>
                       <div style={{ display:'flex', alignItems:'center', gap:'6px' }}>
-                        <span style={{ fontSize:'12px', color:colors.green, fontWeight:700 }}>${parseFloat(p.price).toLocaleString('es-CL')}</span>
+                        <span style={{ fontSize:'12px', color:colors.green, fontWeight:700 }}>${Number(p.promotion_price ?? p.price).toLocaleString('es-CL')}</span>
+                      {p.promotion_price != null && <span style={{ fontSize:'10px', color:colors.green }}>Promo anuncio</span>}
                         {p._specialPrice && <span style={{ fontSize:'10px', backgroundColor:'#05966922', color:'#059669', borderRadius:'4px', padding:'1px 5px', fontWeight:700 }}>precio especial</span>}
                       </div>
                     </div>

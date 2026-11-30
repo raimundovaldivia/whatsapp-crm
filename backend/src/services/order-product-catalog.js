@@ -61,7 +61,7 @@ async function getOrderProductCatalog(pool, orgId, rawPhone) {
               ) AS has_business_products
          FROM customer_context
      )
-     SELECT p.*,
+     SELECT p.*, context.client_type AS customer_type,
             COALESCE(price_override.custom_price, p.price) AS effective_price,
             (price_override.custom_price IS NOT NULL) AS special_price
        FROM products p
