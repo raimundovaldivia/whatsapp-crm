@@ -1,6 +1,7 @@
 import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.jsx';
+import { PromotionalPricingDialog } from './PromotionalPricingControl.jsx';
 import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
-import { Bot, User, Send, Play, ThumbsUp, ThumbsDown, Trash2, FileText, X, Loader, AlertCircle, ChevronLeft, ShoppingCart, Plus, Minus, GitMerge, Search, History, BellOff, BarChart2, MessagesSquare, MoreVertical, Pencil, Paperclip, Image as ImageIcon, CircleDollarSign, CheckCircle2, Pin, StickyNote, Megaphone, Link2 } from 'lucide-react';
+import { Bot, User, Send, Play, ThumbsUp, ThumbsDown, Trash2, FileText, X, Loader, AlertCircle, ChevronLeft, ShoppingCart, Plus, Minus, GitMerge, Search, History, BellOff, BarChart2, MessagesSquare, MoreVertical, Pencil, Paperclip, Image as ImageIcon, CircleDollarSign, CheckCircle2, Pin, StickyNote, Megaphone, Link2, Tag } from 'lucide-react';
 import MessageBubble from './MessageBubble.jsx';
 import AgentToggle from './AgentToggle.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
@@ -37,7 +38,7 @@ const normalizeProductSearch = (value) => String(value || '')
   .toLowerCase()
   .trim();
 
-export default function ChatWindow({ conversation, drafts, messages, availableConversations = [], onSendMessage, onToggleAgentMode, onRefresh, onEscalationFeedback, onDeleteMessages, currentUserEmail, onBack, isMobile, botTyping, onConversationUpdated, onAlternateConversationStarted, onSelectConversation }) {
+export default function ChatWindow({ conversation, drafts, messages, availableConversations = [], onSendMessage, onToggleAgentMode, onRefresh, onEscalationFeedback, onDeleteMessages, currentUserEmail, onBack, isMobile, botTyping, onConversationUpdated, onAlternateConversationStarted, onSelectConversation, canManagePromotionalPricing = false }) {
   const { colors, isDark } = useTheme();
   const inputText = useConversationDraft(drafts, conversation.id);
   const setInputText = value => drafts.update(conversation.id, value);
@@ -49,6 +50,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [feedbackSent, setFeedbackSent] = useState(null); // 'correct' | 'unnecessary' | null
   const [deleting, setDeleting] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
+  const [showPromotionalPricing, setShowPromotionalPricing] = useState(false);
   const [alternateSend, setAlternateSend] = useState(null);
   const [alternateError, setAlternateError] = useState('');
   const [channelConversations, setChannelConversations] = useState([conversation]);
@@ -63,6 +65,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
 
   useEffect(() => {
     setMobileActionsOpen(false);
+    setShowPromotionalPricing(false);
     setAttachment(null);
     setAlternateSend(null);
     setAlternateError('');
@@ -461,6 +464,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [clientType, setClientType] = useState(conversation.client_type || 'personal');
   const [togglingEmpresa, setTogglingEmpresa] = useState(false);
   const isEmpresa  = clientType === 'empresa';
+  const showPromotionAction = canManagePromotionalPricing && !isEmpresa && conversation.phone_number
+    && (conversation.source_channel || 'whatsapp') === 'whatsapp';
   const [optOut, setOptOut] = useState(!!conversation.opt_out);
   const [togglingOptOut, setTogglingOptOut] = useState(false);
 
@@ -1319,6 +1324,21 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
               {!isMobile && (deleting ? 'Borrando...' : 'Reset chat')}
             </button>
           )}
+          {!isMobile && showPromotionAction && (
+            <button
+              type="button"
+              title="Precios promocionales"
+              onClick={() => setShowPromotionalPricing(true)}
+              style={{
+                background: 'transparent', border: `1px solid ${colors.borderStrong}`,
+                borderRadius: '6px', padding: '5px 8px', color: colors.green,
+                cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px',
+              }}
+            >
+              <Tag size={13} />
+              Promoción
+            </button>
+          )}
           <button
             onClick={openOrderModal}
             title="Crear orden"
@@ -1476,6 +1496,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 }}>
                   <MobileHeaderAction icon={<ShoppingCart size={17} />} label="Crear pedido" colors={colors}
                     onClick={() => { setMobileActionsOpen(false); openOrderModal(); }} />
+                  {showPromotionAction && (
+                    <MobileHeaderAction icon={<Tag size={17} />} label="Precios promocionales" colors={colors}
+                      onClick={() => { setMobileActionsOpen(false); setShowPromotionalPricing(true); }} />
+                  )}
                   <MobileHeaderAction icon={<CircleDollarSign size={17} />} label="Enviar opciones de pago" colors={colors}
                     onClick={() => { setMobileActionsOpen(false); openPaymentOptions(); }} />
                   <MobileHeaderAction icon={<Pin size={17} fill={isPinned ? 'currentColor' : 'none'} />}
@@ -1512,6 +1536,16 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
           )}
         </div>
       </div>
+
+      {showPromotionAction && showPromotionalPricing && (
+        <PromotionalPricingDialog
+          key={conversation.phone_number}
+          phone={conversation.phone_number}
+          customerName={displayContactName}
+          colors={colors}
+          onClose={() => setShowPromotionalPricing(false)}
+        />
+      )}
 
       {conversation.attribution_first_seen_at && (
         <div style={{

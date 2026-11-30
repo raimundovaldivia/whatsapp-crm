@@ -1,3 +1,4 @@
+import PromotionalPricingControl from './PromotionalPricingControl.jsx';
 import { EggPurchaseDetail, EggRepurchaseList, useEggRepurchase } from './EggRepurchase.jsx';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import PurchaseFrequencyPanel from './PurchaseFrequencyPanel.jsx';
@@ -118,61 +119,6 @@ function formatDate(dateStr) {
 
 const PAGE_SIZE = 50;
 const LEADS_PAGE_SIZE = 100;
-
-function PromotionalPricingControl({ phone, colors }) {
-  const [status, setStatus] = useState(null);
-  const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
-  const endpoint = `/contacts/${encodeURIComponent(phone)}/promotional-pricing`;
-
-  useEffect(() => {
-    const controller = new AbortController();
-    api.get(endpoint, { signal: controller.signal })
-      .then(({ data }) => setStatus(data))
-      .catch(() => {
-        if (!controller.signal.aborted) setError('No se pudo consultar la promoción. Vuelve a abrir Precios para reintentar.');
-      });
-    return () => controller.abort();
-  }, [endpoint]);
-
-  async function togglePromotion() {
-    setSaving(true);
-    setError('');
-    try {
-      const { data } = await api.put(endpoint, { active: !status.active });
-      setStatus({ ...status, active: data.active });
-    } catch (err) {
-      setError(err.response?.data?.error || 'No se pudo guardar la promoción. Inténtalo de nuevo.');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  if ((!status && !error) || (status && !status.eligible)) return null;
-  return (
-    <div style={{ borderBottom: `1px solid ${colors.border}`, paddingBottom: '12px', marginBottom: '12px' }}>
-      {status && (
-        <>
-          <div role="status" style={{ color: colors.textPrimary, fontSize: '13px', fontWeight: 600 }}>
-            {status.active ? 'Precios promocionales activos' : 'Precios promocionales por cliente'}
-          </div>
-          <p style={{ color: colors.textSecondary, fontSize: '12px', margin: '5px 0 10px' }}>
-            Aplica a futuras cotizaciones por WhatsApp y pedidos manuales de los formatos en promoción.
-          </p>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={togglePromotion}
-            style={{ background: colors.bgApp, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: '7px', padding: '7px 10px' }}
-          >
-            {saving ? 'Guardando…' : status.active ? 'Quitar promoción manual' : 'Aplicar precios promocionales'}
-          </button>
-        </>
-      )}
-      {error && <p role="alert" style={{ color: colors.textPrimary, fontSize: '12px' }}>{error}</p>}
-    </div>
-  );
-}
 
 export default function ClientesPanel({ onOpenConversation, showEggRepurchase = false, canSendFollowup = false, canManagePromotionalPricing = false }) {
   const { colors, isDark } = useTheme();

@@ -376,6 +376,7 @@ export default function App() {
   };
   const userRole = user?.role || 'agent';
   const allowedViews = ROLE_VIEWS[userRole] || ROLE_VIEWS.agent;
+  const canManagePromotionalPricing = org?.slug === 'diez-rios-mrs96z69' && ['owner', 'admin'].includes(userRole);
 
   // Cargar módulos activos de la organización (una vez que hay sesión)
   useEffect(() => {
@@ -563,6 +564,7 @@ export default function App() {
                 onToggleAgentMode={handleToggleAgentMode}
                 onRefresh={loadConversations}
                 botTyping={botTypingConvs.has(selectedId)}
+                canManagePromotionalPricing={canManagePromotionalPricing}
                 onEscalationFeedback={async (convId, feedback) => {
                   await conversationsAPI.sendEscalationFeedback(convId, feedback);
                 }}
@@ -624,7 +626,7 @@ export default function App() {
         <ClientesPanel
           key={org?.id}
           showEggRepurchase={org?.slug === 'diez-rios-mrs96z69' && ['owner', 'admin', 'supervisor'].includes(user?.role)}
-          canManagePromotionalPricing={org?.slug === 'diez-rios-mrs96z69' && ['owner', 'admin'].includes(user?.role)}
+          canManagePromotionalPricing={canManagePromotionalPricing}
           canSendFollowup={allowedViews.has('mensajeria') && Boolean(modules) && modules.mensajeria !== false}
           onOpenConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
         />
