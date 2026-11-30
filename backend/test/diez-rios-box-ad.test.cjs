@@ -117,6 +117,27 @@ test('ofrece y cobra huevos de primera como bandejas L mixtas sin confundir colo
   assert.equal((await resolve({...incoming, products:[...products, {...tray, inventoryQuantity:0}]})).specialPrices[tray.id], undefined);
 });
 
+test('abre un contacto del anuncio con la promoción L y deja las consultas específicas en su flujo', async () => {
+  const { openingReply, directPriceReply } = require('../src/services/diez-rios-box-ad');
+  const tray = { id:'3', sku:'DR-EGG-V2-L-30-MIXTO', title:'Huevos L mixtos · Bandeja de 30', priceMin:9990 };
+  const xlBox = { id:'4', sku:'DR-EGG-BOX-XL-100', title:'CAJA XL DE 100', priceMin:32550 };
+  const offer = await resolve({...incoming, products:[...products, tray, xlBox]});
+  for (const message of ['¡Hola! Me gustaría conseguir más información sobre esto.', 'Hola, ¿cuánto salen los huevos?']) {
+    const reply = openingReply(message, offer);
+    assert.match(reply, /2 bandejas de 30 huevos de primera.*60 huevos por \$16\.000/);
+    assert.doesNotMatch(reply, /24\.500|32\.500|45\.000/);
+  }
+  for (const message of ['¿Cuánto la caja Jumbo?', 'Busco 100 huevos XL', 'Quiero pedir dos bandejas', '¿Tienen despacho en Coquimbo?', 'Quiero la lista de precios']) {
+    assert.equal(openingReply(message, offer), null);
+  }
+  assert.match(directPriceReply('Precio caja XL de 100', offer), /24\.500/);
+  assert.match(directPriceReply('Precio caja Jumbo de 100', offer), /32\.500/);
+  assert.match(directPriceReply('¿Cuánto cuestan las cajas?', offer), /^Caja de 100 huevos XL: \$24\.500/);
+  assert.equal(openingReply('Hola', {...offer, fresh:false}), null);
+  const unavailable = await resolve({...incoming, products:[...products, {...tray, inventoryQuantity:0}, xlBox]});
+  assert.doesNotMatch(openingReply('Hola', unavailable), /16\.000/);
+});
+
 test('la tarifa queda por teléfono y tienda; distingue compras anteriores y posteriores al anuncio', async () => {
   const pool = new PGlite();
   try {
