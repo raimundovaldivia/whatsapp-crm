@@ -712,6 +712,7 @@ async function setupDatabase() {
 
       -- El cliente pidió que se le entregue otro día (desde la app del repartidor)
       ALTER TABLE orders         ADD COLUMN IF NOT EXISTS delivery_date DATE;
+      ALTER TABLE orders         ADD COLUMN IF NOT EXISTS bot_add_on JSONB;
       ALTER TABLE orders         ADD COLUMN IF NOT EXISTS delivery_note TEXT;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS delivery_date DATE;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS delivery_note TEXT;

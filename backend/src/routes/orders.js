@@ -10,6 +10,7 @@ const { addressDetails, shippingObject, shopifyAddress } = require('../utils/add
  */
 
 const manualPricing = require('../services/manual-order-pricing');
+const orderAddOns = require('../services/order-add-ons');
 const express     = require('express');
 const router      = express.Router();
 const db          = require('../db/database');
@@ -1022,6 +1023,27 @@ router.patch('/reschedule', async (req, res) => {
     client?.release?.();
     console.error('[Orders/reschedule]', err.message);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.post('/add-on/preview', async (req, res) => {
+  try {
+    res.json({ data: await orderAddOns.preview(db, req.orgId, req.body) });
+  } catch (error) {
+    if (!error.status) console.error('[Orders/add-on/preview]', error);
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'No se pudo preparar la vista previa.' });
+  }
+});
+
+router.patch('/add-on', async (req, res) => {
+  try {
+    const { source, id } = req.body;
+    const { before, after, syncedRoutes } = await orderAddOns.apply(db, req.orgId, req.body);
+    const notification = await sendOrderEditNotification(req.orgId, { source, id, before, after });
+    res.json({ data: after, syncedRoutes, notification });
+  } catch (error) {
+    if (!error.status) console.error('[Orders/add-on]', error);
+    res.status(error.status || 500).json({ error: error.status ? error.message : 'No se pudieron guardar los extras.' });
   }
 });
 

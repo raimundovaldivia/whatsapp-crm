@@ -313,7 +313,7 @@ export default function App() {
   const handleBackToSidebar = useCallback(() => setSelectedId(null), []);
 
   // ── Seleccionar conversación ────────────────────────────────────
-  const handleSelectConversation = useCallback(async (id) => {
+  const handleSelectConversation = useCallback(async (id, loaded) => {
     setView('chats');
     setSelectedId(id);
     if (isMobile) window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
@@ -321,7 +321,7 @@ export default function App() {
     // mientras el socket estaba caído o la conversación no estaba abierta.
     // Hacemos merge (no reemplazo) para evitar flash visual.
     try {
-      const { messages: msgs } = await conversationsAPI.getMessages(id);
+      const { messages: msgs } = loaded?.conversation?.id === id ? loaded : await conversationsAPI.getMessages(id);
       loadedConvIds.current.add(id);
       setMessages(prev => {
         const existing = prev[id] || [];
@@ -336,6 +336,19 @@ export default function App() {
       setConversations(prev => prev.map(c => c.id === id ? { ...c, unread_count: 0 } : c));
     } catch (err) { console.error(err); }
   }, [isMobile]);
+
+  const handleOpenOrderOffer = useCallback(async (id, text) => {
+    const loaded = await conversationsAPI.getMessages(id);
+    const { conversation } = loaded;
+    if (!conversation) throw new Error('No se pudo abrir el chat de WhatsApp.');
+    const current = drafts.read(conversation.id).trim();
+    if (current && current !== text) {
+      throw new Error('Este chat ya tiene un borrador. Envíalo o bórralo antes de abrir la oferta.');
+    }
+    drafts.update(conversation.id, text);
+    setConversations(previous => previous.some(chat => chat.id === conversation.id) ? previous : [conversation, ...previous]);
+    await handleSelectConversation(conversation.id, loaded);
+  }, [drafts, handleSelectConversation]);
 
   const handleSendMessage = useCallback(async (convId, text) => {
     const msg = await conversationsAPI.sendMessage(convId, text);
@@ -616,6 +629,7 @@ export default function App() {
       {/* Vista CRM (pedidos) */}
       {view === 'orders' && (
         <OrdersPanel
+          onOpenOrderOffer={handleOpenOrderOffer}
           onSelectConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
           onOrderPaid={() => setPendingOrders(n => Math.max(0, n - 1))}
         />
