@@ -22,13 +22,38 @@ function hasStock(product, quantity = 1) {
   return stock === -1 || (Number.isInteger(stock) && stock >= quantity);
 }
 
+function matchesProduct(item, product) {
+  const id = item.product_id ?? item.productId;
+  const title = String(item.title || item.name || '').trim().toLowerCase();
+  return id != null ? String(id) === String(product.id) : title === product.title.trim().toLowerCase();
+}
+
 function quantityInOrder(items, product) {
-  return items.reduce((sum, item) => {
-    const id = item.product_id ?? item.productId;
-    const title = String(item.title || item.name || '').trim().toLowerCase();
-    const sameProduct = id != null ? String(id) === String(product.id) : title === product.title.trim().toLowerCase();
-    return sum + (sameProduct ? Math.max(0, Number(item.quantity) || 0) : 0);
-  }, 0);
+  return items.reduce((sum, item) => sum + (matchesProduct(item, product) ? Math.max(0, Number(item.quantity) || 0) : 0), 0);
+}
+
+function isEggTray(product) {
+  const title = String(product.title || product.name || '').toLowerCase();
+  return /\bbandejas?\b/.test(title) && (/\b(?:huevos?|jumbo|xl|extra|l|m|s)\b/.test(title) ||
+    /huevo/i.test(product.category || '') || /^DR-EGG-/i.test(product.sku || ''));
+}
+
+async function quoteSecondTray(db, orgId, phone, product, original, single) {
+  const pair = await quoteOrder(db, orgId, phone, { items: [{ productId: product.productId, quantity: 2 }] });
+  if (pair.total >= single.total * 2) return single;
+  const originalLine = original.find(item => matchesProduct(item, { id: product.productId, title: single.items[0].title }));
+  const alreadyCharged = Number(originalLine?.line_total ?? originalLine?.price);
+  if (!Number.isFinite(alreadyCharged) || alreadyCharged < 0) return single;
+  const extra = Math.max(0, Math.round(pair.total - alreadyCharged));
+  if (extra >= single.total) return single;
+  const line = single.items[0];
+  return {
+    ...single, total: extra, trayPromotion: true, signature: pair.signature,
+    items: [{
+      ...line, volume_total: extra, before_order_discount: extra, price: extra, line_total: extra,
+      pricing_source: 'second_tray_promotion',
+    }],
+  };
 }
 
 function fail(status, message) {
@@ -139,7 +164,13 @@ async function prepare(db, client, orgId, input, lock = false, bot = null) {
     }
     return { productId, quantity };
   });
-  const quote = await quoteOrder(db, orgId, phone, { items: requested });
+  let quote = await quoteOrder(db, orgId, phone, { items: requested });
+  if (bot && requested.length === 1 && requested[0].quantity === 1) {
+    const product = catalog.find(candidate => String(candidate.id) === String(requested[0].productId));
+    if (isEggTray(product) && quantityInOrder(items, product) === 1) {
+      quote = await quoteSecondTray(db, orgId, phone, requested[0], items, quote);
+    }
+  }
   // Cada opción se puede aceptar por sí sola. Una promoción de combinación
   // pertenece a la cotización de los extras que el cliente confirma.
   const offeredItems = mode === 'offer' && requested.length > 1
@@ -151,7 +182,7 @@ async function prepare(db, client, orgId, input, lock = false, bot = null) {
   const signature = createHash('sha256').update(JSON.stringify([orgId, source, id, date, order.updated_at,
     order.synced_at, order.payment_method, originalTotal, items, quote.signature])).digest('hex');
   const orderLabel = source === 'bot' ? crmOrderLabel(order.id) : order.shopify_name || '#' + id;
-  const preview = { orderLabel, items: quote.items, originalTotal, extraTotal: quote.total, total, signature };
+  const preview = { orderLabel, items: quote.items, originalTotal, extraTotal: quote.total, total, signature, trayPromotion: Boolean(quote.trayPromotion) };
   if (mode === 'offer') {
     preview.conversationId = await findConversation(client, orgId, order, phone);
     preview.message = [
@@ -208,4 +239,4 @@ async function apply(db, orgId, input, bot = null) {
   }
 }
 
-module.exports = { preview, apply, getOrder, customerPhone, findConversation, prepare, hasStock, quantityInOrder };
+module.exports = { preview, apply, getOrder, customerPhone, findConversation, prepare, hasStock, quantityInOrder, isEggTray };
