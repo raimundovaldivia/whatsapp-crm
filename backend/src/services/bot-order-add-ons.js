@@ -10,7 +10,7 @@ const money = value => '$' + Number(value).toLocaleString('es-CL');
 const words = value => String(value || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const clean = value => words(value).replace(/[^a-z0-9]+/g, ' ').trim();
 const productName = product => clean(product.title);
-const complement = /\b(?:manjar|quesos?|aceitunas?)\b/;
+const complement = /\b(?:quesos?|aceitunas?)\b/;
 
 function result(conversation, response, data = {}) {
   return { response, agentType: 'orders', newState: conversation.pipeline_state || 'done', ...data };
@@ -19,19 +19,25 @@ function result(conversation, response, data = {}) {
 function withQuote(conversation, id, offer, initial = false) {
   const quantity = offer.quantity === 1 ? '1 unidad de' : offer.quantity + ' unidades de';
   const text = initial
-    ? '¿Te gustaría sumar ' + quantity + ' ' + offer.title + ' por ' + money(offer.price) + ' al mismo despacho?'
+    ? offer.trayPromotion
+      ? 'Con la promoción de 2 bandejas, puedes sumar otra (' + offer.title + ') por ' + money(offer.price) + '. ¿La agrego al mismo despacho?'
+      : '¿Te gustaría sumar ' + quantity + ' ' + offer.title + ' por ' + money(offer.price) + ' al mismo despacho?'
     : 'Puedo sumar ' + quantity + ' ' + offer.title + ' por ' + money(offer.price) +
       '. El nuevo total sería ' + money(offer.total) + '. ¿Lo agrego al pedido?';
   return result(conversation, text, { promptVersion: 'order-add-on:' + id + ':' + offer.token });
 }
 
-function available(catalog, items) {
-  return catalog.filter(product => addOns.hasStock(product, addOns.quantityInOrder(items, product) + 1));
-}
-
 function suggested(catalog, items) {
-  return catalog.find(p => /\bbandejas?\b/.test(productName(p)) && addOns.quantityInOrder(items, p) > 0)
-    || catalog.find(p => complement.test(productName(p)) && addOns.quantityInOrder(items, p) === 0);
+  const trays = items.reduce((sum, item) => {
+    const id = item.product_id ?? item.productId;
+    const catalogItem = id != null && catalog.find(product => String(product.id) === String(id));
+    return sum + (addOns.isEggTray(catalogItem || item) ? Math.max(0, Number(item.quantity) || 0) : 0);
+  }, 0);
+  if (trays === 1) {
+    return catalog.find(p => addOns.isEggTray(p) && addOns.quantityInOrder(items, p) === 1 && addOns.hasStock(p, 2));
+  }
+  if (trays < 2) return null;
+  return catalog.find(p => complement.test(productName(p)) && addOns.quantityInOrder(items, p) === 0 && addOns.hasStock(p));
 }
 
 function matches(catalog, term) {
@@ -81,7 +87,7 @@ async function quote(db, orgId, id, productId, quantity, context) {
   const { preview, date } = prepared;
   return {
     status: 'open', token: randomUUID(), productId: String(productId), quantity, date,
-    title: preview.items[0].title, price: preview.extraTotal, total: preview.total,
+    title: preview.items[0].title, price: preview.extraTotal, total: preview.total, trayPromotion: preview.trayPromotion,
   };
 }
 
@@ -103,10 +109,10 @@ async function offer(db, orgId, conversation, id, { now, cutoffTime }) {
     const { order, items } = await addOns.getOrder(pool, orgId, 'bot', id, false, context);
     if (order.bot_add_on) return null;
     const catalog = await catalogFor(db, orgId, order, conversation, pool);
-    const product = catalog && suggested(available(catalog, items), items);
+    const product = catalog && suggested(catalog, items);
     if (!product) return null;
     const proposal = await quote(db, orgId, id, product.id, 1, context);
-    if (!(proposal.price > 0)) return null;
+    if (addOns.isEggTray(product) ? !proposal.trayPromotion : !(proposal.price > 0)) return null;
     if (!await change(pool, orgId, conversation.id, id, null, proposal)) return null;
     return withQuote(conversation, id, proposal, true);
   } catch (error) {
