@@ -11,6 +11,9 @@ async function resumeCampaign({ pool, orgId, campaignId, excludeOrdersThisWeek =
     if (!campaign) throw Object.assign(new Error('Campaña no encontrada'), { status: 404 });
     if (!campaign.server_managed) throw conflict('Esta campaña antigua no conserva una cola de pendientes. Debes preparar un nuevo envío.');
     if (!['kapso', 'meta', 'evolution'].includes(campaign.sending_provider)) throw conflict('Proveedor no compatible con reanudación');
+    if (campaign.sending_provider === 'evolution' && campaign.pacing_settings?.generationMode !== 'instruction') {
+      throw conflict('Prepara una nueva campaña Evolution con borradores individuales para los destinatarios pendientes.');
+    }
     if (!['interrupted', 'processing'].includes(campaign.status)) {
       throw conflict(campaign.status === 'paused_payment'
         ? 'Primero resuelve el problema de pago de Meta y revisa los fallidos.'

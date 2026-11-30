@@ -73,7 +73,6 @@ async function consolidateWithShopifyProfiles(rows = []) {
   }
   return consolidateVisibleCandidates(enriched);
 }
-import { DIRECT_PARAMETERS, renderDirectMessage, insertDirectParameter } from '../utils/direct-message.mjs';
 import * as ui from '../ui.js';
 import {
   buildBodyTemplateComponent,
@@ -1337,7 +1336,6 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     try { return scheduledFor ? formatChile(fromChileInput(scheduledFor)) : ''; }
     catch { return 'Fecha u hora inválida'; }
   })();
-  const [directText, setDirectText] = useState(frequencyAudience ? 'Hola {{nombre}}, ¿cómo estás? ¿Necesitas reponer tu pedido? Si quieres, te ayudo a coordinar una nueva compra.' : '');
   const [directMode, setDirectMode] = useState(frequencyAudience ? 'frequency' : 'instruction');
   const [manualReplies, setManualReplies] = useState(false);
   const [directInstruction, setDirectInstruction] = useState(frequencyAudience ? 'Redacta un seguimiento breve y cercano para consultar si necesita reponer su pedido. Usa su historial sin afirmar que ya se le acabó el producto ni inventar precios, descuentos, disponibilidad o fechas de entrega.' : '');
@@ -1345,11 +1343,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [draftProgress, setDraftProgress] = useState({ done: 0, total: 0 });
   const [draftReport, setDraftReport] = useState(null);
   const draftRunRef = useRef(0);
-  const directEditorRef = useRef(null);
   const isDirect = sendingMethodKey.startsWith('evolution:');
   const isFrequency = isDirect && directMode === 'frequency';
-  const isInstruction = isDirect && (directMode === 'instruction' || isFrequency);
-  const messageReady = isDirect ? (isFrequency || (isInstruction ? directInstruction.trim().length >= 10 : !!directText.trim())) : !!selTpl;
+  const messageReady = isDirect ? isFrequency || directInstruction.trim().length >= 10 : !!selTpl;
   const [waitSeconds, setWaitSeconds] = useState(0);
   const selectedMethod = sendingMethods.find(m => (m.channelId ? `evolution:${m.channelId}` : 'kapso') === sendingMethodKey);
   const loadSendingMethods = useCallback(async (background = false) => {
@@ -2056,8 +2052,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     if (mode === 'delivery_order') return 'tu pedido';
     return '';
   }
-  function varValue(i, contact, directMode = null) {
-    const mode = directMode || varMap[i] || (i === 0 ? 'name' : 'fav');
+  function varValue(i, contact) {
+    const mode = varMap[i] || (i === 0 ? 'name' : 'fav');
     let v;
     if (mode === 'name') v = toTitleCase((contact?.name || 'Cliente').split(' ')[0]);
     else if (mode === 'full_name') v = toTitleCase(contact?.name || 'Cliente');
@@ -2072,26 +2068,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     else if (mode === 'text') v = varText[i] || '';
     else v = '';
     v = String(v ?? '').trim();
-    if (directMode) return v;
     if (!v && mode !== 'text') v = String(varFallback[i] || defaultFallback(mode)).trim();
     if (!v) return '';
     return `${varPrefix[i] || ''}${v}${varSuffix[i] || ''}`;
-  }
-
-  function directMessageFor(contact) {
-    return renderDirectMessage(directText, Object.fromEntries(
-      DIRECT_PARAMETERS.map(parameter => [parameter.key, varValue(-1, contact, parameter.mode)])
-    ));
-  }
-
-  function insertParameter(key) {
-    const editor = directEditorRef.current;
-    const result = insertDirectParameter(directText, key, editor?.selectionStart ?? directText.length, editor?.selectionEnd ?? directText.length);
-    setDirectText(result.text);
-    requestAnimationFrame(() => {
-      editor?.focus();
-      editor?.setSelectionRange(result.cursor, result.cursor);
-    });
   }
 
   function updateFixedText(index, value) {
@@ -2303,12 +2282,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     catch (error) { showToast(error.message, 'error'); return; }
     if (isDirect && !Object.entries(directPacing).every(([key, value]) => Number.isInteger(Number(value)) && Number(value) >= (key === 'batchPauseSeconds' ? 0 : 1) && Number(value) <= (key === 'batchSize' ? 5000 : 86400))) { showToast('Revisa los tiempos y el tamaño del lote', 'error'); return; }
     if (!selectedMethod?.available) { showToast('Selecciona un método de envío conectado', 'error'); return; }
-    if (!messageReady) { showToast(isDirect ? 'Escribe el mensaje primero' : 'Selecciona un template primero', 'error'); return; }
+    if (!messageReady) { showToast(isDirect ? 'Escribe la instrucción primero' : 'Selecciona un template primero', 'error'); return; }
     if (selectedCount === 0) { showToast('Selecciona al menos un contacto', 'error'); return; }
     if (testMode && !TEST_PHONE) { showToast('Ingresa un número de prueba antes de enviar', 'error'); return; }
-    if (isInstruction) { prepareInstructionReview(); return; }
+    if (isDirect) { prepareInstructionReview(); return; }
 
-    const bodyComp = isDirect ? null : getBodyComponent(selTpl);
+    const bodyComp = getBodyComponent(selTpl);
     const variableNumbers = getTemplateVariables(bodyComp?.text || '');
 
     // El modo prueba valida UN mensaje. Antes se conservaba toda la audiencia
@@ -2322,34 +2301,24 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
       const values = Object.fromEntries(variableNumbers.map((number, index) => [number, varValue(index, contact)]));
       const components = buildBodyTemplateComponent(bodyComp?.text || '', values);
-      const directMessage = isDirect ? directMessageFor(contact) : null;
-      const previewText = isDirect ? directMessage.text : (bodyComp?.text ? renderTemplate(bodyComp.text, values) : null);
+      const previewText = bodyComp?.text ? renderTemplate(bodyComp.text, values) : null;
 
       return {
         contact,
         values,
         previewText,
-        missingDirect: directMessage?.missing || [],
         item: {
           phone: testMode && TEST_PHONE ? TEST_PHONE : phone,
           originalPhone: phone,
-          ...(isDirect ? { message: previewText } : {
-            templateName: selTpl.name,
-            languageCode: selTpl.language || 'es',
-            components,
-          }),
+          templateName: selTpl.name,
+          languageCode: selTpl.language || 'es',
+          components,
           contactName: nombre,
           previewText,
           ...((testMode && TEST_PHONE) || paymentRetryPhones.has(normPhone(phone)) ? { force: true } : {}),
         },
       };
     });
-
-    const missingDirect = entries.flatMap(entry => entry.missingDirect.map(key => `${entry.contact?.name || entry.contact?.phone}: {{${key}}}`));
-    if (missingDirect.length) {
-      showToast(`Faltan datos para personalizar: ${missingDirect.slice(0, 3).join(', ')}. Completa el dato o quita ese parámetro.`, 'error');
-      return;
-    }
 
     const missing = entries.flatMap(entry => variableNumbers
       .filter(number => !String(entry.values[number] || '').trim())
@@ -2363,7 +2332,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     setGuidedReview(false);
     setReviewedItems(new Set());
     setReviewPlan({
-      templateName: isDirect ? 'Mensaje libre · Evolution' : selTpl.name,
+      templateName: selTpl.name,
       entries,
       sendingProvider: selectedMethod.provider,
       sendingChannelId: selectedMethod.channelId,
@@ -3014,7 +2983,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           opacity: sending ? 0.7 : 1,
         }}>
           <Send size={14} />
-          {drafting ? `Redactando ${draftProgress.done}/${draftProgress.total}…` : sending ? (sendProgress.total ? `Enviando ${sendProgress.done}/${sendProgress.total}…` : 'Enviando…') : isFrequency ? `Generar ${testMode ? 1 : selectedCount} mensajes personalizados` : isInstruction ? `Preparar ${testMode ? 1 : selectedCount} borradores` : (testMode ? 'Revisar 1 mensaje de prueba' : `Revisar envío a ${selectedCount}`)}
+          {drafting ? `Redactando ${draftProgress.done}/${draftProgress.total}…` : sending ? (sendProgress.total ? `Enviando ${sendProgress.done}/${sendProgress.total}…` : 'Enviando…') : isFrequency ? `Generar ${testMode ? 1 : selectedCount} mensajes personalizados` : isDirect ? `Preparar ${testMode ? 1 : selectedCount} borradores` : (testMode ? 'Revisar 1 mensaje de prueba' : `Revisar envío a ${selectedCount}`)}
         </button>
       </div>
 
@@ -3259,10 +3228,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             onChange={event => setDirectMode(event.target.value)} style={{ marginLeft: 12, padding: 6, background: colors.bgCard, color: colors.textPrimary }}>
             {frequencyAudience && <option value="frequency">Automático según última compra y frecuencia</option>}
             <option value="instruction">Dar una instrucción a la IA</option>
-            <option value="manual">Escribir un texto común manualmente</option>
           </select>
         </label>
-        {isInstruction ? <>
           {isFrequency ? <p style={{ fontSize: 13, color: colors.textSecondary, lineHeight: 1.6 }}>Prepara mensajes breves y conversacionales, con saludos y cierres variados para cada cliente. Conserva los productos, presentaciones y cantidades de la última compra. La frecuencia solo adapta la pregunta, sin suponer gustos, consumo ni necesidad de reponer. Si faltan datos, se excluye el borrador para revisión. No necesitas escribir una instrucción.</p> : <>
           <p style={{ fontSize: 12, color: colors.textSecondary }}>Explica qué quieres lograr, las ofertas y a quiénes excluir. La IA revisará las compras y conversaciones para redactar un borrador por cliente. Tú revisas y autorizas los mensajes antes de enviarlos.</p>
           <textarea id="evolution-instruction" aria-label="Instrucción para redactar mensajes" value={directInstruction} maxLength={6000}
@@ -3282,23 +3249,6 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             <DraftAudienceSummary prepared={draftReport.prepared} excluded={draftReport.excluded} />
             {draftReport.excluded.map(draft => <div key={draft.phone}>{draft.name || draft.phone}: {draft.reason}</div>)}
           </div>}
-        </> : <>
-        <label htmlFor="evolution-message" style={{ display: 'block', marginTop: 10, color: colors.textPrimary }}>Texto común para los seleccionados</label>
-        <p style={{ margin: '6px 0 10px', fontSize: 12, color: colors.textSecondary }}>Este modo repite el texto y reemplaza los datos insertados. Para una redacción individual, usa una instrucción a la IA.</p>
-        <div role="group" aria-label="Insertar dato del cliente" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-          {DIRECT_PARAMETERS.map(parameter => <button key={parameter.key} type="button"
-            onClick={() => insertParameter(parameter.key)} disabled={sending || !!reviewPlan}
-            title={`Insertar {{${parameter.key}}}`}
-            style={{ padding: '5px 9px', borderRadius: 6, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: 12, cursor: 'pointer' }}>
-            + {parameter.label}
-          </button>)}
-        </div>
-        <textarea id="evolution-message" ref={directEditorRef} value={directText} disabled={sending || !!reviewPlan}
-          onChange={event => setDirectText(event.target.value)} rows={6}
-          placeholder="Escribe aquí. Por ejemplo: Hola {{nombre}}, ¿necesitas huevos esta semana?"
-          style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: 12, borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, font: 'inherit', fontSize: 13, lineHeight: 1.5 }} />
-        <div style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}>Los datos se reemplazan por los de cada cliente. Si falta un dato usado, te avisaremos antes de enviar.</div>
-        </>}
       </section>}
       {!isDirect && !loading && selTpl && tplVarCount > 0 && (
         <div style={{ padding: '8px 20px', borderBottom: `1px solid ${colors.border}`, backgroundColor: colors.bgApp, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
@@ -3361,15 +3311,14 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       )}
 
       {/* Vista previa del mensaje */}
-      {!loading && !isInstruction && (isDirect || selTpl) && (() => {
+      {!loading && !isDirect && selTpl && (() => {
         const sel = audience;
         if (!sel.length) return null;
         const idx = Math.min(previewIdx, sel.length - 1);
         const c = sel[idx];
-        const bodyComp = isDirect ? null : getBodyComponent(selTpl);
+        const bodyComp = getBodyComponent(selTpl);
         const values = Object.fromEntries(tplVars.map((number, index) => [number, varValue(index, c)]));
-        const directPreview = isDirect ? directMessageFor(c) : null;
-        const text = isDirect ? directPreview.text || '(Escribe tu mensaje arriba)' : bodyComp?.text ? renderTemplate(bodyComp.text, values) : '(Este template no tiene cuerpo de texto para previsualizar)';
+        const text = bodyComp?.text ? renderTemplate(bodyComp.text, values) : '(Este template no tiene cuerpo de texto para previsualizar)';
         const previewParts = bodyComp?.text ? templatePreviewParts(bodyComp.text) : [];
         const variableIndexes = new Map(tplVars.map((number, index) => [number, index]));
         return (
@@ -3407,8 +3356,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
               }) : text}
             </div>
             <div style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}>
-              {isDirect ? 'Así queda tu texto para este cliente.' : 'Así llega el mensaje; los campos marcados como texto fijo se pueden editar aquí y las demás variables cambian según cada cliente.'}{testMode && TEST_PHONE ? ` En modo prueba se enviará una sola muestra a ${TEST_PHONE}.` : ''}
-              {directPreview?.missing.length > 0 && <div role="alert" style={{ color: colors.red, marginTop: 5 }}>Faltan datos: {directPreview.missing.join(', ')}. Completa el dato o quita ese parámetro.</div>}
+              Así llega el mensaje. Puedes editar aquí los campos de texto fijo. Las demás variables cambian según cada cliente.{testMode && TEST_PHONE ? ` En modo prueba se enviará una sola muestra a ${TEST_PHONE}.` : ''}
             </div>
           </div>
         );

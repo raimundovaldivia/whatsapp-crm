@@ -11,7 +11,7 @@ test('durable queue survives workers, serializes a campaign, respects waits and 
   const pool = new PGlite();
   try {
     await pool.exec(`CREATE TABLE organizations (id INTEGER PRIMARY KEY); INSERT INTO organizations VALUES(1);
-      CREATE TABLE broadcast_campaigns (id BIGINT PRIMARY KEY, organization_id INT, status TEXT DEFAULT 'processing', server_managed BOOLEAN DEFAULT TRUE, completed_at TIMESTAMPTZ, scheduled_for TIMESTAMPTZ, sending_provider TEXT DEFAULT 'kapso');
+      CREATE TABLE broadcast_campaigns (id BIGINT PRIMARY KEY, organization_id INT, status TEXT DEFAULT 'processing', server_managed BOOLEAN DEFAULT TRUE, completed_at TIMESTAMPTZ, scheduled_for TIMESTAMPTZ, sending_provider TEXT DEFAULT 'kapso', pacing_settings JSONB);
       INSERT INTO broadcast_campaigns(id,organization_id) VALUES(1,1);`);
     const source = fs.readFileSync(path.join(__dirname,'../src/db/setup.js'),'utf8');
     await pool.exec(source.match(/CREATE TABLE IF NOT EXISTS broadcast_jobs[\s\S]*?CREATE INDEX IF NOT EXISTS idx_broadcast_jobs_pending[^;]*;/)[0]);
@@ -51,20 +51,32 @@ test('starting a queued campaign is atomic, idempotent and tenant scoped for Evo
   const engine = new PGlite();
   try {
     await engine.exec(`CREATE TABLE broadcast_campaigns (id BIGINT PRIMARY KEY, organization_id INT, total_count INT, scheduled_for TIMESTAMPTZ,
-      template_name TEXT DEFAULT 'reenganche', sending_provider TEXT, sending_channel_id INT, server_managed BOOLEAN DEFAULT FALSE, status TEXT DEFAULT 'processing', completed_at TIMESTAMPTZ);
+      template_name TEXT DEFAULT 'reenganche', sending_provider TEXT, sending_channel_id INT, pacing_settings JSONB, server_managed BOOLEAN DEFAULT FALSE, status TEXT DEFAULT 'processing', completed_at TIMESTAMPTZ);
       CREATE TABLE broadcast_jobs (id SERIAL, campaign_id BIGINT, organization_id INT, position INT, item JSONB, UNIQUE(campaign_id,position));
       CREATE TABLE broadcast_campaign_recipients(campaign_id BIGINT);
-      INSERT INTO broadcast_campaigns(id,organization_id,total_count,sending_provider,sending_channel_id) VALUES
-        (1,1,2,'evolution',3),(2,1,2,'evolution',3),(3,1,2,'kapso',NULL);`);
+      INSERT INTO broadcast_campaigns(id,organization_id,total_count,sending_provider,sending_channel_id,pacing_settings) VALUES
+        (1,1,2,'evolution',3,'{"generationMode":"instruction"}'),
+        (2,1,2,'evolution',3,'{"generationMode":"instruction"}'),
+        (3,1,2,'kapso',NULL,NULL),(4,1,2,'evolution',3,NULL);`);
     const pool = {query: (...args) => engine.query(...args), connect: async () => ({query: (...args) => engine.query(...args), release() {}})};
     const router = load('src/routes/reengagement.js', {
       '@anthropic-ai/sdk': class Anthropic {}, '../middleware/auth': { requireAuth:noop, requireRole:()=>noop },
       '../db/database': {getPool:()=>pool, normalizePhone:p=>p},
       '../services/broadcast-sender': {resolveSender:async()=>({})},
+      '../services/broadcast-drafts': require('../src/services/broadcast-drafts'),
     });
     const start = handler(router,'post','/campaigns/1/start');
     const req = {orgId:1,params:{id:1},body:{items:[{phone:'56911111111',message:'Hola uno'},{phone:'56922222222',message:'Hola dos'}]}};
+    const { fingerprint } = require('../src/services/broadcast-drafts');
     let res = response(); await start({...req,orgId:2},res); assert.equal(res.code,404);
+    res = response(); await start({...req,params:{id:4}},res);
+    assert.equal(res.code,409); assert.match(res.body.error, /borradores individuales/);
+    res = response(); await start(req,res);
+    assert.equal(res.code,409,JSON.stringify(res.body)); assert.match(res.body.error, /Autoriza los textos/);
+    const templateItems = [{...req.body.items[0],templateName:'reenganche',previewText:'Hola uno'},req.body.items[1]];
+    res = response(); await start({...req,body:{items:templateItems}},res);
+    assert.equal(res.code,400); assert.match(res.body.error, /plantillas por Evolution/);
+    req.body.approval = { confirmed: true, fingerprint: fingerprint(req.body.items.map(item => ({...item,originalPhone:item.phone}))) };
     res = response(); await start({...req,params:{id:2},body:{items:[req.body.items[0],req.body.items[0]]}},res);
     assert.equal(res.code,400); assert.equal((await engine.query('SELECT * FROM broadcast_jobs')).rows.length,0);
     res = response(); await start(req,res); assert.equal(res.code,200,JSON.stringify(res.body));
@@ -119,7 +131,7 @@ test('a single failed recipient does not stop the campaign; three consecutive fa
   const pool = new PGlite();
   try {
     await pool.exec(`CREATE TABLE organizations (id INTEGER PRIMARY KEY); INSERT INTO organizations VALUES(1);
-      CREATE TABLE broadcast_campaigns (id BIGINT PRIMARY KEY, organization_id INT, status TEXT DEFAULT 'processing', server_managed BOOLEAN DEFAULT TRUE, completed_at TIMESTAMPTZ, scheduled_for TIMESTAMPTZ, sending_provider TEXT DEFAULT 'kapso');
+      CREATE TABLE broadcast_campaigns (id BIGINT PRIMARY KEY, organization_id INT, status TEXT DEFAULT 'processing', server_managed BOOLEAN DEFAULT TRUE, completed_at TIMESTAMPTZ, scheduled_for TIMESTAMPTZ, sending_provider TEXT DEFAULT 'kapso', pacing_settings JSONB);
       INSERT INTO broadcast_campaigns(id,organization_id) VALUES(1,1),(2,1);`);
     const source = fs.readFileSync(path.join(__dirname,'../src/db/setup.js'),'utf8');
     await pool.exec(source.match(/CREATE TABLE IF NOT EXISTS broadcast_jobs[\s\S]*?CREATE INDEX IF NOT EXISTS idx_broadcast_jobs_pending[^;]*;/)[0]);
