@@ -17,6 +17,10 @@ const beforeDispatch = new Set(['draft', 'sent', 'nuevo', 'por_despachar', 'asig
 const payableShopify = new Set(['', 'pending', 'unpaid']);
 const money = amount => '$' + Number(amount).toLocaleString('es-CL');
 
+function isActive(product) {
+  return product?.active === true && product.deprecated_at == null;
+}
+
 function hasStock(product, quantity = 1) {
   const stock = Number(product.stock);
   return stock === -1 || (Number.isInteger(stock) && stock >= quantity);
@@ -158,10 +162,9 @@ async function prepare(db, client, orgId, input, lock = false, bot = null) {
   const catalog = await getOrderProductCatalog(client, orgId, phone);
   const requested = products.map(({ productId, quantity }) => {
     const product = catalog.find(candidate => String(candidate.id) === String(productId));
-    const needed = quantity + (bot && product ? quantityInOrder(items, product) : 0);
-    if (!product || !hasStock(product, needed)) {
-      fail(409, 'Un producto ya no tiene stock suficiente o dejó de estar disponible.');
-    }
+    if (!isActive(product)) fail(409, 'Un producto dejó de estar disponible.');
+    const needed = quantity + (bot ? quantityInOrder(items, product) : 0);
+    if (!hasStock(product, needed)) fail(409, 'Un producto ya no tiene stock suficiente.');
     return { productId, quantity };
   });
   let quote = await quoteOrder(db, orgId, phone, { items: requested });
@@ -239,4 +242,4 @@ async function apply(db, orgId, input, bot = null) {
   }
 }
 
-module.exports = { preview, apply, getOrder, customerPhone, findConversation, prepare, hasStock, quantityInOrder, isEggTray };
+module.exports = { preview, apply, getOrder, customerPhone, findConversation, prepare, isActive, hasStock, quantityInOrder, isEggTray };
