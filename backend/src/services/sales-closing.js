@@ -32,6 +32,10 @@ function sameChileDay(first, second) {
   return chileParts(first).isoDate === chileParts(second).isoDate;
 }
 
+function deliveryCutoff(info) {
+  return info?.cutoffTime || String(info?.schedule || '').match(/horario habitual:\s*pedidos hasta las ((?:[01]\d|2[0-3]):[0-5]\d) inclusive/i)?.[1] || null;
+}
+
 function cutoffs(cutoffTime) {
   if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(cutoffTime || ''))) {
     const [hours, minutes] = cutoffTime.split(':').map(Number);
@@ -115,10 +119,11 @@ function followUpDelayMinutes(conversation = {}) {
   return null;
 }
 
-function buildHotFollowUpMessage(conversation = {}, now = new Date()) {
+function buildHotFollowUpMessage(conversation = {}, now = new Date(), { cutoffTime = null } = {}) {
   const stage = closingStage(conversation);
   const policy = sameDayPolicy({
     now,
+    cutoffTime,
     startedAt: conversation.sales_started_at,
     holdUntil: conversation.same_day_hold_until,
   });
@@ -137,6 +142,7 @@ function buildHotFollowUpMessage(conversation = {}, now = new Date()) {
     return `${greeting}como comenzaste tu pedido antes del cierre, mantengo la opción de despacho para hoy 😊 ${request}`;
   }
   if (policy.offerOpen) {
+    if (cutoffTime) return `${greeting}para el despacho de hoy puedes confirmar hasta las ${cutoffs(cutoffTime).orderLabel} 😊 ${request}`;
     return `${greeting}para alcanzar el despacho de hoy, ${request} 😊`;
   }
   return `${greeting}${request.charAt(0).toUpperCase()}${request.slice(1)}`;
@@ -166,7 +172,7 @@ function isHotClosingHour(now = new Date()) {
   const parts = chileParts(now);
   return parts.weekday >= 1 && parts.weekday <= 6
     && parts.totalMinutes >= 9 * 60
-    && parts.totalMinutes < SAME_DAY_ORDER_CUTOFF_MINUTES;
+    && parts.totalMinutes <= SAME_DAY_ORDER_CUTOFF_MINUTES;
 }
 
 module.exports = {
@@ -177,6 +183,7 @@ module.exports = {
   HOT_IDLE_MINUTES,
   MAX_HOT_FOLLOW_UPS,
   chileParts,
+  deliveryCutoff,
   startedBeforeOfferCutoff,
   sameDayPolicy,
   closingStage,

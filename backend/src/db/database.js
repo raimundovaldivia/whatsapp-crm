@@ -2184,7 +2184,8 @@ async function createStoreOrder({ conversationId, organizationId, items, custome
     resolvedItems.splice(0, resolvedItems.length, ...adjusted);
     total = Math.round(resolvedItems.reduce((sum, item) => sum + item.price * item.quantity, 0));
     const { rows: shippingSettings } = await client.query('SELECT value FROM settings WHERE organization_id = $1 AND key = $2', [organizationId, 'store_shipping_rule']);
-    const shipping = quantityPricing.withShipping({total}, quantityPricing.parseShipping(shippingSettings[0]?.value));
+    const shippingRule = quantityPricing.shippingForStore(quantityPricing.parseShipping(shippingSettings[0]?.value), xlContext.enabled);
+    const shipping = quantityPricing.withShipping({ items: resolvedItems, total }, shippingRule);
     total = shipping.total;
     if (shipping.deliveryFee != null) shippingAddress = {...shippingAddress, delivery_fee: shipping.deliveryFee, products_total: shipping.productsTotal};
     if (expectedTotal != null && Number(expectedTotal) !== total) {

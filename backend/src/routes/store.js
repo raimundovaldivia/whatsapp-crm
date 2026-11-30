@@ -75,7 +75,8 @@ router.get('/:slug/info', async (req, res) => {
       heroTags,
       whatsappPhone: whatsappPhone || null,
       freeShipping:  freeShippingRaw ? parseInt(freeShippingRaw) : null,
-      shippingRule: await quantityPricing.loadShipping(db, org.id),
+      shippingRule: await quantityPricing.loadShipping(db, org.id, org.slug === xlPricing.STORE_SLUG),
+      orderCutoff: org.slug === xlPricing.STORE_SLUG ? '13:00' : null,
       howToBuy:     howToBuy  || null,
       aboutUs:      aboutUs   || null,
     });
@@ -91,7 +92,7 @@ router.get('/:slug/products', async (req, res) => {
     if (!org) return res.status(404).json({ error: 'Tienda no encontrada' });
 
     const allProducts = quantityPricing.decorate(await db.getProducts(org.id), await quantityPricing.loadConfig(db, org.id));
-    const products = allProducts.filter(p => p.active === true && p.is_business !== true).map(p => ({...p,replaces_ids:allProducts.filter(old=>old.deprecated_at && old.replacement_product_id===p.id).map(old=>old.id)})); // nunca exponer catálogo mayorista
+    const products = allProducts.filter(p => p.active === true && p.is_business !== true).map(p => ({...p, freeShippingEggTray: org.slug === xlPricing.STORE_SLUG && quantityPricing.isPurchasedEggTray({ ...p, quantity: 1 }), replaces_ids:allProducts.filter(old=>old.deprecated_at && old.replacement_product_id===p.id).map(old=>old.id)})); // nunca exponer catálogo mayorista
     res.json({ products });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -136,7 +137,7 @@ router.post('/:slug/quote', async (req, res) => {
     });
     const ctx = await xlPricing.context(getPool(), org.id, phone);
     const priced = quantityPricing.storePrices(lines, products, ctx);
-    res.json(quantityPricing.withShipping({ items: priced, total: Math.round(priced.reduce((s, i) => s + i.price * i.quantity, 0)) }, await quantityPricing.loadShipping(db, org.id)));
+    res.json(quantityPricing.withShipping({ items: priced, total: Math.round(priced.reduce((s, i) => s + i.price * i.quantity, 0)) }, await quantityPricing.loadShipping(db, org.id, org.slug === xlPricing.STORE_SLUG)));
   } catch (err) { res.status(err.status || 503).json({ error: 'No pudimos confirmar los precios. Intenta nuevamente.' }); }
 });
 
@@ -191,6 +192,10 @@ router.post('/:slug/orders', async (req, res) => {
     const itemsText = resolvedItems
       .map(i => `  • ${i.title} x${i.quantity} — $${(i.price * i.quantity).toLocaleString('es-CL')}`)
       .join('\n');
+    const sameDayClosed = org.slug === xlPricing.STORE_SLUG && !require('../services/sales-closing').sameDayPolicy({ cutoffTime: '13:00' }).orderOpen;
+    const deliveryConfirmation = sameDayClosed
+      ? 'Te confirmaremos el próximo día de reparto disponible. El corte para despacho del mismo día es a las 13:00.'
+      : 'Pronto te confirmaremos la fecha de despacho 🚀';
     const msg = [
       `¡Hola ${name}! 👋`,
       ``,
@@ -204,7 +209,7 @@ router.post('/:slug/orders', async (req, res) => {
       `💵 *Total:* $${parseInt(total).toLocaleString('es-CL')}`,
       `💳 *Pago:* Contra entrega`,
       ``,
-      `Pronto te confirmaremos la fecha de despacho 🚀`,
+      deliveryConfirmation,
     ].join('\n');
 
     let confirmationSent = false;
