@@ -28,6 +28,7 @@ const { recordMarketingOptOut } = require('./marketing-opt-out');
 const outboundPolicy = require('./outbound-text-policy');
 const orderInputPolicy = require('./order-input-policy');
 const adFollowUp = require('./ad-follow-up-reply');
+const botOrderAddOns = require('./bot-order-add-ons');
 const { requestsAdditionalOrder } = require('./order-creation-policy');
 const deliveryCoverage = require('./delivery-coverage');
 const { resolveExplicitDeliveryDate, todayISOChile, toISODate, addDays, formatDateEs: formatDeliveryDate } = require('./business-date');
@@ -391,6 +392,10 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     };
   }
   let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16);
+  if (!options.recoveryHistory) {
+    const extra = await botOrderAddOns.reply(db, orgId, conversation, userMessage, history, nowCl);
+    if (extra) return extra;
+  }
   if (conversation?.source_channel === 'instagram') {
     history = await require('./instagram-quotes').loadInstagramQuotes(getPool(), orgId, conversationId, history);
   }
@@ -670,6 +675,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     xlContext: personalOffer ? { ...xlContext, enabled: false, eligible: false } : xlContext,
     shippingRule: await require('./quantity-pricing').loadShipping(db, orgId),
     personalOffer, boxOffer, customerPrices, now: nowCl,
+    offerOrderAddOns: boxCustomer && deliveryEnabled && !options.recoveryHistory,
   };
 
   // Contexto de la tienda + info de entrega estructurada + instrucciones adicionales
@@ -1038,8 +1044,11 @@ Reglas estrictas:
       }
       L.agent('orchestrator', 0);
       L.step('delivery_date_confirmed_after_order', `${crmOrderLabel(activeOrder.id)}: ${requested.date}`);
+      const extra = orderCtx.offerOrderAddOns
+        ? await prepareBotOrderAddOn(orgId, conversation, activeOrder.id, { now: nowCl, cutoffTime }) : null;
       return {
-        response: `Sí, tu pedido ${crmOrderLabel(activeOrder.id)} quedó registrado para el ${formatDateEs(requested.date)} 📅 Te avisamos cuando vaya saliendo.`,
+        response: `Sí, tu pedido ${crmOrderLabel(activeOrder.id)} quedó registrado para el ${formatDateEs(requested.date)} 📅 Te avisamos cuando vaya saliendo.${extra ? '\n\n' + extra.response : ''}`,
+        ...(extra ? { promptVersion: extra.promptVersion } : {}),
         agentType: 'orchestrator',
         newState: currentState,
       };
@@ -2804,6 +2813,15 @@ async function getKnownCustomerData(orgId, phoneNumber, ds = null) {
  *
  * @param {object} orderCtx — { products, specialPrices, isLead }
  */
+async function prepareBotOrderAddOn(orgId, conversation, orderId, context) {
+  try {
+    return await botOrderAddOns.offer(db, orgId, conversation, orderId, context);
+  } catch (error) {
+    console.warn('[Pipeline] Pedido confirmado; no se pudo preparar el extra:', error.message);
+    return null;
+  }
+}
+
 async function handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto, orderCtx = {}) {
   let { products = [], specialPrices = {}, baseSpecialPrices = specialPrices, isLead = false, promotionContext = null, personalOffer = null } = orderCtx;
   const requestedOrderNow = orderCtx.now ? new Date(orderCtx.now) : null;
@@ -3352,8 +3370,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
         const successMsg = updatedDraft.pending_same_day_review
           ? `✅ ¡Pedido confirmado! ${crmOrderLabel(order.id)}\n\n${summary}\n${who}\n\nComo comenzaste antes del cierre, estoy confirmando con el equipo si alcanza a salir hoy. Te respondemos por aquí; no necesitas volver a enviar los datos 😊`
           : `✅ ¡Pedido confirmado! ${crmOrderLabel(order.id)}\n\n${summary}\n${who}\n\n${updatedDraft.delivery_requested_today ? 'Mantuvimos tu solicitud de despacho para hoy. ' : ''}El pago es al momento del despacho. ¡Te avisamos cuando esté en camino! 🚀`;
+        const extra = orderCtx.offerOrderAddOns && updatedDraft.delivery_date && !updatedDraft.pending_same_day_review
+          ? await prepareBotOrderAddOn(orgId, conversation, order.id, { now: orderNow, cutoffTime: orderCtx.cutoffTime }) : null;
         return {
-          response: successMsg, agentType: 'orders', newState: 'confirmed', orderCreated: { orderId: order.id },
+          response: successMsg + (extra ? '\n\n' + extra.response : ''), agentType: 'orders', newState: 'confirmed',
+          orderCreated: { orderId: order.id },
+          ...(extra ? { promptVersion: extra.promptVersion } : {}),
           ...(updatedDraft.pending_same_day_review ? {
             switchToHuman: true,
             escalationReason: `Pedido #${order.id} iniciado antes del cierre y completado después de la hora límite; confirmar si alcanza despacho hoy`,
