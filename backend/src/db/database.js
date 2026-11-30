@@ -722,6 +722,19 @@ async function updateFollowUpSent(id) {
  * Busca conversaciones abandonadas dentro de la ventana de 24h.
  * Criterios: cliente escribió hace 2-22h, bot estaba activo, sin follow-up reciente.
  */
+function isAdQuoteFollowUpConversation(alias) {
+  return `EXISTS (
+    SELECT 1 FROM settings afs
+    JOIN whatsapp_attributions af ON af.organization_id = afs.organization_id
+    WHERE afs.organization_id = ${alias}.organization_id
+      AND afs.key = 'ad_quote_follow_up_since'
+      AND af.conversation_id = ${alias}.id AND af.provider = 'evolution'
+      AND af.message_id IS NOT NULL AND af.source_type IS DISTINCT FROM 'manual_recovery'
+      AND (af.ad_id IS NOT NULL OR af.ctwa_clid IS NOT NULL)
+      AND af.last_seen_at >= GREATEST(afs.value::timestamptz, NOW() - INTERVAL '24 hours')
+  )`;
+}
+
 async function getStalledConversations({ organizationId = null, minIdleHours = 4, maxIdleHours = 20 } = {}) {
   const minIdle = Math.max(1, Math.min(22, Number.parseInt(minIdleHours, 10) || 4));
   const maxIdle = Math.max(minIdle + 1, Math.min(23, Number.parseInt(maxIdleHours, 10) || 20));
@@ -736,6 +749,7 @@ async function getStalledConversations({ organizationId = null, minIdleHours = 4
     WHERE
       ($1::int IS NULL OR c.organization_id = $1)
       AND c.source_channel = 'whatsapp'
+       AND NOT ${isAdQuoteFollowUpConversation('c')}
       AND c.agent_mode = 'ai'
       AND c.pipeline_state IN ('interested', 'collecting_order')
       AND c.last_inbound_at IS NOT NULL
@@ -826,6 +840,7 @@ async function getPersonalOfferCandidates({ organizationId = null, minIdleHours 
        AND LOWER(COALESCE(enabled_setting.value, 'false')) = 'true'
        AND LOWER(COALESCE(payment_setting.value, 'cod')) = 'cod'
        AND c.source_channel = 'whatsapp'
+       AND NOT ${isAdQuoteFollowUpConversation('c')}
        AND c.agent_mode = 'ai'
        AND c.phone_number IS NOT NULL
        AND COALESCE(co.client_type, 'personal') <> 'empresa'
@@ -977,6 +992,7 @@ async function getHotClosingCandidates(now = new Date()) {
            c.last_inbound_at, c.last_message_at
       FROM conversations c
      WHERE c.agent_mode = 'ai'
+       AND NOT ${isAdQuoteFollowUpConversation('c')}
        AND c.pipeline_state IN ('interested','collecting_order')
        AND COALESCE(c.hot_lead_excluded, FALSE) = FALSE
        AND COALESCE(c.hot_follow_up_count, 0) < $2
@@ -1032,6 +1048,7 @@ async function claimHotClosingFollowUp(organizationId, conversationId, stage) {
            updated_at = NOW()
      WHERE id = $1 AND organization_id = $2
        AND agent_mode = 'ai'
+       AND NOT ${isAdQuoteFollowUpConversation('conversations')}
        AND pipeline_state IN ('interested','collecting_order')
        AND COALESCE(hot_lead_excluded, FALSE) = FALSE
        AND COALESCE(hot_follow_up_count, 0) < $4
