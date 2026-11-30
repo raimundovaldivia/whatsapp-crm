@@ -1,5 +1,6 @@
 import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.jsx';
 import ReturnsPanel from './ReturnsPanel.jsx';
+import OrderAddOns, { canAddToScheduledOrder } from './OrderAddOns.jsx';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { formatDateTime } from '../utils/dates.js';
 import {
@@ -148,8 +149,9 @@ function getShopifyFulfillmentStyle(status, colors) {
 }
 
 // ─── Componente principal ─────────────────────────────────────────
-export default function OrdersPanel({ onSelectConversation, onOrderPaid, paymentsMode = false }) {
+export default function OrdersPanel({ onSelectConversation, onOpenOrderOffer, onOrderPaid, paymentsMode = false }) {
   const [returnOrder,setReturnOrder]=useState(null);
+  const [addOnOrder, setAddOnOrder] = useState(null);
   const { colors } = useTheme();
   const [botOrders,        setBotOrders]        = useState([]);
   const [shopifyOrders,    setShopifyOrders]    = useState([]);
@@ -1229,6 +1231,11 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
                       onToggleSelect={() => toggleSelect(order._key)}
                       onAddressUpdated={load}
                     />}
+                  {onOpenOrderOffer && canAddToScheduledOrder(order) && (
+                    <button type="button" onClick={() => setAddOnOrder(order)} style={ui.btn(colors, 'ghost', { padding: 8 })}>
+                      <Plus size={14} /> Extras del pedido
+                    </button>
+                  )}
                   <button onClick={()=>setReturnOrder(order)} style={{background:'none',border:0,color:colors.textSecondary,cursor:'pointer',padding:8}}>↩ Registrar devolución o cambio</button>
                 </div>
               ))}
@@ -1258,6 +1265,16 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
       )}  {/* cierre activeTab === 'orders' */}
 
       {toast && <Toast toast={toast} />}
+
+      {addOnOrder && (
+        <OrderAddOns order={addOnOrder} colors={colors} onClose={() => setAddOnOrder(null)} onOpenOffer={onOpenOrderOffer}
+          onSaved={({ notification, syncedRoutes }) => {
+            setAddOnOrder(null);
+            load();
+            showToast(syncedRoutes ? 'Extras guardados y carga actualizada' : 'Extras agregados al pedido');
+            alertOrderEditNotification(notification);
+          }} />
+      )}
 
       {showNewOrder && (
         <NewOrderModal
