@@ -103,8 +103,6 @@ const captureRaw = (req, _res, buffer) => { req.rawBody = Buffer.from(buffer); }
 app.use(express.json({ limit: '10mb', verify: captureRaw }));
 app.use(express.urlencoded({ extended: false, limit: '1mb', verify: captureRaw }));
 const { rateLimit } = require('express-rate-limit');
-app.use('/resend-webhook', require('./routes/resel-mail').webhook);
-app.use('/api/mailbox', require('./routes/resel-mail').api);
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false }));
 app.use('/store', rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: 'draft-8', legacyHeaders: false }));
 app.use('/r', rateLimit({ windowMs: 60 * 1000, limit: 240, standardHeaders: 'draft-8', legacyHeaders: false }));
