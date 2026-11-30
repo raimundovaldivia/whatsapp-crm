@@ -147,7 +147,7 @@ function summary(quote) {
     const savings = [];
     if (i.base_total > i.volume_total) {
       const label = { ad_promotion: 'promoción del anuncio', customer_promotion: 'promoción del cliente' }[i.pricing_source] || 'por cantidad';
-      savings.push(label + ' -' + money(i.base_total - i.volume_total));
+      savings.push(label + ' −' + money(i.base_total - i.volume_total));
     }
     if (i.item_discount) savings.push('descuento del producto −' + money(i.item_discount));
     return '• ' + i.title + ' ×' + i.quantity + ' — ' + money(i.before_order_discount) + (savings.length ? ' (' + savings.join(', ') + ')' : '');
