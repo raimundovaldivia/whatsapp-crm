@@ -31,6 +31,8 @@ router.use(requireAuth, requireRole('owner', 'admin', 'supervisor'));
 router.use('/reviews', require('./conversation-reviews'));
 
 const SERVER_QUEUE = Symbol('serverQueue');
+const EVOLUTION_DRAFTS_REQUIRED = 'Las campañas por Evolution requieren borradores individuales revisados y autorizados.';
+const EVOLUTION_TEMPLATE_DISABLED = 'El envío de plantillas por Evolution está deshabilitado.';
 let io;
 let broadcastRecoveryStarted = false;
 function setSocketIO(socketIO) {
@@ -1945,6 +1947,9 @@ router.post('/journeys/:id/cancel', async (req, res) => {
 router.post('/campaigns', async (req, res) => {
   try {
     const { templateName, total, testMode = false, testPhone = null, sendingProvider = 'kapso', sendingChannelId = null } = req.body || {};
+    if (sendingProvider === 'evolution' && req.body.generationMode !== 'instruction') {
+      return res.status(400).json({ error: EVOLUTION_DRAFTS_REQUIRED });
+    }
     if (req.body?.sendingProvider) await require('../services/broadcast-sender').resolveSender(req.orgId, sendingProvider, sendingChannelId);
     const pacing = sendingProvider === 'evolution' ? require('../services/broadcast-sender').pacingSettings(req.body.pacingSettings) : null;
     if (sendingProvider === 'evolution' && req.body.manualReplies === true) pacing.manualReplies = true;
@@ -1990,11 +1995,18 @@ router.post('/campaigns/:id/start', async (req, res) => {
   try {
     const campaign = await getBroadcastCampaign(req.orgId, req.params.id);
     if (!campaign) return res.status(404).json({ error: 'Campaña no encontrada' });
+    const direct = campaign.sending_provider === 'evolution';
+    if (direct && campaign.pacing_settings?.generationMode !== 'instruction') {
+      return res.status(409).json({ error: EVOLUTION_DRAFTS_REQUIRED });
+    }
     if (campaign.server_managed) return res.json({ success: true, campaign });
     if (!['kapso', 'meta', 'evolution'].includes(campaign.sending_provider) || campaign.status !== 'processing') return res.status(409).json({ error: 'Campaña no disponible para envío en segundo plano' });
     await require('../services/broadcast-sender').resolveSender(req.orgId, campaign.sending_provider, campaign.sending_channel_id);
     const items = req.body.items;
     if (!Array.isArray(items) || items.length !== Number(campaign.total_count) || items.length > 5000) return res.status(400).json({ error: 'Destinatarios inválidos' });
+    if (direct && items.some(item => item?.templateName)) {
+      return res.status(400).json({ error: EVOLUTION_TEMPLATE_DISABLED });
+    }
     const phones = new Set();
     const offerStore = require('../services/campaign-offers-store');
     const campaignOffers = require('../services/campaign-offers');
@@ -2002,7 +2014,7 @@ router.post('/campaigns/:id/start', async (req, res) => {
     const prepared = [];
     for (const item of items) {
       const phone = db.normalizePhone(item.phone);
-      const message = String(item.templateName ? item.previewText || '' : item.message || '').trim();
+      const message = String((direct ? item.message : item.previewText) || '').trim();
       if (!/^[0-9]{8,15}$/.test(phone) || !message || message.length > 4096 || phones.has(phone)) throw Object.assign(new Error('Revisa los teléfonos y mensajes del lote; no debe haber destinatarios repetidos'), { status: 400 });
       phones.add(phone);
       const row = { phone, message, contactName: item.contactName || null, originalPhone: item.originalPhone || phone, offers: [], campaignOfferIds: [] };
@@ -2653,6 +2665,9 @@ async function sendBulk(req, res) {
   if (campaignId) {
     const campaign = await getBroadcastCampaign(req.orgId, campaignId);
     if (!campaign) return res.status(404).json({ success: false, error: 'Campaña no encontrada' });
+    if (campaign.sending_provider === 'evolution' && campaign.pacing_settings?.generationMode !== 'instruction') {
+      return res.status(409).json({ error: EVOLUTION_DRAFTS_REQUIRED });
+    }
     if (campaign.pacing_settings?.generationMode === 'instruction' && !req[SERVER_QUEUE]) {
       return res.status(409).json({ error: 'Revisa y autoriza los borradores antes de iniciar esta campaña desde el servidor' });
     }
@@ -2678,6 +2693,9 @@ async function sendBulk(req, res) {
   }
 
   const direct = sendingProvider === 'evolution';
+  if (direct && items.some(item => item?.templateName)) {
+    return res.status(400).json({ error: EVOLUTION_TEMPLATE_DISABLED });
+  }
   if (direct && items.length !== 1) return res.status(400).json({ error: 'El envío directo procesa un destinatario a la vez' });
   let wc;
   try {
@@ -2724,7 +2742,7 @@ async function sendBulk(req, res) {
       }
       const isTemplate = !!item.templateName && !direct;
       if (direct) {
-        if (!String(item.templateName ? item.previewText || '' : item.message || '').trim()) throw new Error('El mensaje directo está vacío');
+        if (!String(item.message || '').trim()) throw new Error('El mensaje directo está vacío');
         // A queued offer can expire after approval while earlier recipients are sent.
         // Check again even when its draft was already persisted at campaign start.
         const offerRules = require('../services/campaign-offers');
@@ -2806,7 +2824,7 @@ async function sendBulk(req, res) {
           const paused = await db.setAgentMode(recipient.id, 'human', { holdForCampaign: true });
           if (!paused) throw new Error('No se pudo reservar el chat para atención personal');
         }
-        savedContent = String(item.templateName ? item.previewText : item.message).trim();
+        savedContent = String(item.message).trim();
         sentResult = await require('../services/evolution-whatsapp').sendTextMessage(item.phone, savedContent, wc);
         if (!sentResult?.messageId && !sentResult?.key?.id) {
           const error = new Error('Evolution no confirmó el mensaje; revisa su estado antes de reenviar');

@@ -48,3 +48,7 @@ La URL pública del backend de la app debe estar configurada en `CRM_PUBLIC_URL`
 ## Consideraciones operativas
 
 Evolution utiliza una conexión no oficial basada en WhatsApp Web. No necesita templates ni aplica técnicamente la ventana de 24 horas, pero WhatsApp puede desconectar o bloquear números ante automatización abusiva. Usa consentimiento, límites de frecuencia y evita campañas masivas repetitivas.
+
+## Campañas
+
+Las campañas de Evolution requieren un borrador por destinatario y la autorización de los textos revisados. Las campañas anteriores de texto común o basadas en plantillas se detienen y conservan sus destinatarios pendientes. Para contactarlos, prepara una campaña nueva con borradores individuales. Las plantillas aprobadas siguen disponibles para las campañas del canal oficial.

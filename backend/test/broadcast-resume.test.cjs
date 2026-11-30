@@ -72,6 +72,8 @@ test('missing legacy Kapso template cannot be sent as free text, disconnected se
     await db.exec("UPDATE broadcast_jobs SET item=item-'templateName' WHERE position=2");
     await assert.rejects(resumeCampaign(opts), /no conserva la plantilla/);
     await db.exec("UPDATE broadcast_campaigns SET sending_provider='evolution', scheduled_for=NOW()+INTERVAL '1 hour'");
+    await assert.rejects(resumeCampaign(opts), /borradores individuales/);
+    await db.query('UPDATE broadcast_campaigns SET pacing_settings=$1', [JSON.stringify({ generationMode: 'instruction' })]);
     await assert.rejects(resumeCampaign({...opts, resolveSender: async () => { throw new Error('Desconectado'); }}), /Desconectado/);
     assert.equal((await db.query('SELECT status FROM broadcast_campaigns')).rows[0].status, 'interrupted');
     const result = await resumeCampaign({...opts, excludeOrdersThisWeek:false});

@@ -78,6 +78,12 @@ test('direct route never falls back to Kapso, enforces opt-out and pauses before
   const req = { orgId: 1, body: { sendingProvider: 'evolution', sendingChannelId: 3, items: [{ phone: '56912345678', templateName: 'promo', previewText: 'Hola', force: true }] } };
   let res = response();
   await send(req, res);
+  assert.equal(res.code, 400);
+  assert.match(res.body.error, /plantillas por Evolution/);
+  assert.equal(sends, 0);
+  req.body.items = [{ phone: '56912345678', message: 'Hola', force: true }];
+  res = response();
+  await send(req, res);
   assert.equal(res.code, 429);
   assert.equal(sends, 0);
   optedOut = true; res = response(); await send(req, res);
@@ -88,10 +94,6 @@ test('direct route never falls back to Kapso, enforces opt-out and pauses before
   assert.equal(sends, 1);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(channelUsed, 3);
-  req.body.items = [{ phone: '56912345678', message: 'Hola', force: true }];
-  res = response(); await send(req, res);
-  assert.equal(res.body.results[0].success, true);
-  assert.equal(sends, 2);
   assert.equal(res.body.results[0].conversationId, 77);
   assert.equal(res.body.results[0].persistencePending, undefined);
   assert.equal(savedMessages.at(-1).content, 'Hola');
@@ -102,7 +104,7 @@ test('direct route never falls back to Kapso, enforces opt-out and pauses before
   res = response(); await send(req, res);
   assert.equal(res.body.results[0].skipped, true);
   assert.match(res.body.results[0].error, /venció/);
-  assert.equal(sends, 2, 'a queued draft must not send after its offer expires');
+  assert.equal(sends, 1, 'a queued draft must not send after its offer expires');
   req.body.items = [{ phone: '56912345678', message: 'Hola', force: true }];
   storageFails = true; res = response(); await send(req, res);
   assert.equal(res.body.results.length, 1);
@@ -110,11 +112,11 @@ test('direct route never falls back to Kapso, enforces opt-out and pauses before
   assert.equal(res.body.results[0].persistencePending, true);
   assert.match(res.body.results[0].warning, /no reenvíes/);
   assert.equal(res.body.sent, 1);
-  assert.equal(sends, 3);
+  assert.equal(sends, 2);
   storageFails = false;
   unconfirmed = true; res = response(); await send(req, res);
   assert.equal(res.body.results[0].pending, true);
-  assert.equal(sends, 4);
+  assert.equal(sends, 3);
 });
 
 test('una plantilla de campaña omite a un contacto que pidió la baja', async () => {
