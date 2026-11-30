@@ -190,12 +190,14 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
         skipped++;
         continue;
       }
+      const delivery = candidate.delivery_info;
+      const cutoffTime = salesClosing.deliveryCutoff(delivery ? JSON.parse(delivery) : null);
       const policy = salesClosing.sameDayPolicy({
         now,
+        cutoffTime,
         startedAt: candidate.sales_started_at,
         holdUntil: candidate.same_day_hold_until,
       });
-      // Desde las 12:50 solo continuamos cierres que ya tenían reserva.
       if (!policy.offerOpen && !policy.canContinueSameDay) {
         skipped++;
         continue;
@@ -227,7 +229,7 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
         continue;
       }
 
-      const message = salesClosing.buildHotFollowUpMessage({ ...candidate, ...claimed }, now);
+      const message = salesClosing.buildHotFollowUpMessage({ ...candidate, ...claimed }, now, { cutoffTime });
       const providerResult = await whatsappProvider.sendTextMessage(candidate.phone_number, message, whatsappConfig);
       const saved = await db.saveMessage({
         conversationId: candidate.id,

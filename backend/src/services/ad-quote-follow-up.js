@@ -7,7 +7,7 @@ const { isCustomerMessagingHour, shouldSkipAutomatedFollowUp } = require('./outb
 const { isMarketingOptOut, isPurchaseDecline } = require('./inbound-message-policy');
 const { REVIEW_REMINDER } = require('./order-checkout');
 const { resolveCoveredPlace } = require('./delivery-coverage');
-const { sameDayPolicy, chileParts } = require('./sales-closing');
+const { sameDayPolicy, chileParts, deliveryCutoff } = require('./sales-closing');
 
 const DELAY_MINUTES = 25;
 const EXPIRY_MINUTES = 30;
@@ -48,7 +48,7 @@ function buildMessage(quote, history, draft, delivery, now) {
       quoteOnly(lastInbound)) return null;
 
   const today = chileParts(now).isoDate;
-  const policy = sameDayPolicy({ now, cutoffTime: delivery.cutoffTime,
+  const policy = sameDayPolicy({ now, cutoffTime: deliveryCutoff(delivery),
     startedAt: draft.sales_started_at, holdUntil: draft.same_day_hold_until });
   if (mode === 'summary') {
     if (draft.delivery_date && (draft.delivery_date < today || draft.delivery_date === today && !policy.orderOpen)) {

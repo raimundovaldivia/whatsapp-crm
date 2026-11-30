@@ -77,3 +77,17 @@ test('una baja nunca recibe seguimiento aunque haya sido preseleccionada', async
   assert.equal(calls.claimed.length, 0);
   assert.equal(calls.sent.length, 0);
 });
+
+test('un corte configurado en Resel acepta el minuto de las 13:00 y se comunica al cliente', async () => {
+  const candidate = {
+    id: 13, organization_id: 1, phone_number: '56911111111', contact_name: 'Ana',
+    pipeline_state: 'interested', agent_mode: 'ai', order_draft: '{}',
+    delivery_info: JSON.stringify({ cutoffTime: '13:00' }),
+  };
+  const { service, calls } = harness({ candidate });
+  const atCutoff = await service.runHotClosingFollowUp(null, atChile('2026-11-30T13:00:59'));
+  assert.equal(atCutoff.sent, 1);
+  assert.match(calls.sent[0].message, /hasta las 13:00/);
+  const afterCutoff = await service.runHotClosingFollowUp(null, atChile('2026-11-30T13:01:00'));
+  assert.equal(afterCutoff.sent, 0);
+});

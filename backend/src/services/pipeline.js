@@ -668,7 +668,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   const orderCtx = {
     products, specialPrices, baseSpecialPrices, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
     xlContext: personalOffer ? { ...xlContext, enabled: false, eligible: false } : xlContext,
-    shippingRule: await require('./quantity-pricing').loadShipping(db, orgId),
+    shippingRule: await require('./quantity-pricing').loadShipping(db, orgId, previousXlContext.enabled),
     personalOffer, boxOffer, customerPrices, now: nowCl,
   };
 
@@ -698,17 +698,13 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
       const d = JSON.parse(deliveryRaw);
       deliverySchedule = (d.schedule || '').trim();
       deliveryZone = (d.zone || '').trim();
-      // Older DIEZ RÍOS settings keep the regular cutoff in the schedule,
-      // alongside an earlier, dated exception. Use the regular clause only.
-      const regularCutoff = customerPrices && deliverySchedule.match(/horario habitual:\s*pedidos hasta las ((?:[01]\d|2[0-3]):[0-5]\d) inclusive/i);
-      cutoffTime = d.cutoffTime || regularCutoff?.[1] || null;
-      orderCtx.cutoffTime = cutoffTime;
+      cutoffTime = salesClosing.deliveryCutoff(d);
       const lines = [];
       if (d.schedule)       lines.push(`📅 Horarios de entrega: ${d.schedule}`);
       if (d.zone)           lines.push(`📍 Zona de reparto: ${d.zone}`);
       if (d.minimum)        lines.push(`💰 Pedido mínimo: ${d.minimum}`);
       if (d.paymentMethods) lines.push(`💳 Métodos de pago: ${d.paymentMethods}`);
-      const priceLine = deliveryEnabled ? xlPricing.deliveryPriceLine(xlContext, freeShippingRaw) : '';
+      const priceLine = deliveryEnabled ? xlPricing.deliveryPriceLine(xlContext, freeShippingRaw, orderCtx.shippingRule) : '';
       if (priceLine) lines.push(priceLine);
       if (lines.length) deliverySection = `## Información de Entrega\n${lines.join('\n')}`;
       const coverageRules = deliveryCoverage.promptSection(d.zone);
@@ -716,9 +712,10 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     } catch { /* JSON inválido — ignorar */ }
   }
   if (!deliverySection) {
-    const priceLine = deliveryEnabled ? xlPricing.deliveryPriceLine(xlContext, freeShippingRaw) : '';
+    const priceLine = deliveryEnabled ? xlPricing.deliveryPriceLine(xlContext, freeShippingRaw, orderCtx.shippingRule) : '';
     if (priceLine) deliverySection = `## Información de Entrega\n${priceLine}`;
   }
+  orderCtx.cutoffTime = cutoffTime;
   const deliveryHoursEnded = deliveryWindowEnded(deliverySchedule, nowCl);
   const closingPolicy = salesClosing.sameDayPolicy({
     now: nowCl,
@@ -1374,7 +1371,7 @@ REGLAS ABSOLUTAS:
   async function completeQuote(answer, topic) {
     if (!mixedFirstPurchase) return answer;
     if (topic === 'producto' && deliveryEnabled) {
-      const shipping = xlPricing.deliveryPriceReply(userMessage, xlContext, freeShippingRaw);
+      const shipping = xlPricing.deliveryPriceReply(userMessage, xlContext, freeShippingRaw, orderCtx.shippingRule);
       if (shipping) return answer + '\n' + shipping;
     }
     const missing = topic === 'producto' ? 'el despacho según la zona, costo y horario consultados' : 'el producto consultado con su formato y precio vigente';
@@ -2165,7 +2162,7 @@ REGLAS ABSOLUTAS:
   // acción y sus productos en el flujo de pedidos, sin devolver solo la FAQ.
   const hasOrderIntent = ['wants_to_order', 'modify_order', 'cancel_order'].includes(intentResult?.intent);
   const deliveryPriceReply = deliveryEnabled && !hasOrderIntent && !looksLikeCancel
-    ? xlPricing.deliveryPriceReply(userMessage, xlContext, freeShippingRaw)
+    ? xlPricing.deliveryPriceReply(userMessage, xlContext, freeShippingRaw, orderCtx.shippingRule)
     : null;
   if (deliveryPriceReply) {
     await db.updatePipelineState(conversationId, currentState, orderDraft);

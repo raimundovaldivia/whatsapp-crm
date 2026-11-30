@@ -235,14 +235,19 @@ function deliveryThreshold(rawThreshold) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 10000;
 }
 
-function deliveryPriceLine(ctx, rawThreshold) {
+function deliveryPriceLine(ctx, rawThreshold, shippingRule) {
+  if (shippingRule?.freeWithEggTray) {
+    const threshold = shippingRule.freeFrom ?? deliveryThreshold(rawThreshold);
+    const fee = shippingRule.fee ?? 1500;
+    return `🚚 El despacho es gratis automáticamente con al menos una bandeja de huevos en La Serena y Coquimbo, dentro de cobertura. Para pedidos sin bandejas, despacho gratis desde ${money(threshold)}; bajo ese monto cuesta ${money(fee)}.`;
+  }
   if (!ctx?.web) return '';
   const threshold = deliveryThreshold(rawThreshold);
   return `🚚 Costo de despacho en La Serena y Coquimbo: $1.500 en pedidos menores a ${money(threshold)}; gratis desde ${money(threshold)}.`;
 }
 
-function deliveryPriceReply(message, ctx, rawThreshold) {
-  if (!ctx?.web) return null;
+function deliveryPriceReply(message, ctx, rawThreshold, shippingRule) {
+  if (!ctx?.web && !shippingRule?.freeWithEggTray) return null;
   const text = normalize(message);
   // Relacionar la tarifa con el reparto, no dos palabras aisladas de una
   // compra (por ejemplo, «sin cobro ni despacho» en una nota de prueba).
@@ -253,6 +258,7 @@ function deliveryPriceReply(message, ctx, rawThreshold) {
     `\\b${service}\\s+(?:(?:es|son|sera|tiene|tienen|con|algun|un)\\s+){0,3}(?:gratis|gratuito|sin costo|costo|cobro|precio|valor)\\b`,
   ].some(pattern => new RegExp(pattern).test(text));
   if (!asksPrice) return null;
+  if (shippingRule?.freeWithEggTray) return deliveryPriceLine(ctx, rawThreshold, shippingRule);
   const threshold = deliveryThreshold(rawThreshold);
   return `Sí 😊 El despacho es gratis en compras desde ${money(threshold)} en todo La Serena y Coquimbo. Si tu compra es menor a ${money(threshold)}, el despacho cuesta $1.500.`;
 }

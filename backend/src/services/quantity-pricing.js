@@ -61,15 +61,28 @@ function parseShipping(raw) {
   return rule && Number.isSafeInteger(rule.fee) && rule.fee >= 0 && Number.isSafeInteger(rule.freeFrom) && rule.freeFrom > 0
     ? { fee: rule.fee, freeFrom: rule.freeFrom } : null;
 }
-async function loadShipping(db, orgId) { return parseShipping(await db.getSetting(orgId, 'store_shipping_rule')); }
+async function loadShipping(db, orgId, freeWithEggTray = false) {
+  const rule = parseShipping(await db.getSetting(orgId, 'store_shipping_rule'));
+  return shippingForStore(rule, freeWithEggTray);
+}
+function shippingForStore(rule, freeWithEggTray) {
+  return freeWithEggTray ? { ...rule, freeWithEggTray: true } : rule;
+}
+function isPurchasedEggTray(item) {
+  const title = String(item.title || item.product_name || item.name || '').toLowerCase();
+  return Number(item.quantity) > 0 && item.matched !== false && !item.free_gift
+    && /\bhuevos?\b/.test(title) && /\bbandejas?\b/.test(title) && !/\bcaja\b/.test(title);
+}
 function withShipping(quote, rule) {
   if (!rule) return quote;
+  const freeByTray = rule.freeWithEggTray && quote.items?.some(isPurchasedEggTray);
+  if (!freeByTray && rule.fee == null) return quote;
   const productsTotal = Math.round(quote.productsTotal ?? quote.total);
-  const deliveryFee = productsTotal > 0 && productsTotal < rule.freeFrom ? rule.fee : 0;
+  const deliveryFee = !freeByTray && productsTotal > 0 && productsTotal < rule.freeFrom ? rule.fee : 0;
   return { ...quote, productsTotal, deliveryFee, total: productsTotal + deliveryFee };
 }
 function storePrices(items, products, context) {
   const xlPricing = require('./xl-welcome-pricing');
   return apply(xlPricing.apply(items, xlPricing.forStore(context)), products);
 }
-module.exports = { storePrices, SETTING, parseConfig, loadConfig, decorate, totalFor, apply, aiText, parseShipping, loadShipping, withShipping };
+module.exports = { storePrices, SETTING, parseConfig, loadConfig, decorate, totalFor, apply, aiText, parseShipping, loadShipping, shippingForStore, isPurchasedEggTray, withShipping };
