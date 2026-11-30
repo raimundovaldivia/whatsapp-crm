@@ -217,3 +217,21 @@ test('las bandejas cafés usan la escala de su presentación mixta y conservan e
   const coffeeOnly = await resolve({...incoming, products:catalog.filter(p => p.sku.endsWith('-CAFE'))});
   assert.match(openingReply('Hola', coffeeOnly), /L cafés.*16\.000/);
 });
+
+test('la bandeja M de 30 tiene su propia escala promocional y conserva la presentación', async () => {
+  const { directPriceReply, openingReply } = require('../src/services/diez-rios-box-ad');
+  const mixed = { id:'31', sku:'DR-EGG-V2-M-30-MIXTO', title:'Huevos M mixtos · Bandeja de 30', priceMin:8990 };
+  const l = { id:'32', sku:'DR-EGG-V2-L-30-MIXTO', title:'Huevos L mixtos · Bandeja de 30', priceMin:9990 };
+  const catalog = [mixed, l];
+  const offer = await resolve({...incoming, products:catalog});
+  assert.match(openingReply('Hola', offer), /primera.*16\.000/);
+  const reply = directPriceReply('¿Cuánto cuesta la bandeja M?', offer);
+  assert.match(reply, /30 huevos M mixtos: \$7\.900.*\$14\.900 en total/);
+  assert.doesNotMatch(reply, /huevos L/);
+  for (const [quantity, total] of [[1,7900],[2,14900],[6,41400]]) {
+    const quote = priceItems([{ product_name: mixed.title, quantity }], offer.products, { specialPrices: offer.specialPrices });
+    assert.equal(quote.total, total);
+    assert.equal(quote.items[0].product_id, mixed.id);
+  }
+  assert.equal(await resolve({...incoming, ad:null, products:catalog}), null);
+});
