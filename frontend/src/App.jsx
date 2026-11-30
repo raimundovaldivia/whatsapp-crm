@@ -13,6 +13,7 @@ const CatalogoPanel = lazy(() => import('./components/CatalogoPanel.jsx'));
 const DashboardPanel = lazy(() => import('./components/DashboardPanel.jsx'));
 const StatsPanel = lazy(() => import('./components/StatsPanel.jsx'));
 const ClientesPanel = lazy(() => import('./components/ClientesPanel.jsx'));
+const MailboxPanel = lazy(() => import('./components/MailboxPanel.jsx'));
 const SettingsPanel = lazy(() => import('./components/SettingsPanel.jsx'));
 const ProductsPanel = lazy(() => import('./components/ProductsPanel.jsx'));
 const RepartosPanel = lazy(() => import('./components/RepartosPanel.jsx'));
@@ -63,6 +64,7 @@ export default function App() {
   const [loadingConvs, setLoadingConvs]   = useState(false);
   const [pendingOrders, setPendingOrders]   = useState(0);
   const [pendingProofs, setPendingProofs]   = useState(0);
+  const [mailboxAccess, setMailboxAccess] = useState(null);
   const [modules, setModules] = useState(null);   // feature flags de módulos (null = aún no cargado → todo activo)
   const [botTypingConvs, setBotTypingConvs] = useState(new Set());
 
@@ -368,14 +370,26 @@ export default function App() {
 
   // Qué vistas puede ver cada rol
   const ROLE_VIEWS = {
-    owner:      new Set(['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'dashboard', 'users', 'solutions']),
-    admin:      new Set(['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'dashboard', 'users', 'solutions']),
+    owner:      new Set(['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'dashboard', 'users', 'solutions', 'mailbox']),
+    admin:      new Set(['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'dashboard', 'users', 'solutions', 'mailbox']),
     supervisor: new Set(['chats', 'orders', 'repartos', 'pagos']),
     coordinador: new Set(['repartos']),
     agent:      new Set(['chats']),
   };
   const userRole = user?.role || 'agent';
   const allowedViews = ROLE_VIEWS[userRole] || ROLE_VIEWS.agent;
+  const mailbox = mailboxAccess?.userId === user?.id && mailboxAccess?.orgId === org?.id
+    ? mailboxAccess?.config : null;
+  useEffect(() => {
+    if (org?.slug !== 'diez-rios-mrs96z69' || !['owner', 'admin'].includes(user?.role)) return;
+    const controller = new AbortController();
+    api.get('/mailbox/status', { signal: controller.signal }).then(({ data }) => {
+      if (!controller.signal.aborted) setMailboxAccess({ userId: user.id, orgId: org.id, config: data });
+    }).catch(() => {
+      if (!controller.signal.aborted) setMailboxAccess(null);
+    });
+    return () => controller.abort();
+  }, [org?.id, org?.slug, user?.id, user?.role]);
   const canManagePromotionalPricing = org?.slug === 'diez-rios-mrs96z69' && ['owner', 'admin'].includes(userRole);
 
   // Cargar módulos activos de la organización (una vez que hay sesión)
@@ -402,6 +416,7 @@ export default function App() {
   // ── Cambiar vista ───────────────────────────────────────────────
   const handleChangeView = useCallback((newView) => {
     const allowed = ROLE_VIEWS[user?.role] || ROLE_VIEWS.agent;
+    if (newView === 'mailbox' && !mailbox) return;
     if (!allowed.has(newView)) return; // silently block unauthorized navigation
     if (modules && !ALWAYS_ON_VIEWS.has(newView) && modules[newView] === false) return; // módulo desactivado
     // Las vistas secundarias se descargan la primera vez que se abren. Mantener
@@ -410,7 +425,7 @@ export default function App() {
     if (isMobile && newView === 'chats') setSelectedId(null);
     startTransition(() => setView(newView));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.role, modules, isMobile]);
+  }, [user?.role, modules, isMobile, mailbox]);
 
   // ── Render ──────────────────────────────────────────────────────
   if (appState === 'loading') return (
@@ -532,7 +547,7 @@ export default function App() {
         colors={colors}
         isMobile={isMobile}
         userRole={userRole}
-        modules={modules}
+        modules={{ ...modules, mailbox: Boolean(mailbox) }}
       />
       {switchingStore && <StoreSwitcher user={user} organization={org} onClose={() => setSwitchingStore(false)} />}
 
@@ -668,6 +683,7 @@ export default function App() {
       {view === 'productos' && <ProductsPanel orgSlug={org?.slug} />}
 
       {/* Vista Ajustes */}
+      {view === 'mailbox' && mailbox && <MailboxPanel key={org.id} mailbox={mailbox} isMobile={isMobile} />}
       {view === 'settings' && <SettingsPanel />}
       {view === 'social' && <SocialPanel storeName={org?.name} />}
       {view === 'solutions' && ['owner','admin'].includes(userRole) && <SolutionsPanel />}

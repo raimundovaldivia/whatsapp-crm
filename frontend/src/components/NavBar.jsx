@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  BarChart2, Check, ChevronRight, Facebook, Layers, LogOut, Megaphone, Menu,
+  BarChart2, Check, ChevronRight, Facebook, Layers, LogOut, Mail, Megaphone, Menu,
   MessageSquare, Moon, Receipt, Settings, Share2, ShoppingBag, Store, Sun,
   Truck, UserCog, Users, Wifi, WifiOff, X,
 } from 'lucide-react';
 import { useTheme } from '../theme.js';
 
 const ROLE_VIEWS = {
-  owner:       ['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'users', 'solutions'],
-  admin:       ['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'users', 'solutions'],
+  owner:       ['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'users', 'solutions', 'mailbox'],
+  admin:       ['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'users', 'solutions', 'mailbox'],
   supervisor:  ['chats', 'orders', 'repartos', 'pagos'],
   coordinador: ['repartos'],
   agent:       ['chats'],
@@ -16,6 +16,7 @@ const ROLE_VIEWS = {
 
 const MAIN_NAV_ITEMS = [
   { key: 'chats',    icon: MessageSquare, label: 'Chats' },
+  { key: 'mailbox',  icon: Mail,         label: 'Correos' },
   { key: 'orders',   icon: ShoppingBag,   label: 'Pedidos' },
   { key: 'repartos', icon: Truck,         label: 'Repartos' },
   { key: 'pagos',    icon: Receipt,       label: 'Pagos' },
