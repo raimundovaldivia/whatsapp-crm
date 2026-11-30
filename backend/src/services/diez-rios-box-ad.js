@@ -6,10 +6,12 @@ const PREVIOUS_AD_ID = '120251917404930010';
 const PREVIOUS_REEL_ID = '120251480763710010';
 const KAPSO_EGG_AD = '120251607371080010';
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
+const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
 const PRICES = new Map([
   ['DR-EGG-BOX-XL-100', 24500],
   ['DR-EGG-BOX-XL-180', 45000],
-  ['DR-EGG-BOX-JUMBO-100', 27000],
+  ['DR-EGG-BOX-JUMBO-100', 32500],
+  [L_TRAY_SKU, { totals: [9000, 16000, 23000, 30000, 37000, 43800] }],
   ['DR-EGG-V2-XL-30-MIXTO', { boxSku: 'DR-EGG-BOX-XL-180', totals: [9900, 17900, 24900, 31900, 38900, 45000] }],
   ['DR-EGG-V2-JUMBO-20-MIXTO', { boxSku: 'DR-EGG-BOX-JUMBO-100', totals: [7900, 13900, 18900, 23400, 27000] }],
 ]);
@@ -21,8 +23,10 @@ function offerLine(product, prices) {
   const totals = price.totals;
   const choices = totals.map((total, i) => (i + 1) + ' por ' + money(total));
   const extra = totals.at(-1) / totals.length;
-  return product.title + ' (totales por cantidad)\n' + choices.join(' · ') +
-    '\nDesde ' + totals.length + ' bandejas, ' + money(extra) + ' por bandeja. Si llevas la caja completa del mismo calibre, cada bandeja mixta adicional cuesta ' + money(extra) + '.';
+  const title = product.sku === L_TRAY_SKU ? product.title + ' (huevos de primera)' : product.title;
+  return title + ' (totales por cantidad)\n' + choices.join(' · ') +
+    '\nDesde ' + totals.length + ' bandejas, ' + money(extra) + ' por bandeja.' +
+    (price.boxSku ? ' Si llevas la caja completa del mismo calibre, cada bandeja mixta adicional cuesta ' + money(extra) + '.' : '');
 }
 
 async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inbound, draft, products, businessDate, allowEnrollment = true }) {
@@ -105,21 +109,28 @@ function directPriceReply(message, offer) {
   if (!offer) return null;
   const text = String(message || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   if (!/\b(?:precios?|valor(?:es)?|cuant[oa]s?|cuest\w*|a como|a cuanto|cotiz\w*)\b/.test(text) ||
-      /\b(?:ques\w*|aceitunas?|leche|despacho|envio|mayor|factura|primera|blanc\w*|cafe\w*|pedido|confirm\w*|manana|l|m)\b/.test(text)) return null;
+      /\b(?:ques\w*|aceitunas?|leche|despacho|envio|mayor|factura|blanc\w*|cafe\w*|pedido|confirm\w*|manana|m)\b/.test(text) ||
+      /\bprimera\s+(?:compra|vez|entrega)\b/.test(text)) return null;
   const box = /\b(?:cajas?|100|180)\b/.test(text);
   const tray = /\b(?:bandejas?|20|30|60)\b/.test(text);
   const boxSizes = text.match(/\b(?:100|180)\b/g);
-  const xl = /\b(?:xl|extras?|30|60)\b/.test(text);
-  const jumbo = /\b(?:jumbo|20)\b/.test(text);
+  const kinds = [
+    [/\b(?:l|primera)\b/, 'L'],
+    [/\b(?:xl|extras?)\b/, 'XL'],
+    [/\bjumbo\b/, 'JUMBO'],
+  ].filter(([pattern]) => pattern.test(text)).map(([, kind]) => kind);
+  const traySizes = text.match(/\b(?:20|30|60)\b/g);
   // Specific multi-pack quantities go through the existing quantity calculator.
   if (/\b(?:[3-9]|\d{2,}|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(?:bandejas?|cajas?)\b/.test(text)) return null;
   const lines = offer.offers.flatMap(p => {
-    const isBox = p.sku.includes('-BOX-');
-    const isXL = p.sku.includes('-XL-');
-    if ((box !== tray && isBox !== box) || (xl !== jumbo && isXL !== xl)) return [];
-    const units = isBox ? Number(p.sku.split('-').at(-1)) : (isXL ? 30 : 20);
+    // Box and tray SKUs share the caliber and size positions after DR-EGG.
+    const [, , type, grade, count] = p.sku.split('-');
+    const isBox = type === 'BOX';
+    if ((box !== tray && isBox !== box) || (kinds.length && !kinds.includes(grade))) return [];
+    const units = Number(count);
     if (isBox && boxSizes && !boxSizes.includes(String(units))) return [];
-    const kind = isXL ? 'XL' : 'Jumbo';
+    if (!isBox && traySizes && !traySizes.some(size => Number(size) === units || Number(size) === units * 2)) return [];
+    const kind = grade === 'JUMBO' ? 'Jumbo' : grade;
     const price = offer.specialPrices[p.id];
     if (isBox && /\b(?:dos|2)\s+cajas?\b/.test(text)) return [`Dos cajas de ${units} huevos ${kind} cada una (${2*units} huevos): ${money(price*2)} en total.`];
     if (isBox) return [`Caja de ${units} huevos ${kind}: ${money(price)}.`];

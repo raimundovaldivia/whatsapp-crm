@@ -24,7 +24,7 @@ test('cotiza la consulta corta del anuncio en Kapso y respeta el precio de prueb
   const regular = await resolve({...input,businessDate:'2026-11-10'});
   assert.match(directPriceReply('precio bandeja XL',regular),/9\.900.*17\.900/);
   assert.equal(directPriceReply('cuánto sale la caja XL',regular),'Caja de 180 huevos XL: $45.000.');
-  assert.match(directPriceReply('Precios',regular),/100 huevos Jumbo: \$27\.000/);
+  assert.match(directPriceReply('Precios',regular),/100 huevos Jumbo: \$32\.500/);
   for (const message of ['Precio del queso','valor del despacho','quiero confirmar mi pedido','precio de tres bandejas XL']) {
     assert.equal(directPriceReply(message,regular),null);
   }
@@ -51,8 +51,8 @@ test('solo las dos bandejas mixtas acordadas usan la escala permanente por SKU',
   assert.equal(quote([line(catalog[0],1),line(catalog[0],1)]).total,17900);
   assert.equal(quote([line(catalog[0],1),line(catalog[1],1)]).total,17800);
   assert.equal(quote([line(products[0],1),line(catalog[0],1)]).total,52500);
-  assert.equal(quote([line(products[1],1),line(catalog[1],1)]).total,32400);
-  assert.equal(quote([line(products[1],1),line(catalog[0],1)]).total,36900);
+  assert.equal(quote([line(products[1],1),line(catalog[1],1)]).total,37900);
+  assert.equal(quote([line(products[1],1),line(catalog[0],1)]).total,42400);
   for (const other of catalog.slice(2)) {
     assert.equal(promo.specialPrices[other.id],undefined);
     assert.ok(!promo.reply.includes(other.title));
@@ -66,10 +66,10 @@ test('primera compra por anuncio mantiene los precios por unidad en el mensaje y
   for (const input of [incoming, {...incoming, inbound:{id:20},draft:{box_ad_message_id:'19'}}]) {
     const promo = await resolve(input);
     assert.match(promo.reply,/45\.000/);
-    assert.match(promo.reply,/27\.000/);
+    assert.match(promo.reply,/32\.500/);
     assert.doesNotMatch(promo.reply,/55\.000|37\.000/);
     const lines = products.map(p=>({product_name:p.title,product_id:p.id,quantity:1}));
-    assert.equal(priceItems(lines,promo.products,{specialPrices:promo.specialPrices}).total,72000);
+    assert.equal(priceItems(lines,promo.products,{specialPrices:promo.specialPrices}).total,77500);
     assert.equal(priceItems([{...lines[0],quantity:2}],promo.products,{specialPrices:promo.specialPrices}).total,90000);
     assert.equal(priceItems(lines, products).total,92000);
   }
@@ -83,7 +83,7 @@ test('la caja XL de 100 se muestra y cobra al precio del anuncio sin confundirse
   assert.match(directPriceReply('Precios', promo), /Caja de 100 huevos XL: \$24\.500/);
   assert.equal(directPriceReply('precio de la caja XL de 100', promo), 'Caja de 100 huevos XL: $24.500.');
   assert.equal(directPriceReply('precio de la caja XL de 180', promo), 'Caja de 180 huevos XL: $45.000.');
-  assert.equal(directPriceReply('precio de la caja Jumbo de 100', promo), 'Caja de 100 huevos Jumbo: $27.000.');
+  assert.equal(directPriceReply('precio de la caja Jumbo de 100', promo), 'Caja de 100 huevos Jumbo: $32.500.');
   assert.equal(directPriceReply('precio de dos cajas XL de 100', promo), 'Dos cajas de 100 huevos XL cada una (200 huevos): $49.000 en total.');
   const line = { product_name:box.title, product_id:box.id, quantity:2 };
   const quote = priceItems([line], promo.products, {specialPrices:promo.specialPrices});
@@ -93,6 +93,28 @@ test('la caja XL de 100 se muestra y cobra al precio del anuncio sin confundirse
   const unavailable = await resolve({...incoming, products:[...products, {...box, inventoryQuantity:0}]});
   assert.equal(unavailable.specialPrices[box.id], undefined);
   assert.equal(directPriceReply('precio de la caja XL de 100', unavailable), null);
+});
+
+test('ofrece y cobra huevos de primera como bandejas L mixtas sin confundir colores, cajas o calibres', async () => {
+  const { directPriceReply } = require('../src/services/diez-rios-box-ad');
+  const tray = { id:'3', sku:'DR-EGG-V2-L-30-MIXTO', title:'Huevos L mixtos · Bandeja de 30', priceMin:9990 };
+  const whites = { id:'4', sku:'DR-EGG-V2-L-30-BLANCO', title:'Huevos L blancos · Bandeja de 30', priceMin:9490 };
+  const catalog = [...products, tray, whites];
+  const promo = await resolve({...incoming, products:catalog});
+  for (const query of ['Precios', '¿Cuánto cuestan los huevos de primera?', 'precio de bandeja L de 30']) {
+    assert.match(directPriceReply(query, promo), /30 huevos L mixtos: \$9\.000.*\$16\.000 en total/);
+  }
+  for (const query of ['precio caja de primera', 'precio L blancos', 'precio de primera compra', 'precio bandeja L de 20']) {
+    assert.equal(directPriceReply(query, promo), null);
+  }
+  assert.match(promo.reply, /Huevos L mixtos.*huevos de primera/);
+  const quote = (product, quantity) => priceItems([{product_name:product.title, quantity}], promo.products, {specialPrices:promo.specialPrices});
+  for (const [quantity, total] of [[1,9000],[2,16000],[3,23000],[6,43800],[7,51100]]) {
+    assert.equal(quote(tray, quantity).total, total);
+  }
+  assert.equal(quote(whites, 1).total, 9490);
+  assert.equal(quote(products[1], 1).total, 32500);
+  assert.equal((await resolve({...incoming, products:[...products, {...tray, inventoryQuantity:0}]})).specialPrices[tray.id], undefined);
 });
 
 test('la tarifa queda por teléfono y tienda; distingue compras anteriores y posteriores al anuncio', async () => {
@@ -119,7 +141,7 @@ test('la tarifa queda por teléfono y tienda; distingue compras anteriores y pos
     const again = await resolve({...organic, phone:'+56 9 1111 1111', allowEnrollment:false,
       products:[...products,{id:'3',title:'Queso',priceMin:7900}]});
     assert.equal(again.fresh,false);
-    assert.deepEqual(again.specialPrices,{'1':45000,'2':27000});
+    assert.deepEqual(again.specialPrices,{'1':45000,'2':32500});
     assert.equal(again.products[2].priceMin,7900);
     assert.equal(await resolve({...organic,phone:'56933333333'}),null);
     assert.equal((await pool.query('SELECT * FROM box_ad_customers')).rows.length,1);
@@ -134,7 +156,7 @@ test('la tarifa queda por teléfono y tienda; distingue compras anteriores y pos
 test('cierra acceso ante compra anterior, mensaje directo, otra marca, otro anuncio o atribución histórica', async () => {
   const purchased = {query:async()=>({rows:[{id:1,status:'PAID',date:'2026-11-01',phone:incoming.phone}]})};
   const international = {...incoming, phone:'+51 900 000 001'};
-  assert.deepEqual((await resolve(international)).specialPrices,{'1':45000,'2':27000});
+  assert.deepEqual((await resolve(international)).specialPrices,{'1':45000,'2':32500});
   assert.equal(await resolve({...international,ad:null}),null);
   assert.equal(await resolve({...international,pool:purchased}),null);
   for (const patch of [{pool:purchased},{ad:null},{ad:{...ad,ad_id:'999'}},{isDiezRios:false},
