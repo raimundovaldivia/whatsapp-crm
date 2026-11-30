@@ -1,7 +1,8 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { getOrderProductCatalog } = require('./order-product-catalog');
+const { getOrderProductCatalog, phoneVariants } = require('./order-product-catalog');
+const boxAd = require('./diez-rios-box-ad');
 const quantityPricing = require('./quantity-pricing');
 const xlPricing = require('./xl-welcome-pricing');
 
@@ -23,7 +24,7 @@ function reduction(base, value, type = 'percent') {
   return pct ? Math.round(base * n / 100) : n;
 }
 
-function calculate(input, catalog, context) {
+function calculate(input, catalog, context, promotionPrices = {}) {
   if (!Array.isArray(input.items) || !input.items.length || input.items.length > 100) invalid('Agrega entre 1 y 100 líneas de productos.');
   const groups = new Map();
   const lines = input.items.map(item => {
@@ -53,7 +54,17 @@ function calculate(input, catalog, context) {
     }
     return line;
   });
-  const priced = quantityPricing.storePrices([...groups.values()].map(({ lines, ...item }) => item), catalog, context);
+  const regular = [], promotional = [];
+  for (const { lines, ...item } of groups.values()) {
+    const rule = promotionPrices[item.id];
+    if (!rule) regular.push(item);
+    else promotional.push({ ...item, product_id: item.id, matched: true,
+      price: typeof rule === 'number' ? rule : item.price, unit_source: 'especial' });
+  }
+  const priced = [
+    ...quantityPricing.storePrices(regular, catalog, context),
+    ...quantityPricing.apply(promotional, catalog, promotionPrices),
+  ];
   for (const product of priced) {
     const group = groups.get(product.id);
     let qty = 0, assigned = 0;
@@ -61,6 +72,7 @@ function calculate(input, catalog, context) {
       qty += line.quantity;
       const running = Math.round(product.price * qty);
       line.volume_total = running - assigned;
+      if (promotionPrices[product.id]) line.pricing_source = 'ad_promotion';
       assigned = running;
     }
   }
@@ -91,6 +103,32 @@ function calculate(input, catalog, context) {
   quote.signature = createHash('sha256').update(JSON.stringify(quote)).digest('hex');
   return quote;
 }
+async function resolvePromotion(pool, orgId, phone, catalog, context) {
+  if (!context.enabled) return {};
+  const [normalized] = phoneVariants(phone);
+  if (!normalized) return {};
+  const products = catalog
+    .filter(product => product.customer_type !== 'empresa' && !product.is_business && !product.special_price)
+    .map(product => ({ ...product, inventoryQuantity: product.stock === -1 ? null : product.stock }));
+  if (!products.length) return {};
+  const offer = await boxAd.resolve({
+    pool, orgId, isDiezRios: true, phone: normalized, products, allowEnrollment: false,
+  });
+  return offer?.specialPrices || {};
+}
+
+async function orderOptions(db, orgId, phone) {
+  const pool = db.getPool();
+  const catalog = await getOrderProductCatalog(pool, orgId, phone);
+  if (!phone || !catalog.length) return catalog;
+  const context = await xlPricing.context(pool, orgId, phone);
+  const promotionPrices = await resolvePromotion(pool, orgId, phone, catalog, context);
+  return catalog.map(product => {
+    const rule = promotionPrices[product.id];
+    return rule ? { ...product, promotion_price: rule.totals?.[0] ?? rule } : product;
+  });
+}
+
 async function quoteOrder(db, orgId, phone, input) {
   const pool = db.getPool();
   const [catalog, config, context] = await Promise.all([
@@ -98,7 +136,8 @@ async function quoteOrder(db, orgId, phone, input) {
     quantityPricing.loadConfig(db, orgId),
     xlPricing.context(pool, orgId, phone),
   ]);
-  return calculate(input, quantityPricing.decorate(catalog, config), context);
+  const promotionPrices = await resolvePromotion(pool, orgId, phone, catalog, context);
+  return calculate(input, quantityPricing.decorate(catalog, config), context, promotionPrices);
 }
 function verify(quote, signature) {
   if (quote.signature !== signature) throw Object.assign(new Error('Los precios cambiaron. Revisa el total actualizado antes de crear el pedido.'), { status: 409 });
@@ -107,7 +146,7 @@ const money = n => '$' + n.toLocaleString('es-CL');
 function summary(quote) {
   const lines = quote.items.map(i => {
     const savings = [];
-    if (i.base_total > i.volume_total) savings.push('por cantidad −' + money(i.base_total - i.volume_total));
+    if (i.base_total > i.volume_total) savings.push((i.pricing_source === 'ad_promotion' ? 'promoción del anuncio −' : 'por cantidad −') + money(i.base_total - i.volume_total));
     if (i.item_discount) savings.push('descuento del producto −' + money(i.item_discount));
     return '• ' + i.title + ' ×' + i.quantity + ' — ' + money(i.before_order_discount) + (savings.length ? ' (' + savings.join(', ') + ')' : '');
   });
@@ -121,4 +160,4 @@ function summary(quote) {
   return lines.join('\n');
 }
 
-module.exports = { calculate, quoteOrder, verify, summary };
+module.exports = { calculate, orderOptions, quoteOrder, verify, summary };
