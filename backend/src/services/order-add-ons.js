@@ -7,6 +7,7 @@ const { quoteOrder } = require('./manual-order-pricing');
 const { syncOrderIntoUnstartedRoutes } = require('./delivery-items');
 const { paymentBreakdown } = require('../utils/payment-breakdown');
 const { crmOrderLabel } = require('../utils/order-reference');
+const { chileParts, sameDayPolicy } = require('./sales-closing');
 
 const sources = {
   bot: { table: 'orders', key: 'id', status: 'status' },
@@ -16,11 +17,25 @@ const beforeDispatch = new Set(['draft', 'sent', 'nuevo', 'por_despachar', 'asig
 const payableShopify = new Set(['', 'pending', 'unpaid']);
 const money = amount => '$' + Number(amount).toLocaleString('es-CL');
 
+function hasStock(product, quantity = 1) {
+  const stock = Number(product.stock);
+  return stock === -1 || (Number.isInteger(stock) && stock >= quantity);
+}
+
+function quantityInOrder(items, product) {
+  return items.reduce((sum, item) => {
+    const id = item.product_id ?? item.productId;
+    const title = String(item.title || item.name || '').trim().toLowerCase();
+    const sameProduct = id != null ? String(id) === String(product.id) : title === product.title.trim().toLowerCase();
+    return sum + (sameProduct ? Math.max(0, Number(item.quantity) || 0) : 0);
+  }, 0);
+}
+
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
 }
 
-async function getOrder(client, orgId, source, id, lock = false) {
+async function getOrder(client, orgId, source, id, lock = false, bot = null) {
   const config = Object.hasOwn(sources, source) && sources[source];
   if (!config || !/^\d{1,32}$/.test(String(id)) ||
       (source === 'bot' && (Number(id) < 1 || Number(id) > 2147483647))) {
@@ -37,7 +52,18 @@ async function getOrder(client, orgId, source, id, lock = false) {
     fail(409, 'El pedido ya no está disponible para agregar productos antes del despacho.');
   }
   const date = toISODate(order.delivery_date);
-  if (!date || date < todayISOChile()) fail(409, 'El pedido necesita una fecha de entrega vigente.');
+  const now = bot?.now || new Date();
+  const today = todayISOChile(now);
+  if (!date || date < today) fail(409, 'El pedido necesita una fecha de entrega vigente.');
+  if (bot) {
+    if (source !== 'bot' || String(order.conversation_id) !== String(bot.conversationId) ||
+        order.invoice_url || order.shopify_order_id || order.shopify_draft_id) {
+      fail(409, 'El pedido no admite extras desde este chat.');
+    }
+    if (date === chileParts(now).isoDate && !sameDayPolicy({ now, cutoffTime: bot.cutoffTime }).orderOpen) {
+      fail(409, 'Ya cerró la carga de hoy.');
+    }
+  }
   if (order.payment_marked_at || order.payment_method === 'mixto' ||
       (source === 'shopify' && !payableShopify.has(String(order.financial_status || '').toLowerCase()))) {
     fail(409, 'El pedido tiene un pago registrado o requiere revisar su medio de pago.');
@@ -90,7 +116,7 @@ async function findConversation(client, orgId, order, phone) {
   return chat.id;
 }
 
-async function prepare(db, client, orgId, input, lock = false) {
+async function prepare(db, client, orgId, input, lock = false, bot = null) {
   const { source, id, products, mode } = input;
   if (!['offer', 'add'].includes(mode) || !Array.isArray(products) || !products.length || products.length > 5 ||
       products.some(item => !/^\d{1,10}$/.test(String(item?.productId)) ||
@@ -98,12 +124,17 @@ async function prepare(db, client, orgId, input, lock = false) {
       new Set(products.map(item => String(Number(item.productId)))).size !== products.length) {
     fail(400, 'Selecciona entre 1 y 5 productos distintos e ingresa cantidades válidas.');
   }
-  const { order, items, date } = await getOrder(client, orgId, source, id, lock);
+  const { order, items, date } = await getOrder(client, orgId, source, id, lock, bot);
   const phone = await customerPhone(client, orgId, order);
+  if (lock && bot) {
+    await client.query('SELECT id FROM products WHERE organization_id = $1 AND id::text = ANY($2::text[]) ORDER BY id FOR UPDATE',
+      [orgId, products.map(item => String(item.productId))]);
+  }
   const catalog = await getOrderProductCatalog(client, orgId, phone);
   const requested = products.map(({ productId, quantity }) => {
     const product = catalog.find(candidate => String(candidate.id) === String(productId));
-    if (!product || (Number(product.stock) !== -1 && Number(product.stock) < quantity)) {
+    const needed = quantity + (bot && product ? quantityInOrder(items, product) : 0);
+    if (!product || !hasStock(product, needed)) {
       fail(409, 'Un producto ya no tiene stock suficiente o dejó de estar disponible.');
     }
     return { productId, quantity };
@@ -129,7 +160,7 @@ async function prepare(db, client, orgId, input, lock = false) {
       'Si te interesa alguna opción, dime cuál y te confirmo el total.',
     ].join('\n');
   }
-  return { order, items, preview };
+  return { order, items, date, preview };
 }
 
 async function preview(db, orgId, input) {
@@ -137,22 +168,33 @@ async function preview(db, orgId, input) {
   return result.preview;
 }
 
-async function apply(db, orgId, input) {
+async function apply(db, orgId, input, bot = null) {
   const { source, id, signature } = input;
   const client = await db.getPool().connect();
   try {
     await client.query('BEGIN');
-    const { order, items, preview: result } = await prepare(db, client, orgId, { ...input, mode: 'add' }, true);
-    if (signature !== result.signature) fail(409, 'El pedido o los precios cambiaron. Vuelve a revisar el total.');
+    const { order, items, date, preview: result } = await prepare(db, client, orgId, { ...input, mode: 'add' }, true, bot);
+    const proposal = order.bot_add_on;
+    if (bot && (proposal?.status !== 'open' || proposal.token !== bot.token ||
+        proposal.date !== date || proposal.productId !== String(input.products[0]?.productId) ||
+        input.products.length !== 1 || proposal.quantity !== input.products[0].quantity)) {
+      fail(409, 'La oferta dejó de estar vigente.');
+    }
+    if (bot && (proposal.price !== result.extraTotal || proposal.total !== result.total || proposal.title !== result.items[0].title)) {
+      throw Object.assign(new Error('Cambió el precio del extra.'), { status: 409, code: 'ADD_ON_PRICE_CHANGED' });
+    }
+    if (!bot && signature !== result.signature) fail(409, 'El pedido o los precios cambiaron. Vuelve a revisar el total.');
     const updatedItems = [...items, ...result.items];
     const payment = paymentBreakdown(order.payment_method, result.total);
     const config = sources[source];
     const updateState = source === 'bot' ? 'updated_at = NOW()' : 'delivery_modified = TRUE';
+    const botUpdate = bot ? ', bot_add_on = $7::jsonb, customer_modified = TRUE' : '';
     const { rows: [updated] } = await client.query(
       'UPDATE ' + config.table + ' SET items = $1, total_price = $2, payment_cash_amount = $3, payment_transfer_amount = $4, ' +
-        updateState +
+        updateState + botUpdate +
         ' WHERE ' + config.key + ' = $5 AND organization_id = $6 RETURNING *',
-      [JSON.stringify(updatedItems), result.total, payment.cash, payment.transfer, id, orgId]
+      [JSON.stringify(updatedItems), result.total, payment.cash, payment.transfer, id, orgId,
+        ...(bot ? [JSON.stringify({ ...proposal, status: 'fulfilled', total: result.total })] : [])]
     );
     const syncedRoutes = await syncOrderIntoUnstartedRoutes(client, orgId, source, id, updatedItems, result.total);
     await client.query('COMMIT');
@@ -166,4 +208,4 @@ async function apply(db, orgId, input) {
   }
 }
 
-module.exports = { preview, apply };
+module.exports = { preview, apply, getOrder, customerPhone, findConversation, prepare, hasStock, quantityInOrder };
