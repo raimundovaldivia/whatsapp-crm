@@ -94,6 +94,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
       promptSection: () => '',
       alignPromotedAvailability: text => text,
       selectedOffer: () => null,
+      isBareAffirmative: require('../src/services/promotion-context').isBareAffirmative,
       selectedFreeGift: () => null,
       appliesToDelivery: () => false,
     },
