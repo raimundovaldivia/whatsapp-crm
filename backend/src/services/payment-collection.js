@@ -422,7 +422,8 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
         respectSendingHours: aiOnly, io,
       });
     } catch (error) {
-      return { ok: false, reason: error.code || 'error_envio', error: error.message };
+      const diagnostic = dailyDay ? [error.code || error.name, error.status].filter(Boolean).join(':') : undefined;
+      return { ok: false, reason: error.code || 'error_envio', error: error.message, diagnostic };
     }
     if (notice.queued) return { ok: true, queued: true, status: 'queued', message: notice.text, via: 'evolution', mode,
       orders: trackingOrders.map(item => ({ source: item.source, id: item.id, label: item.order_label })) };

@@ -24,7 +24,14 @@ async function run({ io = null, now = new Date(), mode = process.env.RESEL_DAILY
   try {
     const { rows: [lockResult] } = await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [lock]);
     locked = !!lockResult?.locked;
-    if (!locked || await db.getSetting(orgId, setting) === day) return null;
+    if (!locked) return null;
+    const lastDay = await db.getSetting(orgId, setting);
+    if (lastDay === day) {
+      const previous = JSON.parse(await db.getSetting(orgId, 'daily_collection_latest_report') || '{}');
+      // Allow one replay of a pre-diagnostics batch if it never queued an aviso.
+      if (mode !== 'send' || previous.day !== day || previous.mode !== mode
+        || previous.queued !== 0 || !previous.failed || previous.errors) return null;
+    }
     if (!await require('./commercial').permitted(orgId, 'payments')) return null;
     const [orders, proofs, unavailable] = await Promise.all([
       collection.getPendingCharges(orgId, {}, { includeFuturePromises: true }),
@@ -44,17 +51,23 @@ async function run({ io = null, now = new Date(), mode = process.env.RESEL_DAILY
       excluded[reason] = (excluded[reason] || 0) + 1;
       return false;
     });
-    const result = { day, mode, customers: groups.length, orders: groups.flat().length, excluded, queued: 0, skipped: 0, failed: 0 };
+    const result = { day, mode, customers: groups.length, orders: groups.flat().length, excluded,
+      queued: 0, skipped: 0, failed: 0, errors: {} };
+    const recordFailure = (reason) => {
+      result.failed++;
+      result.errors[reason] = (result.errors[reason] || 0) + 1;
+    };
     if (mode === 'send') {
       for (const group of groups) {
         try {
           const outcome = await collection.sendChargeGroupRequest(orgId, group, { aiOnly: true, dailyDay: day, now, io });
           if (outcome.ok) result.queued++;
-          else if (['error_envio', 'AI_NOTICE_INVALID', 'EVOLUTION_UNAVAILABLE', 'ia_no_disponible'].includes(outcome.reason)) result.failed++;
+          else if (['error_envio', 'AI_NOTICE_INVALID', 'EVOLUTION_UNAVAILABLE', 'ia_no_disponible'].includes(outcome.reason)) {
+            recordFailure(outcome.diagnostic || outcome.reason);
+          }
           else result.skipped++;
         } catch (error) {
-          result.failed++;
-          console.warn('[DailyCollection] No se pudo preparar un aviso:', error.code || error.name);
+          recordFailure(error.code || error.name);
         }
       }
     }
