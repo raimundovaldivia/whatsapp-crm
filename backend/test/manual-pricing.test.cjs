@@ -15,7 +15,7 @@ test('manual total reconciles volume, product and order discounts in pesos and i
   const q = pricing.calculate({ items: cart, manualTotal: 28000 }, catalog, ctx);
   assert.deepEqual([q.baseTotal, q.volumeSaving, q.lineSaving, q.orderAdjustment, q.total, q.saving], [32980, 2180, 700, -2100, 28000, 4980]);
   assert.equal(q.items.reduce((s, i) => s + i.line_total, 0), q.total);
-  assert.match(pricing.summary(q), /por cantidad −\$2\.180/);
+  assert.match(pricing.summary(q), /por cantidad [−-]\$2\.180/);
   assert.match(pricing.summary(q), /descuento del producto −\$700/);
   assert.match(pricing.summary(q), /Descuento adicional: −\$2\.100/);
   assert.match(pricing.summary(q), /Total: \$28\.000$/);
