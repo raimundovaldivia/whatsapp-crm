@@ -190,7 +190,7 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001;
 let eggRepurchaseTimer;
 
-const { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes } = require('./db/setup');
+const { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns } = require('./db/setup');
 
 require('./services/database-startup').prepareDatabase(setupDatabase, process.env, () =>
   ensureDispatchAddressColumns(require('./db/database').getPool())
@@ -200,6 +200,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   const pool = require('./db/database').getPool();
   await ensureWebOrderNoticeWordings(pool);
   await ensureOrderNoticeLanes(pool);
+  await ensureCollectionHoldColumns(pool);
   await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'ad-quote-follow-up.sql'), 'utf8'));
   await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'resel-mailbox.sql'), 'utf8'));
   const column = await pool.query("SELECT 1 FROM pg_attribute WHERE attrelid = 'conversations'::regclass AND attname = 'campaign_manual_hold' AND NOT attisdropped");
@@ -235,6 +236,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
     eggRepurchaseTimer = require('./services/egg-repurchase').start(require('./db/database').getPool());
     require('./services/referral-automation').start(io);
     startPaymentPromiseFollowUpJob(io);
+    require('./services/daily-collection').start(io);
   });
 }).catch(err => {
   console.error('Error iniciando DB:', err);

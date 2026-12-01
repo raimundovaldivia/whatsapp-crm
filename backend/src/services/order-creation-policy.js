@@ -9,10 +9,11 @@ function requestsAdditionalOrder(message) {
 
 // Keep the final check and insert in one transaction, serialized per
 // conversation. A check followed by an unlocked insert can race another turn.
-async function persistBotOrder(pool, { orgId, conversationId, additionalOrderId = null }, sql, params) {
+async function persistBotOrder(pool, { orgId, conversationId, additionalOrderId = null, beforeInsert }, sql, params) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await beforeInsert?.(client);
     const anchor = await client.query('SELECT id FROM conversations WHERE id=$1 AND organization_id=$2 FOR UPDATE', [conversationId, orgId]);
     if (!anchor.rows.length) throw Object.assign(new Error('Conversación no encontrada'), { status: 404 });
     const existing = await client.query(`SELECT id FROM orders

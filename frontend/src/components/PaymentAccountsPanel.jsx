@@ -12,6 +12,7 @@ const todayMonth = () => new Date().toLocaleDateString('en-CA', { year:'numeric'
 const fmtDate = value => value ? new Date(value).toLocaleDateString('es-CL', { day:'2-digit', month:'short', year:'numeric', timeZone:'America/Santiago' }) : '—';
 const orderKey = order => `${order.source}:${order.id}`;
 const reminderCount = order => Number(order.charge_request_count) || 0;
+const collectionLabels = { in_collection: 'En cobranza', proof_under_review: 'Comprobante en revisión' };
 const reminderStages = ['Pedir el comprobante', 'Preguntar si vio el mensaje anterior', 'Volver a pedir el comprobante por favor'];
 const MAX_REMINDER_ORDERS = 100;
 const reminderReasons = {
@@ -388,6 +389,12 @@ export default function PaymentAccountsPanel() {
         <CalendarDays size={13} /> Saldo inicial establecido en $0 al 1 de septiembre de 2026. Cada cierre pendiente pasa como saldo inicial del mes siguiente.
       </div>
 
+      {data?.dailyCollection && <p style={{ color: colors.textSecondary, fontSize: 13, margin: '8px 0 12px' }}>
+        <strong>{data.dailyCollection.mode === 'preview' ? 'Simulación de cobranza diaria' : 'Última cobranza diaria'}</strong>
+        {' · '}{data.dailyCollection.day}{' · '}{data.dailyCollection.customers} clientes y {data.dailyCollection.orders} pedidos elegibles
+        {' · '}{data.dailyCollection.queued} avisos en cola
+        {data.dailyCollection.failed > 0 && ` · ${data.dailyCollection.failed} con error`}
+      </p>}
       {data?.summary && <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))', gap:'9px', marginBottom:'15px' }}>
         {card('Total pedidos del mes', CLP(data.summary.order_total), colors.info, `${data.summary.orders} pedidos creados`) }
         {card('Por cobrar al cierre', CLP(data.summary.receivable), colors.amber, `${data.summary.debtors} cuentas con deuda`)}
@@ -456,7 +463,7 @@ export default function PaymentAccountsPanel() {
             <td>{fmtDate(order.charge_date)}</td><td>{CLP(order.amount)}</td><td>{CLP(order.closing_paid)}</td>
             <td style={{ color:order.closing_due > 0 ? colors.amber : colors.success, fontWeight:800 }}>{CLP(order.closing_due)}</td>
             <td><span style={{ color:ev.color }}>{ev.text}</span>{order.evidence?.voucher_id && <button style={{ ...inputStyle, marginLeft:8, cursor:'pointer' }} onClick={() => openVoucher(order.evidence.voucher_id)}>Ver voucher</button>}</td>
-            <td>{reminderCount(order)}</td>
+            <td>{reminderCount(order)}{order.collection_status && <div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</div>}</td>
             <td>{orderPaymentAction(order)}</td>
           </tr>; })}</tbody>
         </table></div>
@@ -485,6 +492,7 @@ export default function PaymentAccountsPanel() {
                   <CircleDollarSign size={16} color={order.paid ? colors.success : colors.amber} />
                   <div style={{ flex:'1 1 220px' }}><strong className="payment-accounts__name" style={{ color:colors.textPrimary }}>{order.label}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
                   <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>
+                  {order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
                   <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
                   {order.evidence?.voucher_id && <button onClick={() => openVoucher(order.evidence.voucher_id)} style={{ ...inputStyle, cursor:'pointer' }}>Ver voucher</button>}
                   <strong style={{ color:order.balance > 0 ? colors.amber : colors.success, minWidth:'105px', textAlign:'right' }}>{order.balance > 0 ? 'Saldo' : 'Pagado'} {CLP(order.balance > 0 ? order.balance : order.amount)}</strong>

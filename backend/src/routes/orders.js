@@ -87,19 +87,17 @@ router.post('/', async (req, res) => {
 
     const shippingJson = address ? JSON.stringify({ address1: address, city: city || '', ...addressDetails(req.body) }) : null;
     const orderStatus  = status || 'nuevo';
-    const pool = getPool();
-
-    const { rows } = await pool.query(
+    const { rows } = await db.withCollectionPurchase(req.orgId, phone, client => client.query(
       `INSERT INTO orders
          (organization_id, customer_name, customer_phone, shipping_address, items, total_price, status, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
        RETURNING *`,
       [req.orgId, customerName, phone || null, shippingJson, itemsJson, String(total), orderStatus]
-    );
+    ));
     res.status(201).json({ order: rows[0] });
   } catch (err) {
     console.error('[Orders] Error creando pedido manual:', err.message);
-    res.status(err.status || 500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message, code: err.code });
   }
 });
 
