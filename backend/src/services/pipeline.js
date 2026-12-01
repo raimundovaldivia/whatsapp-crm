@@ -352,6 +352,8 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
   const L = log || noop;
   const conversation = await db.getConversationById(conversationId, orgId);
   if (!conversation) return { response: null, skipped: true, reason: 'CONVERSATION_NOT_FOUND' };
+  const collection = await db.getCollectionState(orgId, conversation.phone_number);
+  if (collection) return require('./collection-bot').reply(orgId, userMessage, collection);
   const { funnel: salesFunnel, lastPurchase } = await resolveSalesProfile(orgId, conversation);
   L.step('sales_funnel', salesFunnel);
   const requestedNow = options.now ? new Date(options.now) : null;
@@ -3357,6 +3359,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           } : {}),
         };
       } catch (err) {
+        if (err.code === 'CUSTOMER_COLLECTION_HOLD') {
+          return require('./collection-bot').reply(orgId, userMessage, err.collection);
+        }
         if (err.code === 'ORDER_ALREADY_EXISTS') {
           await db.updatePipelineState(conversationId, 'done', {});
           return { response: `Tu pedido ${crmOrderLabel(err.orderId)} ya está registrado; no creé otro pedido.`,
@@ -3384,6 +3389,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
         } : {}),
       };
     } catch (err) {
+      if (err.code === 'CUSTOMER_COLLECTION_HOLD') {
+        return require('./collection-bot').reply(orgId, userMessage, err.collection);
+      }
       const status  = err.response?.status;
       const detail  = err.response?.data ? JSON.stringify(err.response.data) : err.message;
       console.error(`[Pipeline] ❌ Error creando orden en Shopify (HTTP ${status || 'N/A'}):`, detail);
@@ -3536,13 +3544,13 @@ async function createShopifyOrder(orgId, conversationId, draft) {
 
   const { shop: shopDomain, token: shopToken } = shopifyApi.credentialsFrom(ds);
   const orderNote = effectiveOrderNote(draft);
-  const shopifyResult = await shopifyApi.createDraftOrder(
+  const shopifyResult = await db.withCollectionPurchase(orgId, customerPhone, () => shopifyApi.createDraftOrder(
     shopDomain,
     shopToken,
     customer,
     lineItems,
     `${conversation.source_channel === 'instagram' ? 'Instagram' : conversation.source_channel === 'facebook' ? 'Facebook' : 'WhatsApp'} CRM | Dir: ${draft.address}, ${draft.city} | Conv: ${conversationId}${draft.discount_pct ? ` | Desc. ${draft.discount_pct}%` : ''}${orderNote ? ` | Nota despacho: ${orderNote}` : ''}`,
-  );
+  ));
 
   const order = await db.createOrder({
     conversationId,

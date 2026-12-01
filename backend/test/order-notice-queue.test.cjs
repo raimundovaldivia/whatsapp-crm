@@ -32,6 +32,8 @@ async function fixture(t, collection) {
   await load('src/db/setup.js', { pg: {} }).ensureOrderNoticeLanes(pool);
   const config = { id: 5, provider: 'evolution', status: 'connected' };
   const db = { getPool: () => pool, normalizePhone: value => value, getWhatsappChannel: async () => config, updateConversationLastMessage: async () => {} };
+  db.lockCollectionCustomer = (client, orgId, phone) =>
+    client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`collection:${orgId}:${phone}`]);
   const createService = () => load('src/services/order-notice-queue.js', {
     '../db/database': db, './outbound-policy': policy, './payment-collection': collection,
   });
@@ -73,6 +75,22 @@ test('un comprobante del cliente recibido después de encolar bloquea el WhatsAp
   assert.equal(result.outbound_queue.state, 'cancelled');
   assert.match(result.outbound_queue.reason, /comprobante pendiente de revisión/);
   assert.equal(f.sent.length, 0);
+});
+
+test('la cobranza queda activa solo al registrar el aviso aceptado por Evolution', async t => {
+  const accepted = [];
+  const f = await fixture(t, {
+    getCustomerReviewableProofs: async () => new Map(),
+    getPendingCharges: async () => [{ source: 'bot', id: '321', customer_phone: '56911111111', total_price: 10000 }],
+    registerChargeSent: async (source, id, orgId, receipt, _client, collectionPhone) => {
+      accepted.push({ source, id, orgId, receipt, collectionPhone });
+    },
+  });
+  await f.enqueue(0, 'charge_reminder', { charges: [{ source: 'bot', id: '321', total: 10000, count: 0 }] });
+  assert.equal(accepted.length, 0);
+  const result = await f.service.tick(1, f.options);
+  assert.equal(result.outbound_queue.state, 'sent');
+  assert.deepEqual(accepted, [{ source: 'bot', id: '321', orgId: 1, receipt: 'evo-1', collectionPhone: '56911111111' }]);
 });
 
 test('una sola cola para tipos y destinatarios distintos, con 120 segundos entre aceptaciones incluso tras reiniciar', async t => {

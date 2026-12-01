@@ -2077,12 +2077,49 @@ async function getProductsCacheAge(orgId) {
 
 // ─── ORDERS ───────────────────────────────────────────────────────
 
+async function getCollectionState(orgId, phone, client = pool) {
+  return require('../services/payment-collection').getCollectionState(orgId, phone, client, normalizePhone);
+}
+
+async function lockCollectionCustomer(client, orgId, phone) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`collection:${orgId}:${normalizePhone(phone)}`]);
+}
+
+async function assertCanPlaceOrder(client, orgId, phone) {
+  if (!normalizePhone(phone)) return;
+  await lockCollectionCustomer(client, orgId, phone);
+  const collection = await getCollectionState(orgId, phone, client);
+  if (!collection) return;
+  const message = collection.status === 'proof_under_review'
+    ? 'Tu comprobante está en revisión. Podrás hacer otro pedido cuando se confirme el pago pendiente.'
+    : 'Hay un pago pendiente en cobranza. Para hacer otro pedido, envíanos el comprobante por WhatsApp.';
+  throw Object.assign(new Error(message), { status: 409, code: 'CUSTOMER_COLLECTION_HOLD', collection });
+}
+
+async function withCollectionPurchase(orgId, phone, write) {
+  if (!normalizePhone(phone)) return write(pool);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await assertCanPlaceOrder(client, orgId, phone);
+    const result = await write(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, creationGuard = null }) {
   const insert = async (sql, params) => creationGuard
     ? require('../services/order-creation-policy').persistBotOrder(pool, {
         orgId: organizationId, conversationId, additionalOrderId: creationGuard.additionalOrderId || null,
+        beforeInsert: client => assertCanPlaceOrder(client, organizationId, customerPhone),
       }, sql, params)
-    : queryOne(sql, params);
+    : withCollectionPurchase(organizationId, customerPhone, async client => (await client.query(sql, params)).rows[0]);
   const order = await insert(
     `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status, notes, delivery_note)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING *`,
@@ -2145,6 +2182,7 @@ async function createStoreOrder({ conversationId, organizationId, items, custome
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await assertCanPlaceOrder(client, organizationId, customerPhone);
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`store:${organizationId}:${String(customerPhone).replace(/\D/g, '').slice(-9)}`]);
     const xlPricing = require('../services/xl-welcome-pricing');
     const xlContext = await xlPricing.context(client, organizationId, customerPhone);
@@ -3146,6 +3184,7 @@ module.exports = {
   getProducts, getProductById, createProduct, updateProduct, deleteProduct,
   // Orders
   createOrder, createStoreOrder, updateOrder, getOrdersByOrg, getLatestPendingOrderByConversation, getOrdersAwaitingPayment, getActiveOrderForBot, getRecentDeliveredOrder,
+  getCollectionState, lockCollectionCustomer, withCollectionPurchase,
   // Payment proofs
   savePaymentProof, getPaymentProofs, updatePaymentProof,
   // Contacts

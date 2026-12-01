@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
-const { load } = require('./helpers.cjs');
+const { load, handler, response, noop } = require('./helpers.cjs');
 
 async function database() {
   const engine = new PGlite();
@@ -19,6 +19,60 @@ async function database() {
   const db = load('src/db/database.js', { pg: { Pool } });
   return { engine, query, db };
 }
+
+test('collection blocks purchase at each entry point until all notified debts are verified', async t => {
+  const { engine, db, query } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','diez-rios'), (2,'B','other');
+    INSERT INTO conversations(id,organization_id,phone_number) VALUES(1,1,'56912345678'), (2,2,'56912345678');
+    INSERT INTO orders(id,organization_id,conversation_id,customer_phone,items,total_price,status,payment_method,created_at,delivered_at)
+      VALUES(21,1,1,'912345678','[]',10000,'entregado','transferencia','2026-11-20','2026-11-20'),
+            (22,1,1,'56912345678','[]',15000,'entregado','transferencia','2026-11-21','2026-11-21');
+    INSERT INTO shopify_orders(organization_id,shopify_order_id,customer_phone,total_price,crm_status,financial_status,
+                               payment_method,shopify_created_at,delivered_at)
+      VALUES(1,'90','56912345678',8000,'entregado','pending','transferencia','2026-11-22','2026-11-22');
+  `);
+  const collection = load('src/services/payment-collection.js', { '../db/database': db });
+  const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
+  await collection.registerChargeSent('bot', 22, 1, 'old-reminder');
+  assert.equal(await db.getCollectionState(1, '912345678'), null);
+  await collection.registerChargeSent('bot', 21, 1, 'new-reminder', db.getPool(), '56912345678');
+  await collection.registerChargeSent('shopify', '90', 1, 'new-reminder', db.getPool(), '56912345678');
+  assert.equal((await db.getCollectionState(1, '+56 9 1234 5678')).status, 'in_collection');
+  assert.equal(await db.getCollectionState(2, '912345678'), null);
+  await query("UPDATE orders SET payment_promised_for = '2099-12-01' WHERE id = 21");
+  assert.equal((await db.getCollectionState(1, '912345678')).orders.length, 2);
+
+  const reject = { code: 'CUSTOMER_COLLECTION_HOLD', status: 409 };
+  const order = { organizationId: 1, conversationId: 1, customerPhone: '912345678', customerName: 'Test',
+    shippingAddress: {}, items: [{ title: 'Test', quantity: 1, price: 5000 }], totalPrice: 5000 };
+  await assert.rejects(db.createOrder({ ...order, creationGuard: {} }), reject);
+  await assert.rejects(db.createOrder(order), reject);
+  await assert.rejects(db.createStoreOrder({ ...order, items: [{ productId: 1, quantity: 1 }] }), reject);
+  const result = response();
+  const router = load('src/routes/orders.js', {
+    '../db/database': db,
+    '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+  });
+  await handler(router, 'post', '/')({
+    orgId: 1, body: { customerName: 'Test', phone: '912345678', items: [{ name: 'Test', price: 5000 }] },
+  }, result);
+  assert.equal(result.code, 409);
+  assert.equal(result.body.code, 'CUSTOMER_COLLECTION_HOLD');
+
+  await query("INSERT INTO payment_proofs(id,organization_id,conversation_id,order_id,media_id,status) VALUES(41,1,1,21,'receipt-41','pending')");
+  assert.equal((await db.getCollectionState(1, '912345678')).status, 'proof_under_review');
+  await assert.rejects(db.createOrder(order), /comprobante está en revisión/);
+  assert.equal((await getAccounts(1, '2026-11')).accounts[0].orders.find(o => o.id === '21').collection_status, 'proof_under_review');
+
+  await query("UPDATE payment_proofs SET status = 'verified' WHERE id = 41");
+  assert.equal((await db.getCollectionState(1, '912345678')).status, 'in_collection');
+  await assert.rejects(db.createOrder(order), reject);
+  await query("UPDATE shopify_orders SET financial_status = 'paid' WHERE shopify_order_id = '90' AND organization_id = 1");
+  assert.equal(await db.getCollectionState(1, '912345678'), null);
+  assert.equal((await db.createOrder({ ...order, conversationId: null })).status, 'draft');
+});
 
 test('collection skips reconciled transfers and keeps only the transfer portion of mixed payments', async t => {
   const { engine, db } = await database();

@@ -694,10 +694,12 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
     const conversation = await db.upsertConversation(org.id, parsed.from, parsed.contactName, channelId);
     db.touchLead(org.id, parsed.from, parsed.contactName).catch(() => {});
     await service.markAsRead(parsed.messageId, whatsappConfig).catch(() => {});
+    const collection = payments ? await db.getCollectionState(org.id, parsed.from) : null;
 
     // Evolution conserva el control humano de su conversación y registra el adjunto.
-    if (channelId && conversation.agent_mode && conversation.agent_mode !== 'ai'
-        && !await resumeDivaOnInbound(conversation, db)) {
+    const managedByHuman = channelId && conversation.agent_mode && conversation.agent_mode !== 'ai'
+        && !await resumeDivaOnInbound(conversation, db);
+    if (managedByHuman && !collection) {
       const message = await db.saveMessage({ conversationId: conversation.id, whatsappMessageId: parsed.messageId,
         direction: 'inbound', content: parsed.text || '📷 [Imagen]', type: 'image', sentBy: 'client', mediaId: parsed.mediaId });
       if (!message) return;
@@ -766,6 +768,10 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
         conversation: earlyConv,
       });
 
+      if (managedByHuman) {
+        await notifyAdminHumanPendingReply(org.id, earlyConv, imageMessage.content);
+        return;
+      }
       if (!sales) return;
       // Analizar imagen con el proveedor de IA activo y pasar contexto al pipeline
       let imageContext = '[No se pudo interpretar la imagen; pide al cliente que explique su contenido]';
@@ -856,14 +862,20 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
     // Candidatos: pedidos ENTREGADOS por transferencia sin comprobante (se
     // les mandó el cobro) primero, luego pedidos en curso. Si el monto de la
     // captura calza con alguno, ese gana; si no, el de mayor prioridad.
-    const candidates = await db.getOrdersAwaitingPayment(conversation.id).catch(() => []);
+    const candidates = collection
+      ? collection.orders.map(order => ({ ...order, status: 'entregado', payment_due_amount: order.total_price }))
+      : await db.getOrdersAwaitingPayment(conversation.id).catch(() => []);
     const toNum = v => parseFloat(String(v ?? '').replace(/[^0-9.]/g, ''));
     const paidAmt = analysis.amount ? toNum(analysis.amount) : NaN;
     let pendingOrder = null;
-    if (!isNaN(paidAmt)) {
+    if (collection) {
+      const matches = candidates.filter(order => Math.abs(toNum(order.payment_due_amount ?? order.total_price) - paidAmt) <= 1);
+      const matched = matches.length === 1 ? matches[0] : null;
+      if (matched?.source === 'bot') pendingOrder = matched;
+    } else if (!isNaN(paidAmt)) {
       pendingOrder = candidates.find(o => Math.abs(toNum(o.payment_due_amount ?? o.total_price) - paidAmt) <= 1) || null;
     }
-    if (!pendingOrder) pendingOrder = candidates[0] || null;
+    if (!pendingOrder && !collection) pendingOrder = candidates[0] || null;
     const wasDelivered = isDeliveredOrder(pendingOrder);
 
     let amountMatches  = null;
@@ -906,19 +918,23 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
     // ── 6. Responder al cliente ──────────────────────────────────────
     const firstName = (conversation.contact_name || parsed.contactName || '').trim().split(/\s+/)[0] || '';
     const amountTxt = analysis.amount ? `$${Number(analysis.amount).toLocaleString('es-CL')}` : '';
-    const reply = buildPaymentProofReply({
+    const canReply = !managedByHuman && (!channelId || (await db.getConversationById(conversation.id))?.agent_mode !== 'human');
+    const collectionReply = collection && canReply
+      ? await require('../services/collection-bot').reply(org.id, 'El cliente acaba de enviar un comprobante por este WhatsApp.', collection, { receivedProof: true })
+        .catch(error => { console.warn('[Cobranza] No se pudo generar el acuse:', error.message); return null; })
+      : null;
+    const reply = collection ? collectionReply?.response : buildPaymentProofReply({
       order: pendingOrder,
       amountMatches,
       amountText: amountTxt,
       firstName,
     });
 
-    if (channelId && (await db.getConversationById(conversation.id))?.agent_mode === 'human') return;
-    const sentMsg = await service.sendTextMessage(parsed.from, reply, whatsappConfig).catch(() => null);
+    const sentMsg = canReply && reply ? await service.sendTextMessage(parsed.from, reply, whatsappConfig).catch(() => null) : null;
     if (sentMsg) {
       await db.saveMessage({
         conversationId: conversation.id, whatsappMessageId: require('../services/whatsapp-provider').messageId(sentMsg) || null,
-        direction: 'outbound', content: reply, sentBy: 'ai', agentType: 'system',
+        direction: 'outbound', content: reply, sentBy: 'ai', agentType: collectionReply?.agentType || 'system',
       });
       await db.updateConversationLastMessage(conversation.id, reply);
     }
@@ -935,7 +951,7 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
                         : amountMatches === false ? '\n⚠️ *Monto NO coincide — revisar manualmente*'
                         : '';
       const requestedAction = amountMatches === true
-        ? '👉 *Qué necesitas hacer:* confirmar el comprobante en CRM → Pagos. No necesitas responderle al cliente; Diva ya confirmó la recepción.'
+        ? '👉 *Qué necesitas hacer:* confirmar el comprobante en CRM → Pagos.'
         : amountMatches === false
           ? '👉 *Qué necesitas hacer:* revisar la diferencia en CRM → Pagos y decidir si corresponde contactar al cliente.'
           : '👉 *Qué necesitas hacer:* revisar el comprobante en CRM → Pagos antes de confirmarlo.';

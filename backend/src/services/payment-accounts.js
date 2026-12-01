@@ -1,5 +1,5 @@
 const { getPool, normalizePhone } = require('../db/database');
-const { getCustomerReviewableProofs } = require('./payment-collection');
+const { getCustomerReviewableProofs, getPendingCharges } = require('./payment-collection');
 
 const OPENING_DATE = '2026-09-01';
 
@@ -22,7 +22,7 @@ async function getAccounts(orgId, month) {
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
-  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs] = await Promise.all([
+  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders] = await Promise.all([
     pool.query(
       `SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
               COALESCE(NULLIF(o.customer_name,''), c.contact_name, 'Cliente') AS customer_name,
@@ -115,7 +115,12 @@ async function getAccounts(orgId, month) {
       [orgId, bounds.start.toISOString(), bounds.end.toISOString()]
     ),
     getCustomerReviewableProofs(orgId, pool),
+    getPendingCharges(orgId, {}, { pool, collectionOnly: true }),
   ]);
+  const collectionStates = new Map(collectionOrders.map(order => [
+    `${order.source}:${order.id}`,
+    reviewableProofs.has(order.collection_phone) ? 'proof_under_review' : 'in_collection',
+  ]));
 
   const proofByOrder = new Map();
   for (const proof of proofsResult.rows) {
@@ -163,6 +168,7 @@ async function getAccounts(orgId, month) {
       paid_amount: paidAmount, balance, charge_date: chargeDate,
       charge_request_count: Number(row.charge_request_count) || 0,
       customer_reviewable_proof_id: reviewableProofs.get(normalizePhone(row.phone)) || null,
+      collection_status: collectionStates.get(`${row.source}:${row.id}`) || null,
       cash_payment_date: cashPaymentDate, transfer_payment_date: transferPaymentDate,
       payment_date: transferPaymentDate || cashPaymentDate, paid: balance === 0,
       evidence: {

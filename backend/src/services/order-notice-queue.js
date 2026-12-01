@@ -198,7 +198,9 @@ async function finish(pool, orgId, message, state, reason, messageId, now, attem
     }
     if (sent && ref.scheduledId) await client.query("UPDATE scheduled_orders SET status='sent', sent_at=NOW() WHERE id=$1 AND organization_id=$2 AND status='pending'", [ref.scheduledId, orgId]);
     if (sent && ref.charges) {
-      for (const order of ref.charges) await require('./payment-collection').registerChargeSent(order.source, order.id, orgId, messageId, client);
+      const { phone } = message.outbound_queue.orderNotice;
+      await db.lockCollectionCustomer(client, orgId, phone);
+      for (const order of ref.charges) await require('./payment-collection').registerChargeSent(order.source, order.id, orgId, messageId, client, phone);
     }
     return result.rows[0];
   });
