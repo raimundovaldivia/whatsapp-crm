@@ -37,7 +37,9 @@ function paymentStatus(order) {
 }
 
 function canSendReminder(order) {
-  return paymentStatus(order) === 'pending' && Number(order.balance) > 0 && Number(order.transfer_amount) > 0
+  // Durante un despliegue, la API anterior todavía no comprueba los vouchers de todo el cliente.
+  return Object.hasOwn(order, 'customer_reviewable_proof_id')
+    && paymentStatus(order) === 'pending' && Number(order.balance) > 0 && Number(order.transfer_amount) > 0
     && !order.evidence?.bank_movement_id && !order.customer_reviewable_proof_id
     && !['verified', 'pending', 'pre_verified'].includes(order.evidence?.voucher_status);
 }
