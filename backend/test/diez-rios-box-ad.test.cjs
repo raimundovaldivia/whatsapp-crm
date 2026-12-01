@@ -235,3 +235,18 @@ test('la bandeja M de 30 tiene su propia escala promocional y conserva la presen
   }
   assert.equal(await resolve({...incoming, ad:null, products:catalog}), null);
 });
+
+test('la caja L de 180 se cotiza a $42.000 solo con la promoción y stock disponible', async () => {
+  const { directPriceReply } = require('../src/services/diez-rios-box-ad');
+  const box = { id: '1800', sku: 'DR-EGG-BOX-L-180', title: 'Huevos L · Caja de 180', priceMin: 47300, inventoryQuantity: 5 };
+  const items = [{ product_name: box.title, quantity: 1 }];
+  const promo = await resolve({ ...incoming, products: [...products, box] });
+  assert.equal(directPriceReply('Precio caja de 180 huevos L', promo), 'Caja de 180 huevos L: $42.000.');
+  assert.match(directPriceReply('Precios', promo), /180 huevos L: \$42\.000/);
+  assert.equal(priceItems(items, promo.products, { specialPrices: promo.specialPrices }).total, 42000);
+  assert.equal(priceItems(items, [box]).total, 47300);
+
+  const noStock = await resolve({ ...incoming, products: [...products, { ...box, inventoryQuantity: 0 }] });
+  assert.equal(directPriceReply('Precio caja de 180 huevos L', noStock), null);
+  assert.equal(noStock.specialPrices[box.id], undefined);
+});
