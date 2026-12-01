@@ -285,7 +285,7 @@ async function registerChargeSent(source, orderId, orgId, messageId, pool = getP
           SET charge_requested_at  = NOW(),
               charge_message_id = $3,
               charge_request_count = COALESCE(charge_request_count, 0) + 1
-        WHERE shopify_order_id = $1 AND organization_id = $2`,
+        WHERE shopify_order_id = $1 AND organization_id = $2 AND charge_message_id IS DISTINCT FROM $3`,
       [String(orderId), orgId, messageId]
     );
   } else {
@@ -294,10 +294,29 @@ async function registerChargeSent(source, orderId, orgId, messageId, pool = getP
           SET charge_requested_at  = NOW(),
               charge_message_id = $3,
               charge_request_count = COALESCE(charge_request_count, 0) + 1
-        WHERE id = $1 AND organization_id = $2`,
+        WHERE id = $1 AND organization_id = $2 AND charge_message_id IS DISTINCT FROM $3`,
       [parseInt(orderId), orgId, messageId]
     );
   }
+}
+
+async function getCustomerReviewableProofs(orgId, pool = getPool()) {
+  const { rows } = await pool.query(
+    `SELECT pp.id, pp.customer_phone, c.phone_number AS conversation_phone, o.customer_phone AS order_phone
+       FROM payment_proofs pp
+       LEFT JOIN conversations c ON c.id = pp.conversation_id AND c.organization_id = pp.organization_id
+       LEFT JOIN orders o ON o.id = pp.order_id AND o.organization_id = pp.organization_id
+      WHERE pp.organization_id = $1 AND pp.status IN ('pending', 'pre_verified')
+      ORDER BY pp.created_at DESC, pp.id DESC`, [orgId]
+  );
+  const byPhone = new Map();
+  for (const proof of rows) {
+    for (const value of [proof.customer_phone, proof.conversation_phone, proof.order_phone]) {
+      const phone = db.normalizePhone(value);
+      if (phone && !byPhone.has(phone)) byPhone.set(phone, proof.id);
+    }
+  }
+  return byPhone;
 }
 
 /**
@@ -328,7 +347,7 @@ async function sendChargeRequest(orgId, order, opts = {}) {
 
 async function sendChargeRequestLocked(orgId, order, opts = {}) {
   if (!await require('./commercial').permitted(orgId,'payments')) return { ok:false, reason:'modulo_no_contratado' };
-  const { force = false, io = null, templateOverride = null, mode = 'charge' } = opts;
+  const { force = false, io = null, templateOverride = null, mode = 'charge', aiOnly = false } = opts;
   const trackingOrders = Array.isArray(opts.trackingOrders) && opts.trackingOrders.length
     ? opts.trackingOrders
     : [order];
@@ -355,14 +374,34 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
 
   const orderNotices = require('./order-notices');
   if (await orderNotices.enabled(orgId)) {
-    const settings = await getChargeSettings(orgId);
+    const proofs = await getCustomerReviewableProofs(orgId);
+    const proofId = proofs.get(db.normalizePhone(order.customer_phone));
+    if (proofId) return { ok: false, reason: 'voucher_por_revisar', proofId };
+    const staged = aiOnly && mode === 'charge';
+    const groups = new Map();
+    if (staged) {
+      for (const item of trackingOrders) {
+        const count = Number(item.charge_request_count) || 0;
+        const marker = count === 0 ? 'PRIMERA' : count === 1 ? 'SEGUNDA' : 'TERCERA';
+        if (!groups.has(marker)) groups.set(marker, []);
+        groups.get(marker).push(normalizeOrderLabel(item.order_label, item.source, item.id) || `#${item.id}`);
+      }
+    }
+    const fields = staged
+      ? Object.fromEntries([...groups].map(([marker, labels]) => [marker, labels.join(', ')]))
+      : { TOTAL: formatCLP(order.total_price) };
+    const details = mode === 'charge' && !staged ? (await getChargeSettings(orgId)).bankDetails : null;
     let notice;
     try {
       notice = await orderNotices.send(orgId, { phone: order.customer_phone, customerName: order.customer_name,
-        orderName: orderReference(order) }, {
-        kind: mode, fields: { TOTAL: formatCLP(order.total_price) },
-        queueRef: { charges: trackingOrders.map(item => ({ source: item.source, id: String(item.id), total: Number(item.total_price) })) },
-        details: mode === 'charge' ? settings.bankDetails : null, agentType: mode === 'voucher' ? 'solicitud_comprobante' : 'cobranza', io,
+        orderName: staged ? undefined : orderReference(order) }, {
+        kind: staged ? 'charge_reminder' : mode, fields,
+        queueRef: { charges: trackingOrders.map(item => ({
+          source: item.source, id: String(item.id), total: Number(item.total_price),
+          ...(staged && { count: Number(item.charge_request_count) || 0 }),
+        })) },
+        details, agentType: mode === 'voucher' ? 'solicitud_comprobante' : 'cobranza',
+        respectSendingHours: aiOnly, io,
       });
     } catch (error) {
       return { ok: false, reason: error.code || 'error_envio', error: error.message };
@@ -373,6 +412,7 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
     return { ok: true, status: 'pending', message: notice.text, via: 'evolution', mode,
       orders: trackingOrders.map(item => ({ source: item.source, id: item.id, label: item.order_label })) };
   }
+  if (aiOnly) return { ok: false, reason: 'ia_no_disponible', error: 'La redacción con IA por Evolution no está habilitada para esta tienda.' };
 
   let conversation = null;
   let wc = null;
@@ -574,7 +614,15 @@ async function getPendingCharges(orgId, dateRange = {}) {
   const range = normalizeChargeDateRange(dateRange);
   const pool = getPool();
   const { rows } = await pool.query(
-    `SELECT 'bot'                        AS source,
+    `WITH reconciled_orders AS (
+       SELECT matched->>'source' AS source, matched->>'id' AS id
+         FROM bank_movements bm
+         CROSS JOIN LATERAL jsonb_array_elements(
+           CASE WHEN jsonb_typeof(bm.matched_orders) = 'array' THEN bm.matched_orders ELSE '[]'::jsonb END
+         ) matched
+        WHERE bm.organization_id = $1 AND bm.status = 'matched'
+     )
+     SELECT 'bot'                        AS source,
             o.id::text                   AS id,
             COALESCE(NULLIF(o.customer_name, ''), c.contact_name) AS customer_name,
             COALESCE(NULLIF(o.customer_phone, ''), c.phone_number) AS customer_phone,
@@ -657,6 +705,7 @@ async function getPendingCharges(orgId, dateRange = {}) {
        ) customer_contact ON TRUE
       WHERE o.organization_id = $1
         AND o.payment_method IN ('transferencia', 'mixto')
+        AND (o.payment_method <> 'mixto' OR o.payment_transfer_amount > 0)
         AND o.status = 'entregado'
         AND COALESCE(NULLIF(o.total_price::text, ''), '0')::numeric > 0
         AND COALESCE(o.notes, '') !~* '(no[[:space:]]*cobrar|pagad[oa]|sin[[:space:]]*cobro)'
@@ -664,6 +713,9 @@ async function getPendingCharges(orgId, dateRange = {}) {
         AND (o.payment_promised_for IS NULL OR o.payment_promised_for <= (NOW() AT TIME ZONE 'America/Santiago')::date)
         AND ($2::date IS NULL OR (COALESCE(o.delivered_at, o.payment_marked_at, o.created_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date >= $2::date)
         AND ($3::date IS NULL OR (COALESCE(o.delivered_at, o.payment_marked_at, o.created_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date <= $3::date)
+        AND NOT EXISTS (
+          SELECT 1 FROM reconciled_orders r WHERE r.source = 'bot' AND r.id = o.id::text
+        )
         AND NOT EXISTS (
           SELECT 1 FROM payment_proofs pp
            WHERE pp.organization_id = o.organization_id
@@ -728,12 +780,16 @@ async function getPendingCharges(orgId, dateRange = {}) {
        ) customer_contact ON TRUE
       WHERE s.organization_id = $1
         AND s.payment_method IN ('transferencia', 'mixto')
+        AND (s.payment_method <> 'mixto' OR s.payment_transfer_amount > 0)
         AND s.crm_status = 'entregado'
-        AND s.financial_status IS DISTINCT FROM 'paid'
+        AND LOWER(COALESCE(s.financial_status, '')) NOT IN ('paid', 'voided', 'refunded')
         AND COALESCE(NULLIF(s.total_price::text, ''), '0')::numeric > 0
         AND (s.payment_promised_for IS NULL OR s.payment_promised_for <= (NOW() AT TIME ZONE 'America/Santiago')::date)
         AND ($2::date IS NULL OR (COALESCE(s.delivered_at, s.payment_marked_at, s.shopify_created_at, s.synced_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date >= $2::date)
         AND ($3::date IS NULL OR (COALESCE(s.delivered_at, s.payment_marked_at, s.shopify_created_at, s.synced_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date <= $3::date)
+        AND NOT EXISTS (
+          SELECT 1 FROM reconciled_orders r WHERE r.source = 'shopify' AND r.id = s.shopify_order_id
+        )
 
       ORDER BY payment_marked_at DESC NULLS LAST, created_at DESC`,
     [orgId, range.from, range.to]
@@ -814,6 +870,7 @@ async function reconcileCharges(orgId, selection, io) {
 
 module.exports = {
   registerChargeSent,
+  getCustomerReviewableProofs,
   reconcileCharges,
   submitChargeTemplate,
   fetchTemplateStatus,

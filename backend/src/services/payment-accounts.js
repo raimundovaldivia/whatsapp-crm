@@ -1,4 +1,5 @@
-const { getPool } = require('../db/database');
+const { getPool, normalizePhone } = require('../db/database');
+const { getCustomerReviewableProofs } = require('./payment-collection');
 
 const OPENING_DATE = '2026-09-01';
 
@@ -21,7 +22,7 @@ async function getAccounts(orgId, month) {
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
-  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult] = await Promise.all([
+  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs] = await Promise.all([
     pool.query(
       `SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
               COALESCE(NULLIF(o.customer_name,''), c.contact_name, 'Cliente') AS customer_name,
@@ -36,7 +37,8 @@ async function getAccounts(orgId, month) {
                    ELSE 0 END AS transfer_amount,
               o.status, o.payment_method,
               COALESCE(o.delivered_at, o.created_at) AS charge_date,
-              o.payment_marked_at AS payment_date
+              o.payment_marked_at AS payment_date,
+              COALESCE(o.charge_request_count, 0) AS charge_request_count
          FROM orders o
          LEFT JOIN conversations c ON c.id=o.conversation_id
          LEFT JOIN LATERAL (
@@ -62,7 +64,8 @@ async function getAccounts(orgId, month) {
                    WHEN s.payment_method='mixto' THEN COALESCE(s.payment_transfer_amount,0)
                    ELSE 0 END,
               s.financial_status,
-              s.payment_method, COALESCE(s.delivered_at,s.shopify_created_at,s.synced_at), s.payment_marked_at
+              s.payment_method, COALESCE(s.delivered_at,s.shopify_created_at,s.synced_at), s.payment_marked_at,
+              COALESCE(s.charge_request_count, 0)
          FROM shopify_orders s
          LEFT JOIN LATERAL (
            SELECT client_type FROM contacts co
@@ -111,6 +114,7 @@ async function getAccounts(orgId, month) {
          ) monthly_orders`,
       [orgId, bounds.start.toISOString(), bounds.end.toISOString()]
     ),
+    getCustomerReviewableProofs(orgId, pool),
   ]);
 
   const proofByOrder = new Map();
@@ -157,6 +161,8 @@ async function getAccounts(orgId, month) {
       source: row.source, id: row.id, label: row.label, amount, status: row.status,
       payment_method: row.payment_method, cash_amount: cashAmount, transfer_amount: transferAmount,
       paid_amount: paidAmount, balance, charge_date: chargeDate,
+      charge_request_count: Number(row.charge_request_count) || 0,
+      customer_reviewable_proof_id: reviewableProofs.get(normalizePhone(row.phone)) || null,
       cash_payment_date: cashPaymentDate, transfer_payment_date: transferPaymentDate,
       payment_date: transferPaymentDate || cashPaymentDate, paid: balance === 0,
       evidence: {

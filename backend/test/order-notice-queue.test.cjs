@@ -4,7 +4,7 @@ const { PGlite } = require('@electric-sql/pglite');
 const { load } = require('./helpers.cjs');
 const policy = require('../src/services/outbound-policy');
 
-async function fixture(t) {
+async function fixture(t, collection) {
   const engine = new PGlite();
   t.after(() => engine.close());
   await engine.exec(`CREATE TABLE organizations(id INT PRIMARY KEY);
@@ -32,7 +32,9 @@ async function fixture(t) {
   await load('src/db/setup.js', { pg: {} }).ensureOrderNoticeLanes(pool);
   const config = { id: 5, provider: 'evolution', status: 'connected' };
   const db = { getPool: () => pool, normalizePhone: value => value, getWhatsappChannel: async () => config, updateConversationLastMessage: async () => {} };
-  const createService = () => load('src/services/order-notice-queue.js', { '../db/database': db, './outbound-policy': policy });
+  const createService = () => load('src/services/order-notice-queue.js', {
+    '../db/database': db, './outbound-policy': policy, './payment-collection': collection,
+  });
   const service = createService();
   const phones = ['56911111111','56922222222'];
   const enqueue = (i, kind, ref = {}) => service.enqueue({ orgId: 1, conversationId: 11 + i, phone: phones[i], channelId: 5,
@@ -43,6 +45,35 @@ async function fixture(t) {
   const advance = n => { ms += n * 1000; };
   return { pool, enqueue, service, createService, options, advance, sent, config };
 }
+
+test('si cambia el historial de cobro en espera, cancela el recordatorio de la etapa anterior', async t => {
+  const order = { source: 'bot', id: 321, customer_phone: '56911111111', total_price: 10000, charge_request_count: 0 };
+  const f = await fixture(t, {
+    getCustomerReviewableProofs: async () => new Map(),
+    getPendingCharges: async () => [order],
+    registerChargeSent: () => assert.fail('No debe contarse un aviso que no se envió'),
+  });
+  await f.enqueue(0, 'charge_reminder', { charges: [{ source: 'bot', id: '321', total: 10000, count: 0 }] });
+  order.charge_request_count = 1;
+  const result = await f.service.tick(1, f.options);
+  assert.equal(result.outbound_queue.state, 'cancelled');
+  assert.match(result.outbound_queue.reason, /otro recordatorio/);
+  assert.equal(f.sent.length, 0);
+});
+
+test('un comprobante del cliente recibido después de encolar bloquea el WhatsApp del lote', async t => {
+  const proofs = new Map();
+  const f = await fixture(t, {
+    getCustomerReviewableProofs: async () => proofs,
+    getPendingCharges: () => assert.fail('El comprobante del cliente ya bloquea el envío'),
+  });
+  await f.enqueue(0, 'charge_reminder', { charges: [{ source: 'bot', id: '321', total: 10000, count: 0 }] });
+  proofs.set('56911111111', 23);
+  const result = await f.service.tick(1, f.options);
+  assert.equal(result.outbound_queue.state, 'cancelled');
+  assert.match(result.outbound_queue.reason, /comprobante pendiente de revisión/);
+  assert.equal(f.sent.length, 0);
+});
 
 test('una sola cola para tipos y destinatarios distintos, con 120 segundos entre aceptaciones incluso tras reiniciar', async t => {
   const f = await fixture(t);

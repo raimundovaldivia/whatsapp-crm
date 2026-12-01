@@ -36,6 +36,24 @@ test('la IA redacta el cobro y los datos de transferencia y el importe se insert
   assert.doesNotMatch(JSON.stringify(requests), /19\.000|123456|828|Ana Soto|56911112222/);
 });
 
+test('un recordatorio con varias etapas identifica los pedidos en un solo aviso y exige «por favor» en la tercera', async () => {
+  const firstDraft = '¿Nos compartes el comprobante de PRIMERA? ¿Alcanzaste a ver el mensaje por SEGUNDA? Envíanos el comprobante de TERCERA.';
+  const validDraft = '¿Nos compartes el comprobante de PRIMERA? ¿Alcanzaste a ver el mensaje por SEGUNDA? Envíanos, por favor, el comprobante de TERCERA.';
+  let attempts = 0;
+  const { notices, requests, sends } = fixture({ compose: () => attempts++ === 0 ? firstDraft : validDraft });
+  const result = await notices.send(1, { phone: '56911112222' }, {
+    kind: 'charge_reminder',
+    fields: { PRIMERA: '#DR-321, #DR-324', SEGUNDA: '#DR-533', TERCERA: '#DR-699' },
+  });
+  assert.equal(result.queued, true);
+  assert.equal(requests.length, 2);
+  assert.equal(sends.length, 1);
+  assert.match(sends[0], /comprobante de #DR-321, #DR-324\?/);
+  assert.match(sends[0], /ver el mensaje por #DR-533\?/);
+  assert.match(sends[0], /por favor, el comprobante de #DR-699/);
+  assert.doesNotMatch(JSON.stringify(requests), /#DR-|56911112222/);
+});
+
 test('el resumen de compra generado conserva el horario de envío y el canal Evolution al encolar', async () => {
   const queued = [];
   const { notices, sends } = fixture({ compose: () => 'Registramos tu pedido PEDIDO.', defer: async args => { queued.push(args); return { id: 9 }; } });

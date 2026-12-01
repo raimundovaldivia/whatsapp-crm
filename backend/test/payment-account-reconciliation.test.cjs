@@ -20,6 +20,31 @@ async function database() {
   return { engine, query, db };
 }
 
+test('collection skips reconciled transfers and keeps only the transfer portion of mixed payments', async t => {
+  const { engine, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','a'), (2,'B','b');
+    INSERT INTO orders(id,organization_id,customer_phone,items,total_price,status,payment_method,payment_transfer_amount)
+      VALUES(1,1,'56911112222','[]',10000,'entregado','transferencia',NULL),
+            (2,1,'56911112222','[]',15000,'entregado','mixto',5000),
+            (3,1,'56911112222','[]',15000,'entregado','mixto',0),
+            (4,2,'56911112222','[]',10000,'entregado','transferencia',NULL);
+    INSERT INTO shopify_orders(organization_id,shopify_order_id,total_price,crm_status,financial_status,payment_method)
+      VALUES(1,'101',10000,'entregado','pending','transferencia'),
+            (1,'102',10000,'entregado','PAID','transferencia');
+    INSERT INTO bank_movements(organization_id,movement_key,date,kind,amount,status,matched_orders)
+      VALUES(1,'m1','2026-11-20','abono',20000,'matched',
+          '[{"source":"bot","id":1},{"source":"shopify","id":"101"},{"source":"bot","id":"4"}]');
+  `);
+  const collection = load('src/services/payment-collection.js', { '../db/database': db });
+  const pending = await collection.getPendingCharges(1);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].id, '2');
+  assert.equal(pending[0].total_price, 5000);
+  assert.equal((await collection.getPendingCharges(2))[0].id, '4');
+});
+
 test('voucher and bank movement verify one order together and the operation is reversible', async () => {
   const { engine, query, db } = await database();
   try {
@@ -119,4 +144,47 @@ test('monthly account starts at zero in September and carries debt into October'
   } finally {
     await engine.close();
   }
+});
+
+test('the account returns the count for each order and a grouped message is counted only once per order', async t => {
+  const { engine, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','a'),(2,'B','b');
+    INSERT INTO conversations(id,organization_id,phone_number) VALUES(1,1,'911112222'),(2,2,'56911112222');
+    INSERT INTO orders(id,organization_id,customer_phone,items,total_price,status,payment_method,created_at,delivered_at)
+      VALUES(1,1,'56911112222','[]',10000,'entregado','transferencia','2026-11-10','2026-11-10');
+    INSERT INTO shopify_orders(organization_id,shopify_order_id,customer_phone,total_price,crm_status,financial_status,
+                               payment_method,shopify_created_at,delivered_at,charge_request_count)
+      VALUES(1,'102','56911112222',10000,'entregado','pending','transferencia','2026-11-11','2026-11-11',1);
+  `);
+  const { registerChargeSent } = load('src/services/payment-collection.js', { '../db/database': db });
+  const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
+  const counter = async () => {
+    const report = await getAccounts(1, '2026-11');
+    return Object.fromEntries(report.accounts.flatMap(account =>
+      account.orders.map(order => [order.source, order.charge_request_count])));
+  };
+  assert.deepEqual(await counter(), { bot: 0, shopify: 1 });
+  const proofIds = async () => {
+    const report = await getAccounts(1, '2026-11');
+    return Array.from(report.accounts).flatMap(account => Array.from(account.orders, order => order.customer_reviewable_proof_id));
+  };
+  await engine.exec(`
+    INSERT INTO payment_proofs(id,organization_id,conversation_id,media_id,status)
+      VALUES(20,2,2,'other-tenant','pending');
+  `);
+  assert.deepEqual(await proofIds(), [null, null]);
+  await engine.exec(`
+    INSERT INTO payment_proofs(id,organization_id,conversation_id,media_id,status)
+      VALUES(21,1,1,'unlinked-voucher','pre_verified');
+  `);
+  assert.deepEqual(await proofIds(), [21, 21]);
+  await engine.exec("UPDATE payment_proofs SET status = 'rejected' WHERE id = 21");
+  assert.deepEqual(await proofIds(), [null, null]);
+  for (const attempt of ['same-receipt', 'same-receipt']) {
+    await registerChargeSent('bot', 1, 1, attempt);
+    await registerChargeSent('shopify', '102', 1, attempt);
+  }
+  assert.deepEqual(await counter(), { bot: 1, shopify: 2 });
 });
