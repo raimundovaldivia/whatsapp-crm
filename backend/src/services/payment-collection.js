@@ -324,6 +324,13 @@ async function getCustomerReviewableProofs(orgId, pool = getPool(), normalizePho
 async function getCollectionState(orgId, value, pool = getPool(), normalizePhone = db.normalizePhone) {
   const phone = normalizePhone(value);
   if (!phone) return null;
+  const { rows: [candidate] } = await pool.query(`
+    SELECT EXISTS (
+      SELECT 1 FROM orders WHERE organization_id = $1 AND collection_phone = $2 AND status = 'entregado'
+      UNION ALL
+      SELECT 1 FROM shopify_orders WHERE organization_id = $1 AND collection_phone = $2 AND crm_status = 'entregado'
+    ) AS present`, [orgId, phone]);
+  if (!candidate?.present) return null;
   const orders = await getPendingCharges(orgId, {}, { pool, collectionPhone: phone, collectionOnly: true });
   if (!orders.length) return null;
   const proofId = (await getCustomerReviewableProofs(orgId, pool, normalizePhone)).get(phone) || null;
