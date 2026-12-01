@@ -51,6 +51,15 @@ CROSS JOIN (VALUES
     141,
     'Jumbo',
     100
+  ),
+  (
+    'Huevos L · Caja de 180',
+    'Caja de 180 huevos de campo de calibre L (primera). Color de cáscara según disponibilidad.',
+    47300::numeric,
+    'DR-EGG-BOX-L-180',
+    142,
+    'L',
+    180
   )
 ) AS v(title, description, price, sku, position, egg_size, pack_units)
 WHERE o.slug = 'diez-rios-mrs96z69'
