@@ -365,7 +365,7 @@ async function sendChargeRequest(orgId, order, opts = {}) {
 
 async function sendChargeRequestLocked(orgId, order, opts = {}) {
   if (!await require('./commercial').permitted(orgId,'payments')) return { ok:false, reason:'modulo_no_contratado' };
-  const { force = false, io = null, templateOverride = null, mode = 'charge', aiOnly = false } = opts;
+  const { force = false, io = null, templateOverride = null, mode = 'charge', aiOnly = false, dailyDay = null } = opts;
   const trackingOrders = Array.isArray(opts.trackingOrders) && opts.trackingOrders.length
     ? opts.trackingOrders
     : [order];
@@ -414,7 +414,7 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
       notice = await orderNotices.send(orgId, { phone: order.customer_phone, customerName: order.customer_name,
         orderName: staged ? undefined : orderReference(order) }, {
         kind: staged ? 'charge_reminder' : mode, fields,
-        queueRef: { charges: trackingOrders.map(item => ({
+        queueRef: { ...(dailyDay && { key: `daily-charge:${dailyDay}`, dailyDay }), charges: trackingOrders.map(item => ({
           source: item.source, id: String(item.id), total: Number(item.total_price),
           ...(staged && { count: Number(item.charge_request_count) || 0 }),
         })) },
@@ -426,6 +426,7 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
     }
     if (notice.queued) return { ok: true, queued: true, status: 'queued', message: notice.text, via: 'evolution', mode,
       orders: trackingOrders.map(item => ({ source: item.source, id: item.id, label: item.order_label })) };
+    if (dailyDay) return { ok: false, reason: 'automatico_ya_registrado' };
     for (const tracked of trackingOrders) await registerChargeSent(tracked.source, tracked.id, orgId, notice.messageId);
     return { ok: true, status: 'pending', message: notice.text, via: 'evolution', mode,
       orders: trackingOrders.map(item => ({ source: item.source, id: item.id, label: item.order_label })) };
@@ -548,7 +549,14 @@ async function sendChargeGroupRequest(orgId, requestedOrders, opts = {}) {
     locked = !!lock.locked;
     if (!locked) return { ok: false, reason: 'envio_en_curso' };
 
-    const pending = await getPendingCharges(orgId);
+    let pending = await getPendingCharges(orgId, {}, { includeFuturePromises: !!opts.dailyDay });
+    if (opts.dailyDay) {
+      const { groupEligibleCollections } = require('./daily-collection-policy');
+      const proofs = await getCustomerReviewableProofs(orgId);
+      const { groups } = groupEligibleCollections(pending.filter(item => normalizeCustomerPhone(item.customer_phone) === phone),
+        proofs, normalizeCustomerPhone, opts.now || new Date());
+      pending = groups.flat();
+    }
     const keys = new Set(requested.map(order => `${order.source}:${order.id}`));
     const current = pending.filter(order => keys.has(`${order.source}:${order.id}`));
     if (current.length !== keys.size) return { ok: false, reason: 'no_por_cobrar' };
@@ -628,7 +636,7 @@ function normalizeChargeDateRange({ from = null, to = null } = {}) {
   return range;
 }
 
-async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), collectionPhone = null, collectionOnly = false } = {}) {
+async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), collectionPhone = null, collectionOnly = false, includeFuturePromises = false } = {}) {
   const range = normalizeChargeDateRange(dateRange);
   const { rows } = await pool.query(
     `WITH reconciled_orders AS (
@@ -730,7 +738,7 @@ async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), coll
         AND COALESCE(NULLIF(o.total_price::text, ''), '0')::numeric > 0
         AND ($5::boolean OR (COALESCE(o.notes, '') !~* '(no[[:space:]]*cobrar|pagad[oa]|sin[[:space:]]*cobro)'
           AND COALESCE(o.delivery_note, '') !~* '(no[[:space:]]*cobrar|pagad[oa]|sin[[:space:]]*cobro)'))
-        AND ($5::boolean OR o.payment_promised_for IS NULL OR o.payment_promised_for <= (NOW() AT TIME ZONE 'America/Santiago')::date)
+        AND ($5::boolean OR $6::boolean OR o.payment_promised_for IS NULL OR o.payment_promised_for <= (NOW() AT TIME ZONE 'America/Santiago')::date)
         AND ($2::date IS NULL OR (COALESCE(o.delivered_at, o.payment_marked_at, o.created_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date >= $2::date)
         AND ($3::date IS NULL OR (COALESCE(o.delivered_at, o.payment_marked_at, o.created_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date <= $3::date)
         AND NOT EXISTS (
@@ -807,7 +815,7 @@ async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), coll
         AND s.crm_status = 'entregado'
         AND LOWER(COALESCE(s.financial_status, '')) NOT IN ('paid', 'voided', 'refunded')
         AND COALESCE(NULLIF(s.total_price::text, ''), '0')::numeric > 0
-        AND ($5::boolean OR s.payment_promised_for IS NULL OR s.payment_promised_for <= (NOW() AT TIME ZONE 'America/Santiago')::date)
+        AND ($5::boolean OR $6::boolean OR s.payment_promised_for IS NULL OR s.payment_promised_for <= (NOW() AT TIME ZONE 'America/Santiago')::date)
         AND ($2::date IS NULL OR (COALESCE(s.delivered_at, s.payment_marked_at, s.shopify_created_at, s.synced_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date >= $2::date)
         AND ($3::date IS NULL OR (COALESCE(s.delivered_at, s.payment_marked_at, s.shopify_created_at, s.synced_at) AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date <= $3::date)
         AND NOT EXISTS (
@@ -815,7 +823,7 @@ async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), coll
         )
 
       ORDER BY payment_marked_at DESC NULLS LAST, created_at DESC`,
-    [orgId, range.from, range.to, collectionPhone, collectionOnly]
+    [orgId, range.from, range.to, collectionPhone, collectionOnly, includeFuturePromises]
   );
 
   return rows.map(r => ({

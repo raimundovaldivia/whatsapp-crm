@@ -48,11 +48,13 @@ async function existing(client, conversationId, ref) {
   }
   if (ref.charges?.length) {
     const { rows } = await client.query(`SELECT m.* FROM messages m WHERE conversation_id=$1
-      AND outbound_queue->>'state' IN ('queued','processing','uncertain') AND EXISTS (
+      AND outbound_queue->>'state' IN ('queued','processing','uncertain') AND ((
+        $3::boolean AND m.outbound_queue->'orderNotice'->'ref' ? 'charges'
+      ) OR EXISTS (
         SELECT 1 FROM jsonb_array_elements(m.outbound_queue->'orderNotice'->'ref'->'charges') stored
         JOIN jsonb_array_elements($2::jsonb) requested
-          ON requested->>'source'=stored->>'source' AND requested->>'id'=stored->>'id')
-      LIMIT 1`, [conversationId, JSON.stringify(ref.charges)]);
+          ON requested->>'source'=stored->>'source' AND requested->>'id'=stored->>'id'))
+      LIMIT 1`, [conversationId, JSON.stringify(ref.charges), !!ref.dailyDay]);
     if (rows[0]) throw Object.assign(new Error('Ya hay un aviso de cobro pendiente para este pedido.'), { code: 'envio_pendiente' });
   }
   return null;
@@ -145,7 +147,14 @@ async function staleReason(pool, orgId, message, now) {
     const collection = require('./payment-collection');
     const proofs = await collection.getCustomerReviewableProofs(orgId, pool);
     if (proofs.has(phone)) return 'El cliente tiene un comprobante pendiente de revisión';
-    const pending = await collection.getPendingCharges(orgId);
+    let pending = await collection.getPendingCharges(orgId, {}, { includeFuturePromises: !!ref.dailyDay });
+    if (ref.dailyDay) {
+      if (process.env.RESEL_DAILY_COLLECTION_MODE !== 'send') return 'Cobranza diaria desactivada';
+      const { groupEligibleCollections } = require('./daily-collection-policy');
+      const { groups } = groupEligibleCollections(pending.filter(order => db.normalizePhone(order.customer_phone) === phone),
+        proofs, db.normalizePhone, now);
+      pending = groups.flat();
+    }
     const byOrder = new Map(pending.map(order => [`${order.source}:${order.id}`, order]));
     for (const item of ref.charges) {
       const order = byOrder.get(`${item.source}:${item.id}`);

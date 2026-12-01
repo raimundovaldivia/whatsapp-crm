@@ -236,6 +236,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
     eggRepurchaseTimer = require('./services/egg-repurchase').start(require('./db/database').getPool());
     require('./services/referral-automation').start(io);
     startPaymentPromiseFollowUpJob(io);
+    require('./services/daily-collection').start(io);
   });
 }).catch(err => {
   console.error('Error iniciando DB:', err);

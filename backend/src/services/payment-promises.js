@@ -81,6 +81,8 @@ async function runPaymentPromiseFollowUps(io = null, now = new Date()) {
   let skipped = 0;
   for (const due of await duePromises()) {
     try {
+      // En esta tienda el job diario respeta el compromiso, los intervalos y el tope de avisos.
+      if (process.env.RESEL_DAILY_COLLECTION_MODE === 'send' && await require('./order-notices').enabled(due.organization_id)) continue;
       const order = await collection.getOrderForCharge(due.organization_id, due.source, due.id);
       if (!order) {
         await markFollowedUp(due.organization_id, due.source, due.id);
