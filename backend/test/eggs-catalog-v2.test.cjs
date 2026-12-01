@@ -49,10 +49,11 @@ test('promotional egg boxes are active for retail, keep their agreed prices, and
   const sql=fs.readFileSync(path.join(__dirname,'../src/db/egg-boxes-promotional.sql'),'utf8');
   await db.exec(sql);
   const created=(await db.query("SELECT * FROM products WHERE catalog_version='eggs-v2-boxes' ORDER BY position")).rows;
-  assert.equal(created.length,2);
+  assert.equal(created.length,3);
   assert.deepEqual(created.map(p=>[p.title,p.price,p.pack_units,p.egg_size]),[
    ['Huevos XL · Caja de 180','55000',180,'XL'],
    ['Huevos Jumbo · Caja de 100','37000',100,'Jumbo'],
+   ['Huevos L · Caja de 180','47300',180,'L'],
   ]);
   assert.ok(created.every(p=>p.active&&p.stock===100&&p.is_business===false&&p.category==='Huevos'));
   await db.exec("UPDATE products SET stock=7,price=56000 WHERE sku='DR-EGG-BOX-XL-180'");
