@@ -27,6 +27,8 @@ const instructions = {
   postponed: 'La entrega quedó reprogramada para FECHA. Pregunta si esa fecha le acomoda.',
   cancelled: 'El pedido fue cancelado. Ofrece revisar el caso por este chat.',
   not_delivered: 'No se pudo entregar el pedido. Pregunta cómo coordinar un nuevo intento, sin atribuir la causa al cliente.',
+  delivery_follow_up_pending: 'Queda pendiente una entrega asociada a PEDIDO. Pregunta qué día u horario le acomodaría para coordinarla. No prometas disponibilidad ni atribuyas motivos.',
+  delivery_follow_up: 'Estamos haciendo seguimiento de la entrega asociada a PEDIDO. Pregunta si quedó todo bien o si necesita ayuda con algo de la entrega. No afirmes que se entregó, que falta entregar ni que hay un nuevo despacho.',
   order_edit: 'Se actualizaron los datos del pedido. Invita a revisar el detalle que aparece debajo y a responder si hay algo que corregir.',
   customer_feedback: 'Pide evaluar la primera compra en la escala ESCALA e invita a comentar qué podríamos mejorar.',
 };

@@ -166,6 +166,9 @@ async function staleReason(pool, orgId, message, now) {
     const { rows } = await pool.query("SELECT id FROM scheduled_orders WHERE id=$1 AND organization_id=$2 AND status='pending'", [ref.scheduledId, orgId]);
     if (!rows.length) return 'El pedido agendado ya no está pendiente';
   }
+  if (ref.deliveryFollowUpOrders && !await require('./delivery-follow-up').stillCurrent(pool, orgId, ref.deliveryFollowUpOrders, phone)) {
+    return 'Cambió el estado de entrega o el destinatario del pedido';
+  }
   return null;
 }
 
