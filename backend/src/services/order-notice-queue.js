@@ -142,10 +142,19 @@ async function staleReason(pool, orgId, message, now) {
     }
   }
   if (ref.charges) {
-    const pending = await require('./payment-collection').getPendingCharges(orgId);
-    if (ref.charges.some(item => !pending.some(order => order.source === item.source && String(order.id) === item.id
-      && Number(order.total_price) === item.total && db.normalizePhone(order.customer_phone) === phone
-      && !['pending','pre_verified'].includes(order.proof_status)))) return 'Cambió el saldo o se recibió un comprobante';
+    const collection = require('./payment-collection');
+    const proofs = await collection.getCustomerReviewableProofs(orgId, pool);
+    if (proofs.has(phone)) return 'El cliente tiene un comprobante pendiente de revisión';
+    const pending = await collection.getPendingCharges(orgId);
+    const byOrder = new Map(pending.map(order => [`${order.source}:${order.id}`, order]));
+    for (const item of ref.charges) {
+      const order = byOrder.get(`${item.source}:${item.id}`);
+      if (!order || Number(order.total_price) !== item.total || db.normalizePhone(order.customer_phone) !== phone
+        || ['pending', 'pre_verified'].includes(order.proof_status)) return 'Cambió el saldo o se recibió un comprobante';
+      if (item.count != null && (Number(order.charge_request_count) || 0) !== item.count) {
+        return 'Se registró otro recordatorio después de poner este aviso en cola';
+      }
+    }
   }
   if (ref.feedbackId) {
     const { rows: [request] } = await pool.query('SELECT * FROM customer_feedback_requests WHERE id=$1 AND organization_id=$2', [ref.feedbackId, orgId]);

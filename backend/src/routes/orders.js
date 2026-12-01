@@ -653,9 +653,12 @@ router.post('/verify-charges', async (req, res) => {
 });
 
 router.post('/send-charge', async (req, res) => {
-  const { orders: selection = [], force = false, template = null, mode = 'charge' } = req.body;
+  const { orders: selection = [], force = false, template = null, mode = 'charge', aiOnly = false } = req.body;
   if (!['charge', 'voucher'].includes(mode)) {
     return res.status(400).json({ success: false, error: "mode debe ser 'charge' o 'voucher'" });
+  }
+  if (typeof aiOnly !== 'boolean' || (aiOnly && (template || force))) {
+    return res.status(400).json({ success: false, error: 'Los avisos con IA requieren el flujo normal de envío por Evolution.' });
   }
   if (template && template !== collection.CHARGE_TEMPLATE_NAME) {
     return res.status(400).json({ success: false, error: `El template "${template}" no es compatible con cobranza. Usa ${collection.CHARGE_TEMPLATE_NAME}.` });
@@ -699,17 +702,28 @@ router.post('/send-charge', async (req, res) => {
       grouped.get(key).push(order);
     });
 
-    for (const orders of grouped.values()) {
+    const prepareGroup = async orders => {
       const lead = orders[0];
-      const r = await collection.sendChargeGroupRequest(req.orgId, orders, { force, io, templateOverride: template, mode });
-      results.push({
+      let r;
+      try {
+        r = await collection.sendChargeGroupRequest(req.orgId, orders, { force, io, templateOverride: template, mode, aiOnly });
+      } catch (error) {
+        console.error('[Orders/send-charge] No se pudo procesar un grupo:', error.code || error.name);
+        r = { ok: false, reason: 'error_envio' };
+      }
+      return {
         source: lead.source,
         id:     lead.id,
         label:  orders.map(order => order.order_label).join(', '),
         name:   lead.customer_name,
         orderCount: orders.length,
         ...r,
-      });
+      };
+    };
+    const groups = [...grouped.values()];
+    const concurrency = aiOnly ? 4 : 1;
+    for (let index = 0; index < groups.length; index += concurrency) {
+      results.push(...await Promise.all(groups.slice(index, index + concurrency).map(prepareGroup)));
     }
 
     const accepted = results.filter(result => result.ok && !result.queued);

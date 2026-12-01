@@ -256,3 +256,68 @@ test('collection sends one voucher request per customer and links every selected
  assert.equal((await service.sendChargeGroupRequest(1,current,{mode:'charge'})).reason,'voucher_por_revisar');
  assert.equal(sends,1);
 });
+
+test('AI-only collection queues one notice for the customer and never falls back to legacy WhatsApp', async () => {
+  const orders = [
+    { source: 'bot', id: '11', order_label: '#DR-11', customer_phone: '56911112222', total_price: 10000 },
+    { source: 'shopify', id: '22', order_label: '#22', customer_phone: '56911112222', total_price: 15000, charge_request_count: 0 },
+    { source: 'bot', id: '33', order_label: '#DR-33', customer_phone: '56911112222', total_price: 11000, charge_request_count: 1 },
+    { source: 'shopify', id: '44', order_label: '#44', customer_phone: '56911112222', total_price: 8000, charge_request_count: 2 },
+    { source: 'bot', id: '55', order_label: '#DR-55', customer_phone: '56911112222', total_price: 9000, charge_request_count: 4 },
+  ];
+  let proofs = [];
+  const pool = {
+    connect: async () => ({ query: async () => ({ rows: [{ locked: true }] }), release() {} }),
+    query: async sql => ({ rows: sql.includes('SELECT pp.id, pp.customer_phone') ? proofs : orders }),
+  };
+  let enabled = true;
+  let aiError = null;
+  const notices = [];
+  const service = load('src/services/payment-collection.js', {
+    '../db/database': {
+      getPool: () => pool,
+      normalizePhone: value => String(value || '').replace(/\D/g, ''),
+      getWhatsappConfig: () => assert.fail('El flujo con IA no debe usar el transporte anterior'),
+    },
+    './commercial': { permitted: async () => true },
+    './order-notices': {
+      enabled: async () => enabled,
+      send: async (orgId, customer, options) => {
+        if (aiError) throw aiError;
+        notices.push({ orgId, customer, options });
+        return { queued: true, text: 'Aviso redactado por IA' };
+      },
+    },
+  });
+
+  const result = await service.sendChargeGroupRequest(7, orders, { aiOnly: true });
+  assert.equal(result.queued, true);
+  assert.equal(result.orders.length, 5);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].orgId, 7);
+  assert.equal(notices[0].options.kind, 'charge_reminder');
+  assert.equal(notices[0].options.details, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(notices[0].options.fields)), {
+    PRIMERA: '#DR-11, #22', SEGUNDA: '#DR-33', TERCERA: '#44, #DR-55',
+  });
+  assert.equal(notices[0].options.respectSendingHours, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(notices[0].options.queueRef.charges)), [
+    { source: 'bot', id: '11', total: 10000, count: 0 },
+    { source: 'shopify', id: '22', total: 15000, count: 0 },
+    { source: 'bot', id: '33', total: 11000, count: 1 },
+    { source: 'shopify', id: '44', total: 8000, count: 2 },
+    { source: 'bot', id: '55', total: 9000, count: 4 },
+  ]);
+
+  proofs = [{ id: 700, conversation_phone: '+56 9 1111 2222' }];
+  const blocked = await service.sendChargeGroupRequest(7, orders, { aiOnly: true });
+  assert.equal(blocked.reason, 'voucher_por_revisar');
+  assert.equal(blocked.proofId, 700);
+  assert.equal(notices.length, 1);
+  proofs = [];
+  aiError = Object.assign(new Error('Sin texto válido'), { code: 'AI_NOTICE_INVALID' });
+  assert.equal((await service.sendChargeGroupRequest(7, orders, { aiOnly: true })).reason, 'AI_NOTICE_INVALID');
+  enabled = false;
+  assert.equal((await service.sendChargeGroupRequest(7, orders, { aiOnly: true })).reason, 'ia_no_disponible');
+  assert.equal(notices.length, 1);
+});

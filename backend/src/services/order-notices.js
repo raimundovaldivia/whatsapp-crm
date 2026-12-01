@@ -4,6 +4,7 @@ const ai = require('./ai-provider');
 const noticeQueue = require('./order-notice-queue');
 const { STORE_SLUG } = require('./xl-welcome-pricing');
 const { normalizeOrderLabel } = require('../utils/order-reference');
+const noticeMarkers = /\b(?:NOMBRE|PEDIDO|TOTAL|FECHA|ESCALA|PRODUCTO|PRIMERA|SEGUNDA|TERCERA)\b/g;
 
 const instructions = {
   web_order: 'Confirma que recibimos la compra e indica que la fecha de despacho se confirmará después. El detalle de compra y el pago contra entrega se muestran debajo; no los repitas.',
@@ -11,6 +12,12 @@ const instructions = {
   payment_received: 'Confirma que se recibió el pago por TOTAL y agradece la compra.',
   payment_link: 'Envía el enlace de pago solicitado para el pedido. El enlace auténtico va en la línea siguiente.',
   charge: 'El pago por TOTAL sigue pendiente de confirmación en nuestros registros. Pide el comprobante si transfirió o que indique si usó otro medio. No asegures que el cliente debe dinero.',
+  charge_reminder: 'Cada marcador disponible corresponde a una lista de pedidos seleccionados. ' +
+    'Para PRIMERA, solo pide amablemente el comprobante de transferencia de esos pedidos, sin mencionar mensajes previos. ' +
+    'Para SEGUNDA, pregunta si alcanzó a ver el mensaje anterior sobre el comprobante de esos pedidos, sin asumir que lo leyó. ' +
+    'Para TERCERA, pide de nuevo el comprobante de esos pedidos e incluye expresamente «por favor». ' +
+    'Cuando haya distintos marcadores, usa una frase breve para cada grupo, en el orden PRIMERA, SEGUNDA, TERCERA. ' +
+    'No pidas que pague ni digas que está en mora. No menciones números de intento, montos ni datos bancarios.',
   voucher: 'Pide ayuda para verificar el pago por TOTAL. Si pagó por transferencia solicita el comprobante por este chat; si pagó de otra manera pídele que lo indique.',
   scheduled_order: 'Llegó la fecha de compra coordinada. Si hay PRODUCTO pregunta si lo confirmamos; si no hay producto, pregunta qué le gustaría pedir. No digas que hay un despacho confirmado.',
   delivery_consolidated: 'Comunica que el pedido está con el repartidor y que pueden coordinar la entrega por este chat. Presenta PEDIDO como el número del pedido, sin usar «tu PEDIDO» a secas.',
@@ -41,7 +48,7 @@ function wording(text) {
 
 async function reserveNoticeWording(orgId, body) {
   // Compare the prose before inserting personal data, prices or order references.
-  const prose = body.replace(/\b(?:NOMBRE|PEDIDO|TOTAL|FECHA|ESCALA|PRODUCTO)\b/g, '').normalize('NFD')
+  const prose = body.replace(noticeMarkers, '').normalize('NFD')
     .replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}]+/gu, ' ').trim();
   if (!prose) return false;
   const hash = createHash('sha256').update(prose).digest('hex');
@@ -52,12 +59,27 @@ async function reserveNoticeWording(orgId, body) {
   return result.rows.length === 1;
 }
 
+function respectsChargeStages(body, fields) {
+  const phrases = body.match(/[^.!?]+[.!?]?/g) || [];
+  const phraseFor = marker => phrases.find(phrase => phrase.includes(marker)) || '';
+  const proof = /\bcomprobantes?\b/i;
+  const previousMessage = /\b(?:mensaje|mensajito|aviso)\b/i;
+  const first = phraseFor('PRIMERA');
+  const second = phraseFor('SEGUNDA');
+  const third = phraseFor('TERCERA');
+  return (!fields.PRIMERA || (proof.test(first) && !previousMessage.test(first)))
+    && (!fields.SEGUNDA || (second.includes('?') && previousMessage.test(second) && second !== third))
+    && (!fields.TERCERA || (proof.test(third) && /\bpor favor\b/i.test(third) && third !== first));
+}
+
 async function draft(orgId, kind, fields, recent) {
   const instruction = instructions[kind];
   if (!instruction) throw new Error('Tipo de aviso desconocido.');
   const keys = Object.keys(fields);
   const system = 'Redacta un único aviso transaccional de Diez Ríos en español de Chile para WhatsApp. ' +
-    'Escribe una o dos frases naturales en primera persona plural, con redacción propia para esta ocasión. ' +
+    (kind === 'charge_reminder'
+      ? 'Escribe frases breves y naturales en primera persona plural, con redacción propia para esta ocasión. '
+      : 'Escribe una o dos frases naturales en primera persona plural, con redacción propia para esta ocasión. ') +
     'Usa solamente el hecho y la acción indicados. No inventes plazos, pagos, motivos, productos, enlaces, cifras ni promociones. ' +
     'Usa exactamente una vez cada marcador indicado, respetando las mayúsculas. NOMBRE es el nombre de pila; PEDIDO identifica la compra o las compras. FECHA identifica el día; TOTAL es el importe; ESCALA se reemplaza por «1 al 5» y PRODUCTO por el producto solicitado. ' +
     'Si no hay un marcador, omite ese dato. Devuelve solo el mensaje, sin comillas, notas ni etiquetas.';
@@ -73,13 +95,17 @@ async function draft(orgId, kind, fields, recent) {
     });
     const body = ai.responseText(response).replace(/\s+/g, ' ').trim();
     if (!body || body.length > 750 || /(?:https?:|www\.|[#\d$<>\[\]{}]|\b(?:undefined|null)\b)/i.test(body)) continue;
-    const tokens = body.match(/\b(?:NOMBRE|PEDIDO|FECHA|ESCALA|PRODUCTO|TOTAL)\b/g) || [];
+    const tokens = body.match(noticeMarkers) || [];
     if (tokens.length !== keys.length || !keys.every(k => tokens.includes(k))) continue;
     if (kind === 'delivery_consolidated' && /\b[Tt]u\s+PEDIDO\b/.test(body)) {
       rejected.push(body);
       continue;
     }
-    const message = body.replace(/\b(?:NOMBRE|PEDIDO|FECHA|ESCALA|PRODUCTO|TOTAL)\b/g, key => fields[key]);
+    if (kind === 'charge_reminder' && !respectsChargeStages(body, fields)) {
+      rejected.push(body);
+      continue;
+    }
+    const message = body.replace(noticeMarkers, key => fields[key]);
     if (!recent.has(wording(message)) && await reserveNoticeWording(orgId, body)) return message;
     rejected.push(body);
   }
