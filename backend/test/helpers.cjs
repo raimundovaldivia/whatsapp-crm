@@ -85,6 +85,7 @@ function load(file, deps = {}, extra = {}) {
       if (name.endsWith('/xl-welcome-pricing')) return require(path.join(root, 'src/services/xl-welcome-pricing.js'));
       if (name === '../utils/payment-breakdown') return require(path.join(root, 'src/utils/payment-breakdown.js'));
       if (name === '../utils/order-reference') return require(path.join(root, 'src/utils/order-reference.js'));
+      if (name.endsWith('/delivery-follow-up')) return load('src/services/delivery-follow-up.js', deps, extra);
       if (name === '../order-pricing') return require(path.join(root, 'src/services/order-pricing.js'));
       if (['../services/delivery-items','./delivery-items','../services/delivery-attempts','./delivery-attempts','../services/merge-conversations','../services/meta-events'].includes(name)) return load('src/services/' + name.split('/').at(-1) + '.js', deps, extra);
       if (name === '../services/driver-whatsapp') return { route: async () => null };

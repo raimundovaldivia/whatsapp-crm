@@ -20,6 +20,7 @@ const { paymentBreakdown } = require('../utils/payment-breakdown');
 const { recordRouteOutcome } = require('../services/delivery-attempts');
 const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
 const deliveryNotifications = require('../services/delivery-notifications');
+const deliveryFollowUp = require('../services/delivery-follow-up');
 const { resolveCustomerPhones } = require('../services/customer-identity');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
@@ -156,6 +157,7 @@ router.get('/', async (req, res) => {
       return {
         ...o,
         customer_name:    o.customer_name_resolved || o.customer_name,
+        delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
         items:            safeJSON(o.items, []),
         shipping_address: addr,
       };
@@ -356,7 +358,7 @@ router.get('/shopify', async (req, res) => {
     // La dirección guardada con el pedido incluye el departamento de esa entrega.
     // Los pedidos sin dirección pueden usar la ficha del contacto.
     const orders = rows.map(o => {
-      const result = { ...o };
+      const result = { ...o, delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o) };
       const location = shopifyAddress(o);
       result.shipping_address1 = location.address || o.contact_address1;
       result.shipping_city = location.city || o.contact_city;
@@ -650,6 +652,23 @@ router.post('/verify-charges', async (req, res) => {
     const results = await collection.reconcileCharges(req.orgId, selection, io);
     res.json({ success: true, results });
   } catch (err) { res.status(502).json({ success: false, error: err.message }); }
+});
+
+router.post('/delivery-follow-up', async (req, res) => {
+  const selection = req.body?.orders;
+  if (!deliveryFollowUp.validSelection(selection)) {
+    return res.status(400).json({ error: `Selecciona entre 1 y ${deliveryFollowUp.MAX_ORDERS} pedidos válidos.` });
+  }
+  try {
+    if (!await deliveryFollowUp.enabled(req.orgId)) {
+      return res.status(409).json({ error: 'El seguimiento con IA por Evolution no está disponible en esta tienda.' });
+    }
+    const results = await deliveryFollowUp.enqueue(req.orgId, selection, io);
+    res.json({ results });
+  } catch (error) {
+    console.error('[Orders/delivery-follow-up]', error.code || error.name);
+    res.status(500).json({ error: 'No se pudo preparar el seguimiento de entrega.' });
+  }
 });
 
 router.post('/send-charge', async (req, res) => {
