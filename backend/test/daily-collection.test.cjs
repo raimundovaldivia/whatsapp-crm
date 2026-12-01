@@ -59,4 +59,11 @@ test('el simulador nunca encola y el envío diario solo corre una vez y fuerza r
   assert.equal(sends[0][0], 7);
   assert.equal(sends[0][2].aiOnly, true);
   assert.equal(sends[0][2].dailyDay, '2026-12-01');
+
+  settings.set('daily_collection_latest_report', JSON.stringify({
+    day: '2026-12-01', mode: 'send', queued: 0, failed: 1,
+  }));
+  assert.equal((await job.run({ mode: 'send', now })).queued, 1);
+  assert.equal(await job.run({ mode: 'send', now }), null);
+  assert.equal(sends.length, 2);
 });
