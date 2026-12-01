@@ -168,7 +168,7 @@ test('the account returns the count for each order and a grouped message is coun
   assert.deepEqual(await counter(), { bot: 0, shopify: 1 });
   const proofIds = async () => {
     const report = await getAccounts(1, '2026-11');
-    return report.accounts.flatMap(account => account.orders.map(order => order.customer_reviewable_proof_id));
+    return Array.from(report.accounts).flatMap(account => Array.from(account.orders, order => order.customer_reviewable_proof_id));
   };
   await engine.exec(`
     INSERT INTO payment_proofs(id,organization_id,conversation_id,media_id,status)
