@@ -18,6 +18,15 @@ import * as ui from '../ui.js';
 import { alertOrderEditNotification } from '../utils/order-edit-notification.js';
 import { crmOrderLabel } from '../utils/order-reference.js';
 
+const MAX_DELIVERY_FOLLOW_UP_ORDERS = 20;
+const DELIVERY_FOLLOW_UP_ERRORS = {
+  ORDER_UNAVAILABLE: 'El pedido cambió o ya no admite seguimiento.',
+  NO_PHONE: 'El pedido no tiene un teléfono válido.',
+  AI_NOTICE_INVALID: 'La IA no pudo redactar un aviso válido.',
+  EVOLUTION_UNAVAILABLE: 'Evolution no está disponible para esta tienda.',
+  NOTICE_REQUIRES_REVIEW: 'Revisa el aviso anterior en el chat.',
+};
+
 // ─── Normalización ────────────────────────────────────────────────
 function normalizeChargePhone(value) {
   const digits = String(value || '').replace(/\D/g, '');
@@ -214,6 +223,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
   const [customDate,   setCustomDate]   = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [deliveryFilter, setDeliveryFilter] = useState('all');
+  const [sendingDeliveryFollowUp, setSendingDeliveryFollowUp] = useState(false);
+  const [deliveryFollowUpResults, setDeliveryFollowUpResults] = useState(null);
   const [page,         setPage]         = useState(1);
   const PAGE_SIZE = 50;
 
@@ -357,6 +369,11 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
   // Aplicar filtros
   let filtered = statusFilter === 'upcoming' ? allNormalized : filterByDate(allNormalized, dateFilter, customDate);
   filtered = filterBySource(filtered, sourceFilter);
+  if (deliveryFilter !== 'all') {
+    filtered = filtered.filter(({ raw: { delivery_follow_up: delivery } }) =>
+      deliveryFilter === 'issues' ? delivery?.repeated || delivery?.pending : delivery?.[deliveryFilter]
+    );
+  }
   if (statusFilter !== 'all') {
     filtered = filtered.filter(o => {
       // Estado CRM unificado: bot usa botStatus, Shopify usa crmStatus
@@ -427,6 +444,23 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
   const allSelected = filtered.length > 0 && filtered.every(o => selected.has(o._key));
 
   const getSelOrders = () => filtered.filter(o => selected.has(o._key));
+  const followUpOrders = getSelOrders().filter(o => o.raw.delivery_follow_up?.canSend);
+
+  const sendDeliveryFollowUp = async () => {
+    if (sendingDeliveryFollowUp || !followUpOrders.length || followUpOrders.length > MAX_DELIVERY_FOLLOW_UP_ORDERS) return;
+    const orders = followUpOrders.map(({ source, rawId }) => ({ source, id: String(rawId) }));
+    if (!window.confirm(`¿Encolar un seguimiento de entrega por WhatsApp para los clientes de ${orders.length} pedidos seleccionados? La IA redactará un aviso por cliente.`)) return;
+    setSendingDeliveryFollowUp(true);
+    setDeliveryFollowUpResults(null);
+    try {
+      const { data } = await api.post('/orders/delivery-follow-up', { orders }, { timeout: 180000 });
+      setDeliveryFollowUpResults({ entries: data.results });
+    } catch (error) {
+      setDeliveryFollowUpResults({ error: error.response?.data?.error || 'No se pudo obtener el resultado. Revisa los chats antes de repetir el envío.' });
+    } finally {
+      setSendingDeliveryFollowUp(false);
+    }
+  };
 
   // Aplicar cambio masivo de estado
   const handleBulkApply = async () => {
@@ -1157,6 +1191,20 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
           ))}
         </div>
 
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13, color: colors.textSecondary }}>
+          Seguimiento de entrega
+          <select value={deliveryFilter} onChange={e => {
+            setDeliveryFilter(e.target.value);
+            setPage(1);
+            setSelected(new Set());
+          }} style={{ padding: '6px 10px', borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.bgPanel, color: colors.textPrimary }}>
+            <option value="all">Todos los pedidos</option>
+            <option value="issues">Pendientes o con dos o más salidas</option>
+            <option value="repeated">Dos o más salidas a reparto</option>
+            <option value="pending">Entrega pendiente tras una incidencia</option>
+          </select>
+        </label>
+
         {/* Barra de selección masiva */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <button onClick={allSelected ? deselectAll : selectAll}
@@ -1169,6 +1217,18 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
             <>
               <span style={{ fontSize: '12px', color: colors.textSecondary }}>{selected.size} seleccionada{selected.size !== 1 ? 's' : ''}</span>
               <button onClick={deselectAll} style={{ background: 'none', border: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '12px', textDecoration: 'underline' }}>Limpiar</button>
+              {followUpOrders.length > 0 && (
+                <>
+                  <button type="button" onClick={sendDeliveryFollowUp}
+                    disabled={sendingDeliveryFollowUp || followUpOrders.length > MAX_DELIVERY_FOLLOW_UP_ORDERS}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderRadius: 8, border: `1px solid ${colors.border}`, background: colors.bgHover, color: colors.textPrimary }}>
+                    <Send size={14} />
+                    {sendingDeliveryFollowUp ? 'Redactando avisos…' : `Enviar seguimiento con IA (${followUpOrders.length})`}
+                  </button>
+                  {followUpOrders.length > MAX_DELIVERY_FOLLOW_UP_ORDERS &&
+                    <span style={{ fontSize: 12, color: colors.warning }}>Selecciona hasta {MAX_DELIVERY_FOLLOW_UP_ORDERS} pedidos por envío.</span>}
+                </>
+              )}
               <div style={{ width: 1, height: 20, backgroundColor: colors.border }} />
               <select value={bulkStatus} onChange={e => setBulkStatus(e.target.value)}
                 style={{ padding: '6px 10px', borderRadius: '8px', border: `1px solid ${colors.border}`, backgroundColor: colors.bgHover, color: colors.textPrimary, fontSize: '12px', cursor: 'pointer' }}>
@@ -1203,11 +1263,23 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
         </div>
 
         {returnOrder && <div style={{position:'fixed',inset:0,zIndex:100,background:'#0009',display:'flex',justifyContent:'center',padding:24}}><div style={{background:colors.bgPanel,width:'min(900px,100%)',borderRadius:14,overflow:'hidden',display:'flex',flexDirection:'column'}}><button onClick={()=>setReturnOrder(null)} style={{alignSelf:'end',padding:12,cursor:'pointer'}}>Cerrar</button><ReturnsPanel colors={colors} order={returnOrder}/></div></div>}
+        {deliveryFollowUpResults && (
+          <div role="status" style={{ padding: 12, border: `1px solid ${colors.border}`, borderRadius: 8, color: colors.textPrimary, fontSize: 13 }}>
+            {deliveryFollowUpResults.error || (
+              <>
+                <div>{deliveryFollowUpResults.entries.filter(result => result.queued).length} en cola · {deliveryFollowUpResults.entries.filter(result => result.sent).length} ya enviados</div>
+                {deliveryFollowUpResults.entries.filter(result => result.reason).map(({ label, reason }, index) => (
+                  <div key={index} style={{ color: colors.warning }}>{label} · {DELIVERY_FOLLOW_UP_ERRORS[reason] || 'No se pudo preparar el aviso.'}</div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
         {/* Lista unificada */}
         {loading ? (
           <EmptyMsg icon={<Package size={40} />} text="Cargando pedidos..." />
         ) : filtered.length === 0 ? (
-          <EmptyMsg icon={<ShoppingBag size={40} />} text="Sin pedidos en este rango" sub="Prueba cambiando los filtros de fecha o fuente" />
+          <EmptyMsg icon={<ShoppingBag size={40} />} text="Sin pedidos para estos filtros" sub="Prueba cambiando los filtros de pedidos" />
         ) : (
           <>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -1230,6 +1302,14 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
                       onAddressUpdated={load}
                     />}
                   <button onClick={()=>setReturnOrder(order)} style={{background:'none',border:0,color:colors.textSecondary,cursor:'pointer',padding:8}}>↩ Registrar devolución o cambio</button>
+                  {(order.raw.delivery_follow_up?.repeated || order.raw.delivery_follow_up?.pending) && (
+                    <span style={{ color: colors.warning, fontSize: 12, marginLeft: 8 }}>
+                      {[
+                        order.raw.delivery_follow_up.repeated && `${order.raw.dispatch_count} salidas a reparto`,
+                        order.raw.delivery_follow_up.pending && 'Entrega pendiente',
+                      ].filter(Boolean).join(' · ')}
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
