@@ -58,6 +58,7 @@ async function run({ io = null, now = new Date(), mode = process.env.RESEL_DAILY
         }
       }
     }
+    await db.setSetting(orgId, 'daily_collection_latest_report', JSON.stringify(result));
     await db.setSetting(orgId, setting, day);
     console.info('[DailyCollection]', JSON.stringify(result));
     return result;

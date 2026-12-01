@@ -22,7 +22,7 @@ async function getAccounts(orgId, month) {
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
-  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders] = await Promise.all([
+  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult] = await Promise.all([
     pool.query(
       `SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
               COALESCE(NULLIF(o.customer_name,''), c.contact_name, 'Cliente') AS customer_name,
@@ -116,6 +116,7 @@ async function getAccounts(orgId, month) {
     ),
     getCustomerReviewableProofs(orgId, pool),
     getPendingCharges(orgId, {}, { pool, collectionOnly: true }),
+    pool.query("SELECT value FROM settings WHERE organization_id=$1 AND key='daily_collection_latest_report'", [orgId]),
   ]);
   const collectionStates = new Map(collectionOrders.map(order => [
     `${order.source}:${order.id}`,
@@ -222,8 +223,10 @@ async function getAccounts(orgId, month) {
   }
   result.sort((a, b) => b.closing_balance - a.closing_balance || a.customer_name.localeCompare(b.customer_name));
   const monthlyOrders = monthlyOrdersResult.rows[0] || {};
+  let dailyCollection = null;
+  try { dailyCollection = JSON.parse(reportResult.rows[0]?.value || 'null'); } catch {}
   return {
-    month: bounds.key, openingDate: OPENING_DATE, accounts: result,
+    month: bounds.key, openingDate: OPENING_DATE, accounts: result, dailyCollection,
     summary: {
       customers: result.length,
       debtors: result.filter(a => a.closing_balance > 0).length,

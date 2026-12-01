@@ -389,6 +389,12 @@ export default function PaymentAccountsPanel() {
         <CalendarDays size={13} /> Saldo inicial establecido en $0 al 1 de septiembre de 2026. Cada cierre pendiente pasa como saldo inicial del mes siguiente.
       </div>
 
+      {data?.dailyCollection && <p style={{ color: colors.textSecondary, fontSize: 13, margin: '8px 0 12px' }}>
+        <strong>{data.dailyCollection.mode === 'preview' ? 'Simulación de cobranza diaria' : 'Última cobranza diaria'}</strong>
+        {' · '}{data.dailyCollection.day}{' · '}{data.dailyCollection.customers} clientes y {data.dailyCollection.orders} pedidos elegibles
+        {' · '}{data.dailyCollection.queued} avisos en cola
+        {data.dailyCollection.failed > 0 && ` · ${data.dailyCollection.failed} con error`}
+      </p>}
       {data?.summary && <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))', gap:'9px', marginBottom:'15px' }}>
         {card('Total pedidos del mes', CLP(data.summary.order_total), colors.info, `${data.summary.orders} pedidos creados`) }
         {card('Por cobrar al cierre', CLP(data.summary.receivable), colors.amber, `${data.summary.debtors} cuentas con deuda`)}
