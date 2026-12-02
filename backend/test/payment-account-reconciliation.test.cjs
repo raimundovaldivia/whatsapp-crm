@@ -56,6 +56,52 @@ test('account orders carry the latest confirmed delivery from their own store an
   });
 });
 
+test('account conversations prefer the linked chat and only fall back to a populated chat in the same store', async t => {
+  const { engine, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','a'), (2,'B','b');
+    INSERT INTO whatsapp_channels(id,organization_id,name,evolution_api_url,evolution_instance,webhook_token)
+      VALUES (1,1,'Canal A','https://example.test','a','test-a'), (2,1,'Canal B','https://example.test','b','test-b');
+    INSERT INTO conversations(id,organization_id,phone_number,updated_at,whatsapp_channel_id)
+      VALUES (11,1,'56912345678','2026-11-01',NULL), (12,1,'56912345678','2026-11-03',1),
+             (13,1,'56912345678','2026-11-04',2), (14,2,'56912345678','2026-11-05',NULL);
+    INSERT INTO messages(conversation_id,direction,content) VALUES (11,'inbound','Pago'), (12,'inbound','Hola'), (14,'inbound','Otra tienda');
+    INSERT INTO orders(id,organization_id,conversation_id,customer_phone,items,total_price,status,payment_method,created_at,delivered_at)
+      VALUES (21,1,11,'+56 9 1234 5678','[]',10000,'entregado','transferencia','2026-11-01','2026-11-22'),
+             (22,1,14,'56912345677','[]',15000,'entregado','transferencia','2026-11-01','2026-11-22');
+    INSERT INTO shopify_orders(organization_id,shopify_order_id,customer_phone,total_price,crm_status,financial_status,
+                               payment_method,shopify_created_at,delivered_at)
+      VALUES (1,'21','9 1234 5678',8000,'entregado','pending','transferencia','2026-11-01','2026-11-22');
+  `);
+  const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
+  const { accounts } = await getAccounts(1, '2026-11');
+  const conversations = Object.fromEntries(accounts.flatMap(account =>
+    account.orders.map(order => [`${order.source}:${order.id}`, order.conversation_id])
+  ));
+  assert.deepEqual(conversations, { 'bot:21': 11, 'bot:22': null, 'shopify:21': 12 });
+});
+
+test('conversation preview uses the store scope and leaves unread state unchanged', async () => {
+  const messages = [{ id: 1, content: 'Hola' }];
+  const router = load('src/routes/conversations.js', {
+    '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    '../db/database': {
+      getConversationById: async (id, org) => id === 11 && org === 1 ? { id } : null,
+      getMessagesByConversation: async id => { assert.equal(id, 11); return messages; },
+      markConversationAsRead: async () => { assert.fail('Preview must leave conversation unread state unchanged'); },
+    },
+  });
+  const preview = handler(router, 'get', '/:id/messages');
+  const own = response();
+  await preview({ orgId: 1, params: { id: '11' }, query: { preview: '1' } }, own);
+  assert.equal(own.body.success, true);
+  assert.equal(own.body.data.messages, messages);
+  const foreign = response();
+  await preview({ orgId: 2, params: { id: '11' }, query: { preview: '1' } }, foreign);
+  assert.equal(foreign.code, 404);
+});
+
 test('collection blocks purchase at each entry point until all notified debts are verified', async t => {
   const { engine, db, query } = await database();
   t.after(() => engine.close());

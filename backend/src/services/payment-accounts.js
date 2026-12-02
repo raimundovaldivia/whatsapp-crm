@@ -45,7 +45,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
   const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes] = await Promise.all([
     pool.query(
-      `SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
+      `WITH account_orders AS (
+       SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
               COALESCE(NULLIF(o.customer_name,''), c.contact_name, 'Cliente') AS customer_name,
               COALESCE(NULLIF(o.customer_phone,''), c.phone_number) AS phone,
               COALESCE(ct.client_type, 'personal') AS client_type,
@@ -59,9 +60,10 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
               o.status, o.payment_method,
               COALESCE(o.delivered_at, o.created_at) AS charge_date,
               o.payment_marked_at AS payment_date,
-              COALESCE(o.charge_request_count, 0) AS charge_request_count
+              COALESCE(o.charge_request_count, 0) AS charge_request_count,
+              c.id AS linked_conversation_id
          FROM orders o
-         LEFT JOIN conversations c ON c.id=o.conversation_id
+         LEFT JOIN conversations c ON c.id=o.conversation_id AND c.organization_id=o.organization_id
          LEFT JOIN LATERAL (
            SELECT client_type FROM contacts co
             WHERE co.organization_id=o.organization_id
@@ -86,7 +88,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
                    ELSE 0 END,
               s.financial_status,
               s.payment_method, COALESCE(s.delivered_at,s.shopify_created_at,s.synced_at), s.payment_marked_at,
-              COALESCE(s.charge_request_count, 0)
+              COALESCE(s.charge_request_count, 0), NULL::integer
          FROM shopify_orders s
          LEFT JOIN LATERAL (
            SELECT client_type FROM contacts co
@@ -98,7 +100,21 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
           AND s.payment_method IN ('efectivo','transferencia','mixto')
           AND s.total_price::numeric > 0
           AND (s.delivered_at IS NOT NULL OR s.crm_status='entregado' OR UPPER(COALESCE(s.financial_status,''))='PAID')
-          AND s.shopify_created_at >= $2::date`,
+          AND s.shopify_created_at >= $2::date
+       )
+       SELECT account_orders.*,
+              COALESCE(linked_conversation_id, (
+                SELECT c.id FROM conversations c
+                 WHERE c.organization_id=$1
+                   AND c.phone_number = CASE WHEN phone_digits ~ '^9[0-9]{8}$'
+                     THEN '56' || phone_digits ELSE NULLIF(phone_digits, '') END
+                   AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=c.id)
+                 ORDER BY c.updated_at DESC NULLS LAST, c.id DESC LIMIT 1
+              )) AS conversation_id
+         FROM account_orders
+         CROSS JOIN LATERAL (
+           SELECT regexp_replace(split_part(split_part(phone, '@', 1), ':', 1), '[^0-9]', '', 'g') AS phone_digits
+         ) normalized_phone`,
       [orgId, OPENING_DATE]
     ),
     pool.query(
@@ -188,6 +204,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
     const route = routes?.get(`${row.source}_${row.id}`);
     accounts.get(key).orders.push({
       source: row.source, id: row.id, label: row.label, amount, status: row.status,
+      conversation_id: row.conversation_id, customer_phone: row.phone || null,
       ...(routes && { delivery_route: route ? { id: route.id, name: route.name, day: route.day } : null }),
       payment_method: row.payment_method, cash_amount: cashAmount, transfer_amount: transferAmount,
       paid_amount: paidAmount, balance, charge_date: chargeDate,

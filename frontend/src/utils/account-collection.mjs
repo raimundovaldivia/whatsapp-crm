@@ -12,7 +12,7 @@ export function collectionOrders(accounts, month, { query = '', onlyDebtors = fa
     const beforeClose = value => value && new Date(value).getTime() < end;
     const payments = (beforeClose(order.cash_payment_date) ? Number(order.cash_amount) || 0 : 0)
       + (beforeClose(order.transfer_payment_date) ? Number(order.transfer_amount) || 0 : 0);
-    return { ...order, customer_name: account.customer_name, customer_phone: account.customer_phone,
+    return { ...order, customer_name: account.customer_name, customer_phone: order.customer_phone || account.customer_phone,
       account_key: account.key, date: collectionDate(order.charge_date),
       closing_paid: payments, closing_due: Math.max(0, Number(order.amount) - payments) };
   })).filter(order => {
