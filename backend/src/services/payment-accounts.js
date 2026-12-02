@@ -18,11 +18,32 @@ function monthBounds(value) {
 
 function inRange(date, start, end) { return date && date >= start && date < end; }
 
-async function getAccounts(orgId, month) {
+async function getDeliveredRoutes(pool, orgId) {
+  const { rows } = await pool.query(
+    `SELECT r.id, r.name, stop.key, r.stop_times ->> stop.key AS stop_time,
+            COALESCE(r.completed_at, r.sent_at, r.created_at) AS fallback_time
+       FROM delivery_routes r
+       CROSS JOIN LATERAL jsonb_each_text(r.stop_statuses) AS stop
+      WHERE r.organization_id=$1 AND r.status <> 'draft'
+        AND stop.value IN ('entregado', 'partial')
+      ORDER BY r.id DESC`, [orgId]
+  );
+  const chileDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Santiago' });
+  const routes = new Map();
+  for (const row of rows) {
+    const at = asDate(row.stop_time) || asDate(row.fallback_time);
+    // Keep one delivery per order so a repeated stop can't duplicate the balance.
+    if (!at || (routes.has(row.key) && routes.get(row.key).at >= at)) continue;
+    routes.set(row.key, { id: row.id, name: row.name, day: chileDate.format(at), at });
+  }
+  return routes;
+}
+
+async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {}) {
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
-  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult] = await Promise.all([
+  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes] = await Promise.all([
     pool.query(
       `SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
               COALESCE(NULLIF(o.customer_name,''), c.contact_name, 'Cliente') AS customer_name,
@@ -117,6 +138,7 @@ async function getAccounts(orgId, month) {
     getCustomerReviewableProofs(orgId, pool),
     getPendingCharges(orgId, {}, { pool, collectionOnly: true }),
     pool.query("SELECT value FROM settings WHERE organization_id=$1 AND key='daily_collection_latest_report'", [orgId]),
+    includeDeliveryRoutes ? getDeliveredRoutes(pool, orgId) : null,
   ]);
   const collectionStates = new Map(collectionOrders.map(order => [
     `${order.source}:${order.id}`,
@@ -163,8 +185,10 @@ async function getAccounts(orgId, month) {
       key, customer_name: row.customer_name || 'Cliente', customer_phone: row.phone || null,
       client_type: row.client_type === 'empresa' ? 'empresa' : 'personal', orders: [],
     });
+    const route = routes?.get(`${row.source}_${row.id}`);
     accounts.get(key).orders.push({
       source: row.source, id: row.id, label: row.label, amount, status: row.status,
+      ...(routes && { delivery_route: route ? { id: route.id, name: route.name, day: route.day } : null }),
       payment_method: row.payment_method, cash_amount: cashAmount, transfer_amount: transferAmount,
       paid_amount: paidAmount, balance, charge_date: chargeDate,
       charge_request_count: Number(row.charge_request_count) || 0,
@@ -227,6 +251,7 @@ async function getAccounts(orgId, month) {
   try { dailyCollection = JSON.parse(reportResult.rows[0]?.value || 'null'); } catch {}
   return {
     month: bounds.key, openingDate: OPENING_DATE, accounts: result, dailyCollection,
+    delivery_routes_available: includeDeliveryRoutes,
     summary: {
       customers: result.length,
       debtors: result.filter(a => a.closing_balance > 0).length,

@@ -20,6 +20,42 @@ async function database() {
   return { engine, query, db };
 }
 
+test('account orders carry the latest confirmed delivery from their own store and source', async t => {
+  const { engine, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','a'), (2,'B','b');
+    INSERT INTO orders(id,organization_id,items,total_price,status,payment_method,created_at,delivered_at)
+      VALUES(21,1,'[]',10000,'entregado','transferencia','2026-11-01','2026-11-22'),
+            (22,1,'[]',15000,'entregado','transferencia','2026-11-01','2026-11-22');
+    INSERT INTO shopify_orders(organization_id,shopify_order_id,total_price,crm_status,financial_status,
+                               payment_method,shopify_created_at,delivered_at)
+      VALUES(1,'21',8000,'entregado','pending','transferencia','2026-11-01','2026-11-22');
+    INSERT INTO delivery_routes(id,organization_id,name,status,completed_at,stop_statuses,stop_times)
+      VALUES
+        (75,1,'Norte','completed','2026-11-22T22:00:00Z','{"bot_21":"entregado"}','{"bot_21":"2026-11-22T02:00:00Z"}'),
+        (76,1,'Sur','completed','2026-11-22T22:00:00Z','{"bot_21":"partial"}','{"bot_21":"2026-11-20T15:00:00Z"}'),
+        (77,1,'Centro','completed','2026-11-22T22:00:00Z','{"shopify_21":"entregado","bot_22":"not_delivered"}','{}'),
+        (78,2,'Otra empresa','completed','2026-11-24T10:00:00Z','{"bot_21":"entregado","bot_22":"entregado"}','{}'),
+        (79,1,'Intento posterior','completed','2026-11-25T10:00:00Z','{"bot_21":"postponed"}','{}');
+  `);
+  const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
+  const normal = await getAccounts(1, '2026-11');
+  assert.equal(normal.delivery_routes_available, false);
+  assert.ok(normal.accounts.every(account => account.orders.every(order => !Object.hasOwn(order, 'delivery_route'))));
+  const routed = await getAccounts(1, '2026-11', { includeDeliveryRoutes: true });
+  assert.equal(routed.delivery_routes_available, true);
+  assert.deepEqual(routed.summary, normal.summary);
+  const orders = Object.fromEntries(routed.accounts.flatMap(account =>
+    account.orders.map(order => [`${order.source}:${order.id}`, order.delivery_route])
+  ));
+  assert.deepEqual(JSON.parse(JSON.stringify(orders)), {
+    'bot:21': { id: 75, name: 'Norte', day: '2026-11-21' },
+    'bot:22': null,
+    'shopify:21': { id: 77, name: 'Centro', day: '2026-11-22' },
+  });
+});
+
 test('collection blocks purchase at each entry point until all notified debts are verified', async t => {
   const { engine, db, query } = await database();
   t.after(() => engine.close());
