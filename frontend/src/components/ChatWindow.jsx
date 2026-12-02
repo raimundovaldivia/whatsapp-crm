@@ -1165,6 +1165,14 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     </select>
   );
 
+  const agentToggle = (
+    <AgentToggle
+      mode={conversation.agent_mode}
+      onToggle={() => onToggleAgentMode(conversation.id, conversation.agent_mode, conversation.agent_mode === 'human' ? 'ai' : 'human')}
+      isMobile={isMobile}
+    />
+  );
+
   return (
     <div
       onDragEnter={handleDragEnter}
@@ -1204,7 +1212,9 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         backgroundColor: colors.bgPanel,
         position: isMobile ? 'sticky' : 'relative',
         top: 0,
-        display: 'flex',
+        display: isMobile ? 'flex' : 'grid',
+        gridTemplateColumns: isMobile ? undefined : 'minmax(0, 1fr) auto',
+        gap: isMobile ? undefined : '8px 16px',
         alignItems: 'center',
         justifyContent: 'space-between',
         borderBottom: `1px solid ${colors.border}`,
@@ -1212,7 +1222,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         zIndex: 10,
         flexShrink: 0,
       }}>
-        {/* Left: back + avatar + contact info */}
+        {/* Contact information */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
           {isMobile && onBack && (
             <button onClick={onBack} aria-label="Volver a todos los chats" title="Volver a todos los chats" style={{
@@ -1270,8 +1280,65 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
           </div>
         </div>
 
-        {/* Right: action buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '6px' : '8px', flexShrink: 0, position: 'relative' }}>
+        {!isMobile && agentToggle}
+
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: isMobile ? '6px' : '8px',
+          flexShrink: 0,
+          position: 'relative',
+          gridColumn: isMobile ? undefined : '1 / -1',
+          flexWrap: isMobile ? 'nowrap' : 'wrap',
+          whiteSpace: isMobile ? undefined : 'nowrap',
+        }}>
+          <button
+            onClick={openOrderModal}
+            title="Crear orden"
+            style={{
+              backgroundColor: 'transparent',
+              border: `1px solid ${colors.borderStrong}`,
+              borderRadius: '6px', padding: isMobile ? '5px' : '5px 8px',
+              color: colors.green,
+              cursor: 'pointer',
+              display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: '4px',
+              fontSize: '11px', transition: 'all 0.15s',
+            }}
+          >
+            <ShoppingCart size={13} />
+            {!isMobile && 'Nueva orden'}
+          </button>
+          <button
+            onClick={openPaymentOptions}
+            title="Enviar opciones de pago"
+            style={{
+              backgroundColor: 'transparent',
+              border: `1px solid ${colors.borderStrong}`,
+              borderRadius: '6px', padding: isMobile ? '5px' : '5px 8px',
+              color: colors.green,
+              cursor: 'pointer',
+              display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: '4px',
+              fontSize: '11px', transition: 'all 0.15s',
+            }}
+          >
+            <CircleDollarSign size={13} />
+            {!isMobile && 'Pago'}
+          </button>
+          {!isMobile && showPromotionAction && (
+            <button
+              type="button"
+              title="Precios promocionales"
+              onClick={() => setShowPromotionalPricing(true)}
+              style={{
+                background: 'transparent', border: `1px solid ${colors.borderStrong}`,
+                borderRadius: '6px', padding: '5px 8px', color: colors.green,
+                cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px',
+              }}
+            >
+              <Tag size={13} />
+              Promoción
+            </button>
+          )}
           <button
             onClick={handleTogglePin}
             disabled={pinSaving}
@@ -1304,72 +1371,6 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
           >
             <StickyNote size={13} />
             Nota
-          </button>
-          {isDevUser && (
-            <button
-              onClick={handleDeleteMessages}
-              disabled={deleting}
-              title={deleting ? 'Borrando...' : 'Borrar todos los mensajes'}
-              style={{
-                backgroundColor: 'transparent',
-                border: `1px solid ${colors.borderStrong}`,
-                borderRadius: '6px', padding: isMobile ? '5px' : '5px 8px',
-                color: deleting ? colors.textMuted : colors.red,
-                cursor: deleting ? 'not-allowed' : 'pointer',
-                display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: '4px',
-                fontSize: '11px', transition: 'all 0.15s',
-              }}
-            >
-              <Trash2 size={13} />
-              {!isMobile && (deleting ? 'Borrando...' : 'Reset chat')}
-            </button>
-          )}
-          {!isMobile && showPromotionAction && (
-            <button
-              type="button"
-              title="Precios promocionales"
-              onClick={() => setShowPromotionalPricing(true)}
-              style={{
-                background: 'transparent', border: `1px solid ${colors.borderStrong}`,
-                borderRadius: '6px', padding: '5px 8px', color: colors.green,
-                cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px',
-              }}
-            >
-              <Tag size={13} />
-              Promoción
-            </button>
-          )}
-          <button
-            onClick={openOrderModal}
-            title="Crear orden"
-            style={{
-              backgroundColor: 'transparent',
-              border: `1px solid ${colors.borderStrong}`,
-              borderRadius: '6px', padding: isMobile ? '5px' : '5px 8px',
-              color: colors.green,
-              cursor: 'pointer',
-              display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: '4px',
-              fontSize: '11px', transition: 'all 0.15s',
-            }}
-          >
-            <ShoppingCart size={13} />
-            {!isMobile && 'Nueva orden'}
-          </button>
-          <button
-            onClick={openPaymentOptions}
-            title="Enviar opciones de pago"
-            style={{
-              backgroundColor: 'transparent',
-              border: `1px solid ${colors.borderStrong}`,
-              borderRadius: '6px', padding: isMobile ? '5px' : '5px 8px',
-              color: colors.green,
-              cursor: 'pointer',
-              display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: '4px',
-              fontSize: '11px', transition: 'all 0.15s',
-            }}
-          >
-            <CircleDollarSign size={13} />
-            {!isMobile && 'Pago'}
           </button>
           {!conversation.whatsapp_channel_id && <button
             onClick={openTemplateModal}
@@ -1460,11 +1461,26 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             <BarChart2 size={13} />
             {!isMobile && 'Analizar'}
           </button>
-          <AgentToggle
-            mode={conversation.agent_mode}
-            onToggle={() => onToggleAgentMode(conversation.id, conversation.agent_mode, conversation.agent_mode === 'human' ? 'ai' : 'human')}
-            isMobile={isMobile}
-          />
+          {isDevUser && (
+            <button
+              onClick={handleDeleteMessages}
+              disabled={deleting}
+              title={deleting ? 'Borrando...' : 'Borrar todos los mensajes'}
+              style={{
+                backgroundColor: 'transparent',
+                border: `1px solid ${colors.borderStrong}`,
+                borderRadius: '6px', padding: isMobile ? '5px' : '5px 8px',
+                color: deleting ? colors.textMuted : colors.red,
+                cursor: deleting ? 'not-allowed' : 'pointer',
+                display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: '4px',
+                fontSize: '11px', transition: 'all 0.15s',
+              }}
+            >
+              <Trash2 size={13} />
+              {!isMobile && (deleting ? 'Borrando...' : 'Reset chat')}
+            </button>
+          )}
+          {isMobile && agentToggle}
           {isMobile && (
             <>
               {mobileActionsOpen && (
