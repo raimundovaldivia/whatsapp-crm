@@ -158,6 +158,7 @@ router.get('/:id/messages', async (req, res) => {
     const conv = await db.getConversationById(parseInt(req.params.id), req.orgId);
     if (!conv) return res.status(404).json({ success: false, error: 'No encontrada' });
     let messages = await db.getMessagesByConversation(conv.id, parseInt(req.query.limit) || 50);
+    if (req.query.preview === '1') return res.json({ success: true, data: { conversation: conv, messages } });
     const wc = await outboundConfig(req.orgId, conv);
     const recovered = await reconcilePendingMessages(req.orgId, messages, wc).catch(err => {
       console.warn(`[Conv] No se pudieron verificar estados pendientes del chat ${conv.id}:`, err.message);

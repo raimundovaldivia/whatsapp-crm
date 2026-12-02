@@ -194,24 +194,44 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
   const [exportingDispatch, setExportingDispatch] = useState(false);
 
   // Drawer de conversación
-  const [convDrawer,     setConvDrawer]     = useState(null); // { convId, name, phone }
+  const [convDrawer,     setConvDrawer]     = useState(null);
   const [drawerMsgs,     setDrawerMsgs]     = useState([]);
   const [drawerLoading,  setDrawerLoading]  = useState(false);
+  const [drawerError,    setDrawerError]    = useState(false);
+  const drawerRequestRef = useRef(0);
   const drawerEndRef = useRef(null);
 
-  const openConvDrawer = useCallback(async (convId, name, phone) => {
+  const closeConvDrawer = useCallback(() => {
+    drawerRequestRef.current += 1;
+    setConvDrawer(null);
+  }, []);
+
+  const openConvDrawer = useCallback(async (convId, name, phone, orderLabel) => {
     if (!convId) return;
-    setConvDrawer({ convId, name, phone });
+    const requestId = ++drawerRequestRef.current;
+    setConvDrawer({ convId, name, phone, orderLabel });
     setDrawerMsgs([]);
+    setDrawerError(false);
     setDrawerLoading(true);
     try {
-      const data = await conversationsAPI.getMessages(convId);
+      const data = await conversationsAPI.getMessages(convId, { preview: paymentsMode });
+      if (requestId !== drawerRequestRef.current) return;
       // getMessages devuelve { conversation, messages } — extraer solo el array
       const msgs = Array.isArray(data) ? data : (data?.messages || []);
       setDrawerMsgs(msgs);
-    } catch { setDrawerMsgs([]); }
-    finally { setDrawerLoading(false); }
-  }, []);
+    } catch {
+      if (requestId === drawerRequestRef.current) setDrawerError(true);
+    } finally {
+      if (requestId === drawerRequestRef.current) setDrawerLoading(false);
+    }
+  }, [paymentsMode]);
+
+  useEffect(() => {
+    if (!convDrawer) return;
+    const closeOnEscape = event => { if (event.key === 'Escape') closeConvDrawer(); };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [convDrawer, closeConvDrawer]);
 
   useEffect(() => {
     if (drawerMsgs.length) drawerEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -664,7 +684,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
       </div>
 
       {activeTab === 'proofs' && <PaymentProofsPanel onOpenConversation={onSelectConversation} onProofUpdated={loadCharges} />}
-      {activeTab === 'accounts' && <PaymentAccountsPanel />}
+      {activeTab === 'accounts' && <PaymentAccountsPanel onOpenConversation={openConvDrawer} />}
 
       {/* ── Vista Agendados ── */}
       {activeTab === 'recon' && <ConciliacionPanel colors={colors} />}
@@ -1354,11 +1374,11 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
     {convDrawer && (
       <div style={{ position: 'fixed', inset: 0, zIndex: 500, display: 'flex', pointerEvents: 'none' }}>
         {/* Overlay semitransparente */}
-        <div onClick={() => setConvDrawer(null)}
+        <div onClick={closeConvDrawer}
           style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.35)', pointerEvents: 'all' }} />
 
         {/* Panel */}
-        <div style={{ width: '420px', maxWidth: '92vw', backgroundColor: colors.bgPanel, borderLeft: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', pointerEvents: 'all', boxShadow: '-8px 0 32px rgba(0,0,0,0.4)' }}>
+        <div role="dialog" aria-modal="true" aria-label="Chat con el cliente" style={{ width: '420px', maxWidth: '92vw', backgroundColor: colors.bgPanel, borderLeft: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', pointerEvents: 'all', boxShadow: '-8px 0 32px rgba(0,0,0,0.4)' }}>
           {/* Header */}
           <div style={{ padding: '14px 18px', borderBottom: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', gap: '10px' }}>
             <MessageSquare size={16} color={colors.green} />
@@ -1366,9 +1386,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
               <div style={{ color: colors.textPrimary, fontWeight: 700, fontSize: '14px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {convDrawer.name || convDrawer.phone}
               </div>
-              <div style={{ color: colors.textSecondary, fontSize: '11px' }}>{convDrawer.phone}</div>
+              <div style={{ color: colors.textSecondary, fontSize: '11px' }}>{[convDrawer.phone, convDrawer.orderLabel].filter(Boolean).join(' · ')}</div>
             </div>
-            <button onClick={() => setConvDrawer(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: colors.textSecondary, padding: '4px' }}>
+            <button type="button" aria-label="Cerrar chat" onClick={closeConvDrawer} style={{ background: 'none', border: 'none', cursor: 'pointer', color: colors.textSecondary, padding: '4px' }}>
               <X size={18} />
             </button>
           </div>
@@ -1377,6 +1397,10 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
           <div style={{ flex: 1, overflowY: 'auto', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {drawerLoading ? (
               <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>Cargando...</div>
+            ) : drawerError ? (
+              <div role="alert" style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>
+                No se pudo cargar el chat. <button type="button" onClick={() => openConvDrawer(convDrawer.convId, convDrawer.name, convDrawer.phone, convDrawer.orderLabel)}>Reintentar</button>
+              </div>
             ) : drawerMsgs.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>Sin mensajes</div>
             ) : drawerMsgs.map((msg, i) => {

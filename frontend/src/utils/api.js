@@ -31,7 +31,10 @@ export const setupAPI = {
 export const conversationsAPI = {
   getAll: () => api.get('/conversations', { timeout: 30000 }).then(r => r.data.data),
   getByPhone: (phone) => api.get('/conversations/search-by-phone', { params: { phone } }).then(r => r.data.conversations || []),
-  getMessages: (id) => api.get(`/conversations/${id}/messages`, { timeout: 30000 }).then(r => r.data.data),
+  getMessages: (id, { preview = false } = {}) => api.get(`/conversations/${id}/messages`, {
+    timeout: 30000,
+    params: preview ? { preview: 1 } : undefined,
+  }).then(r => r.data.data),
   sendMessage: (id, text) => api.post(`/conversations/${id}/messages`, { text }).then(r => r.data.data),
   sendQueuedReply: (id, messageId) => api.post(`/conversations/${id}/messages/${messageId}/send-now`).then(r => r.data.data),
   cancelQueuedMessage: (id, messageId) => api.delete(`/conversations/${id}/messages/${messageId}/queue`).then(r => r.data.data),

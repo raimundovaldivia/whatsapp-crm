@@ -67,7 +67,7 @@ function evidenceLabel(order) {
   return { text:'Sin respaldo de pago', color:'#94a3b8' };
 }
 
-export default function PaymentAccountsPanel() {
+export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
   const { colors } = useTheme();
   const [month, setMonth] = useState(todayMonth());
   const [data, setData] = useState(null);
@@ -92,7 +92,7 @@ export default function PaymentAccountsPanel() {
   const byDelivery = view === 'routes';
   const [from, setFrom] = byDelivery ? [deliveryFrom, setDeliveryFrom] : [chargeFrom, setChargeFrom];
   const [to, setTo] = byDelivery ? [deliveryTo, setDeliveryTo] : [chargeTo, setChargeTo];
-  const [voucherId, setVoucherId] = useState(null);
+  const [voucher, setVoucher] = useState(null);
   const [voucherImageUrl, setVoucherImageUrl] = useState(null);
   const [voucherLoading, setVoucherLoading] = useState(false);
   const [voucherError, setVoucherError] = useState('');
@@ -104,15 +104,15 @@ export default function PaymentAccountsPanel() {
 
   const closeVoucher = useCallback(() => {
     voucherRequestRef.current += 1;
-    setVoucherId(null);
+    setVoucher(null);
     setVoucherImageUrl(null);
     setVoucherLoading(false);
     setVoucherError('');
   }, []);
 
-  const openVoucher = useCallback(async id => {
+  const openVoucher = useCallback(async ({ id, customerMatch = false }) => {
     const requestId = ++voucherRequestRef.current;
-    setVoucherId(id);
+    setVoucher({ id, customerMatch });
     setVoucherImageUrl(null);
     setVoucherError('');
     setVoucherLoading(true);
@@ -138,11 +138,11 @@ export default function PaymentAccountsPanel() {
   }, [voucherImageUrl]);
 
   useEffect(() => {
-    if (!voucherId) return undefined;
+    if (!voucher) return undefined;
     const closeOnEscape = event => { if (event.key === 'Escape') closeVoucher(); };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [voucherId, closeVoucher]);
+  }, [voucher, closeVoucher]);
 
   const load = useCallback(async () => {
     const requestId = ++accountsRequestRef.current;
@@ -320,6 +320,26 @@ export default function PaymentAccountsPanel() {
   const selectChargeable = rows => setSelectedKeys(new Set(rows.slice(0, MAX_REMINDER_ORDERS).map(orderKey)));
   const inputStyle = { background: colors.bgPanel, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '7px 10px' };
 
+  const voucherButtons = order => {
+    const linkedId = order.evidence?.voucher_id;
+    const customerId = order.customer_reviewable_proof_id;
+    const style = { ...inputStyle, cursor:'pointer', whiteSpace:'nowrap' };
+    return <>
+      {linkedId && <button type="button" style={style} onClick={() => openVoucher({ id: linkedId })}>Ver voucher</button>}
+      {customerId && String(customerId) !== String(linkedId) && (
+        <button type="button" style={style} onClick={() => openVoucher({ id: customerId, customerMatch: true })}>
+          Ver voucher del cliente
+        </button>
+      )}
+    </>;
+  };
+
+  const chatButton = (order, name, phone) => order.conversation_id && onOpenConversation && (
+    <button type="button" style={{ ...inputStyle, cursor:'pointer', whiteSpace:'nowrap' }}
+      aria-label={`Ver chat del pedido ${order.label}`}
+      onClick={() => onOpenConversation(order.conversation_id, name, phone, order.label)}>Ver chat</button>
+  );
+
   const orderPaymentAction = order => {
     const status = paymentStatus(order);
     if (status === 'paid') {
@@ -474,16 +494,19 @@ export default function PaymentAccountsPanel() {
           </button>}
         </div>}
         <div style={{ overflowX:'auto', border:`1px solid ${colors.border}`, borderRadius:10 }}><table className="payment-accounts__orders" style={{ width:'100%', borderCollapse:'collapse', color:colors.textPrimary, background:colors.bgPanel }}>
-          <thead><tr>{['Seleccionar','Cliente / teléfono','Pedido','Fecha del cargo','Total','Pagado al cierre','Pendiente al cierre','Respaldo','Recordatorios enviados','Estado del pedido'].map(label => <th key={label}>{label}</th>)}</tr></thead>
+          <thead><tr>{['Seleccionar','Cliente / teléfono','Pedido','Fecha del cargo','Total','Pagado al cierre','Pendiente al cierre','Respaldo','Recordatorios enviados','Estado del pedido','Chat'].map(label => <th key={label}>{label}</th>)}</tr></thead>
           <tbody>{rows.map(order => { const ev = evidenceLabel(order); return <tr key={`${order.source}:${order.id}`} style={{ borderTop:`1px solid ${colors.border}` }}>
             <td>{orderCheckbox(order)}</td>
             <td><strong>{order.customer_name}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{order.customer_phone || 'Sin teléfono'}</div></td>
             <td>{order.label}<div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{order.source === 'bot' ? 'CRM' : 'Shopify'}</div></td>
             <td>{fmtDate(order.charge_date)}</td><td>{CLP(order.amount)}</td><td>{CLP(order.closing_paid)}</td>
             <td style={{ color:order.closing_due > 0 ? colors.amber : colors.success, fontWeight:800 }}>{CLP(order.closing_due)}</td>
-            <td><span style={{ color:ev.color }}>{ev.text}</span>{order.evidence?.voucher_id && <button style={{ ...inputStyle, marginLeft:8, cursor:'pointer' }} onClick={() => openVoucher(order.evidence.voucher_id)}>Ver voucher</button>}</td>
+            <td><div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:8 }}>
+              <span style={{ color:ev.color }}>{ev.text}</span>{voucherButtons(order)}
+            </div></td>
             <td>{reminderCount(order)}{order.collection_status && <div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</div>}</td>
             <td>{orderPaymentAction(order)}</td>
+            <td>{chatButton(order, order.customer_name, order.customer_phone)}</td>
           </tr>; })}</tbody>
         </table></div>
       </section>; })) : accounts.length === 0 ? (
@@ -513,7 +536,8 @@ export default function PaymentAccountsPanel() {
                   <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>
                   {order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
                   <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
-                  {order.evidence?.voucher_id && <button onClick={() => openVoucher(order.evidence.voucher_id)} style={{ ...inputStyle, cursor:'pointer' }}>Ver voucher</button>}
+                  {voucherButtons(order)}
+                  {chatButton(order, account.customer_name, order.customer_phone || account.customer_phone)}
                   <strong style={{ color:order.balance > 0 ? colors.amber : colors.success, minWidth:'105px', textAlign:'right' }}>{order.balance > 0 ? 'Saldo' : 'Pagado'} {CLP(order.balance > 0 ? order.balance : order.amount)}</strong>
                   {orderPaymentAction(order)}
                 </div>;
@@ -552,21 +576,26 @@ export default function PaymentAccountsPanel() {
         </form>
       </dialog>
 
-      {voucherId && <div
+      {voucher && <div
         role="dialog"
         aria-modal="true"
-        aria-label={`Comprobante de pago ${voucherId}`}
+        aria-label={`Comprobante de pago ${voucher.id}`}
         onMouseDown={event => { if (event.target === event.currentTarget) closeVoucher(); }}
         style={{ position:'fixed', inset:0, zIndex:3000, backgroundColor:'rgba(0,0,0,.72)', display:'flex', alignItems:'center', justifyContent:'center', padding:20 }}
       >
         <div style={{ width:'min(760px, 96vw)', maxHeight:'92vh', overflow:'auto', backgroundColor:colors.bgPanel, border:`1px solid ${colors.border}`, borderRadius:14, boxShadow:'0 24px 70px rgba(0,0,0,.5)' }}>
           <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:12, padding:'13px 16px', borderBottom:`1px solid ${colors.border}` }}>
-            <strong style={{ color:colors.textPrimary }}>Comprobante de pago</strong>
+            <div>
+              <strong style={{ color:colors.textPrimary }}>{voucher.customerMatch ? 'Comprobante del cliente' : 'Comprobante de pago'}</strong>
+              {voucher.customerMatch && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginTop:4 }}>
+                Revisa el monto y la fecha para confirmar a qué pedido corresponde.
+              </div>}
+            </div>
             <button aria-label="Cerrar comprobante" onClick={closeVoucher} style={{ border:'none', background:'none', color:colors.textSecondary, cursor:'pointer', display:'flex', padding:5 }}><X size={18} /></button>
           </div>
           <div style={{ minHeight:260, padding:16, display:'flex', alignItems:'center', justifyContent:'center' }}>
             {voucherLoading ? <div style={{ color:colors.textMuted }}>Cargando comprobante…</div>
-              : voucherError ? <div style={{ color:colors.dangerSoft, textAlign:'center' }}>{voucherError}<br /><button onClick={() => openVoucher(voucherId)} style={{ ...inputStyle, marginTop:12, cursor:'pointer' }}>Reintentar</button></div>
+              : voucherError ? <div style={{ color:colors.dangerSoft, textAlign:'center' }}>{voucherError}<br /><button onClick={() => openVoucher(voucher)} style={{ ...inputStyle, marginTop:12, cursor:'pointer' }}>Reintentar</button></div>
               : voucherImageUrl ? <img src={voucherImageUrl} alt="Comprobante de pago" style={{ display:'block', maxWidth:'100%', maxHeight:'72vh', objectFit:'contain', borderRadius:8 }} />
               : null}
           </div>
