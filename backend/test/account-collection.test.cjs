@@ -22,3 +22,22 @@ test('collection filters by order, client, phone and inclusive Chilean charge da
   assert.equal(collectionOrders(accounts,'2026-10',{from:'2026-10-05',to:'2026-10-05'}).length,1);
   assert.equal(collectionDate('2026-10-06T01:00:00Z'),'2026-10-05');
 });
+
+test('delivery view filters by dispatch date and groups distinct routes on the same day', async () => {
+  const { collectionOrders, groupByDeliveryRoute } = await utils;
+  const [older, later] = accounts[0].orders;
+  const dated = [{ ...accounts[0], orders: [
+    { ...older, delivery_route: { id: 75, name: 'Ruta Norte', day: '2026-10-04' } },
+    { ...later, delivery_route: { id: 76, name: 'Ruta Sur', day: '2026-10-04' } },
+    { ...older, id: 3, label: '#BOT-3', delivery_route: null },
+  ] }];
+  const range = { from: '2026-10-04', to: '2026-10-04' };
+  assert.equal(collectionOrders(dated, '2026-10', range).length, 0);
+  const rows = collectionOrders(dated, '2026-10', { ...range, byDelivery: true });
+  const groups = groupByDeliveryRoute(rows);
+  assert.deepEqual(groups.map(({ key, rows }) => [key, rows[0].closing_due]), [
+    ['2026-10-04:75', 8000], ['2026-10-04:76', 0],
+  ]);
+  assert.equal(collectionOrders(dated, '2026-10', { byDelivery: true, query: 'Ruta Sur' })[0].id, '2');
+  assert.equal(groupByDeliveryRoute(collectionOrders(dated, '2026-10', { byDelivery: true })).at(-1).key, 'unassigned');
+});

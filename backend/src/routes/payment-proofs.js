@@ -28,7 +28,8 @@ router.get('/', async (req, res) => {
 // Vista principal de Pagos: cuenta corriente mensual por cliente/empresa.
 router.get('/accounts', async (req, res) => {
   try {
-    res.json({ success: true, ...(await paymentAccounts.getAccounts(req.orgId, req.query.month)) });
+    const includeDeliveryRoutes = ['owner', 'admin', 'supervisor', 'coordinador'].includes(req.role);
+    res.json({ success: true, ...(await paymentAccounts.getAccounts(req.orgId, req.query.month, { includeDeliveryRoutes })) });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, error: err.message });
   }

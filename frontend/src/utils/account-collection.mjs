@@ -4,7 +4,7 @@ export function collectionDate(value) {
 }
 
 // El detalle debe usar el mismo cierre mensual que la cuenta, incluso si se pagó después.
-export function collectionOrders(accounts, month, { query = '', onlyDebtors = false, from = '', to = '' } = {}) {
+export function collectionOrders(accounts, month, { query = '', onlyDebtors = false, from = '', to = '', byDelivery = false } = {}) {
   const [year, number] = month.split('-').map(Number);
   const end = Date.UTC(year, number, 1);
   const q = query.trim().toLowerCase();
@@ -15,8 +15,23 @@ export function collectionOrders(accounts, month, { query = '', onlyDebtors = fa
     return { ...order, customer_name: account.customer_name, customer_phone: account.customer_phone,
       account_key: account.key, date: collectionDate(order.charge_date),
       closing_paid: payments, closing_due: Math.max(0, Number(order.amount) - payments) };
-  })).filter(order => (!onlyDebtors || order.closing_due > 0)
-    && (!from || order.date >= from) && (!to || order.date <= to)
-    && (!q || [order.label, order.customer_name, order.customer_phone].some(v => String(v || '').toLowerCase().includes(q))))
-    .sort((a, b) => a.date.localeCompare(b.date) || String(a.label).localeCompare(String(b.label)));
+  })).filter(order => {
+    const day = byDelivery ? order.delivery_route?.day : order.date;
+    return (!onlyDebtors || order.closing_due > 0)
+      && (!from || (day && day >= from)) && (!to || (day && day <= to))
+      && (!q || [order.label, order.customer_name, order.customer_phone, byDelivery && order.delivery_route?.name]
+        .some(v => String(v || '').toLowerCase().includes(q)));
+  }).sort((a, b) => a.date.localeCompare(b.date) || String(a.label).localeCompare(String(b.label)));
+}
+
+export function groupByDeliveryRoute(orders) {
+  const groups = new Map();
+  for (const order of orders) {
+    const route = order.delivery_route;
+    const key = route ? `${route.day}:${route.id}` : 'unassigned';
+    if (!groups.has(key)) groups.set(key, { key, day: route?.day, name: route?.name, rows: [] });
+    groups.get(key).rows.push(order);
+  }
+  return [...groups.values()].sort((a, b) => (a.day || '9999').localeCompare(b.day || '9999')
+    || (a.name || '').localeCompare(b.name || ''));
 }
