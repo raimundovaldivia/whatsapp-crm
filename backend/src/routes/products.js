@@ -23,7 +23,12 @@ router.use(requireAuth);
 // cliente seleccionado y sin productos históricos/deprecados.
 router.get('/order-options', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
   try {
-    const products = await manualPricing.orderOptions(db, req.orgId, req.query.phone);
+    const availablePrices = req.query.view === 'available-prices';
+    if (availablePrices && (typeof req.query.phone !== 'string' || !req.query.phone.trim())) {
+      return res.status(400).json({ error: 'Este cliente necesita un teléfono para consultar sus precios.' });
+    }
+    if (availablePrices) res.set('Cache-Control', 'no-store');
+    const products = await manualPricing.orderOptions(db, req.orgId, req.query.phone, { availablePrices });
     res.json({ products });
   } catch (err) {
     res.status(err.status || 500).json({ error: err.message });

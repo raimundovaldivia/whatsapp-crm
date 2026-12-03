@@ -3,6 +3,7 @@ import { PromotionalPricingDialog } from './PromotionalPricingControl.jsx';
 import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
 import { Bot, User, Send, Play, ThumbsUp, ThumbsDown, Trash2, FileText, X, Loader, AlertCircle, ChevronLeft, ShoppingCart, Plus, Minus, GitMerge, Search, History, BellOff, BarChart2, MessagesSquare, MoreVertical, Pencil, Paperclip, Image as ImageIcon, CircleDollarSign, CheckCircle2, Pin, StickyNote, Megaphone, Link2, Tag } from 'lucide-react';
 import MessageBubble from './MessageBubble.jsx';
+import QuickReplies from './QuickReplies.jsx';
 import AgentToggle from './AgentToggle.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
 import OrderProductEditor from './OrderProductEditor.jsx';
@@ -2731,7 +2732,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             <button onClick={() => setAttachment(null)} aria-label="Quitar archivo" style={{ border:'none', background:'transparent', color:colors.textMuted, cursor:'pointer', padding:'5px', display:'flex' }}><X size={17} /></button>
           </div>
         )}
-        <div style={{ display:'flex', alignItems:'flex-end', gap:'9px' }}>
+        <div style={{ position:'relative', display:'flex', alignItems:'flex-end', gap:'9px' }}>
           <input
             ref={fileInputRef}
             type="file"
@@ -2755,6 +2756,15 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             style={{ width:'42px', height:'42px', borderRadius:'50%', border:`1px solid ${colors.border}`, backgroundColor:colors.bgInput, color:colors.infoSoft, cursor:(sending || creatingTrackingLink)?'default':'pointer', display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
             {creatingTrackingLink ? <Loader size={17} style={{ animation:'spin 1s linear infinite' }} /> : <Link2 size={18} />}
           </button>
+          <QuickReplies key={conversation.id} conversation={conversation} colors={colors} disabled={sending}
+            onInsert={text => {
+              const current = drafts.read(conversation.id).trimEnd();
+              const next = [current, text].filter(Boolean).join('\n\n');
+              if (next.trim().length > 4096) return false;
+              setInputText(next);
+              inputRef.current?.focus();
+              return true;
+            }} />
           <textarea
           ref={inputRef}
           value={inputText}
@@ -2765,6 +2775,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
           rows={1}
           style={{
             flex: 1,
+            minWidth: 0,
             backgroundColor: colors.bgInput,
             border: `1px solid ${colors.border}`,
             borderRadius: '8px',

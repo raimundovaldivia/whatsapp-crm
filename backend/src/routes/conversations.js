@@ -250,8 +250,12 @@ router.get('/:id/payment-options', async (req, res) => {
   try {
     const conv = await db.getConversationById(parseInt(req.params.id), req.orgId);
     if (!conv) return res.status(404).json({ success: false, error: 'Conversación no encontrada' });
-    const text = await paymentOptions.buildPaymentOptionsMessage(req.orgId);
-    if (!text) return res.status(409).json({ success: false, error: 'Configura primero los métodos y datos de pago en Ajustes.' });
+    const transferOnly = req.query.view === 'transfer';
+    if (transferOnly) res.set('Cache-Control', 'no-store');
+    const text = await paymentOptions.buildPaymentOptionsMessage(req.orgId, { transferOnly });
+    if (!text) return res.status(409).json({ success: false, error: transferOnly
+      ? 'Configura primero los datos de transferencia en Ajustes.'
+      : 'Configura primero los métodos y datos de pago en Ajustes.' });
     res.json({ success: true, data: { text } });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

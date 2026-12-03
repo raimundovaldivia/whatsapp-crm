@@ -16,12 +16,16 @@ function composePaymentOptions({ paymentMethods = '', paymentInfo = '', bankDeta
   return sections.join('\n\n');
 }
 
-async function buildPaymentOptionsMessage(orgId) {
+async function buildPaymentOptionsMessage(orgId, { transferOnly = false } = {}) {
   const [paymentInfo, deliveryRaw, chargeSettings] = await Promise.all([
     db.getSetting(orgId, 'payment_info'),
-    db.getSetting(orgId, 'delivery_info'),
+    transferOnly ? null : db.getSetting(orgId, 'delivery_info'),
     collection.getChargeSettings(orgId),
   ]);
+  if (transferOnly) {
+    const details = clean(paymentInfo) || clean(chargeSettings?.bankDetails);
+    return details ? `*Datos de transferencia*\n\n${details}` : '';
+  }
   let paymentMethods = '';
   try { paymentMethods = JSON.parse(deliveryRaw || '{}')?.paymentMethods || ''; } catch {}
   return composePaymentOptions({

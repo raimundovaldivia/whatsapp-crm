@@ -116,12 +116,23 @@ async function resolvePromotion(pool, orgId, phone, catalog, context) {
   });
 }
 
-async function orderOptions(db, orgId, phone) {
+async function orderOptions(db, orgId, phone, { availablePrices = false } = {}) {
   const pool = db.getPool();
   const catalog = await getOrderProductCatalog(pool, orgId, phone);
   if (!phone || !catalog.length) return catalog;
   const context = await xlPricing.context(pool, orgId, phone);
   const offer = await resolvePromotion(pool, orgId, phone, catalog, context);
+  if (availablePrices) {
+    const config = await quantityPricing.loadConfig(db, orgId);
+    const pricedCatalog = quantityPricing.decorate(catalog, config);
+    return catalog.filter(product => product.stock == null || Number(product.stock) === -1 || Number(product.stock) > 0)
+      .map(product => {
+        // Price one presentation on its own so a bundle offer cannot affect another line.
+        const quote = calculate({ items: [{ productId: product.id, quantity: 1 }] }, pricedCatalog,
+          context, offer?.specialPrices, offer?.manual);
+        return { id: product.id, title: product.title, price: quote.total };
+      });
+  }
   return catalog.map(product => {
     const rule = offer?.specialPrices[product.id];
     return rule ? { ...product, promotion_price: rule.totals?.[0] ?? rule } : product;
