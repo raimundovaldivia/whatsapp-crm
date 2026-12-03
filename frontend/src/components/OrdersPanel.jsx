@@ -616,8 +616,11 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       setShopifyOrders(prev => prev.map(order => (order.shopify_order_id || order.id) === id
         ? { ...order, ...data.data } : order));
     }
-    if (data.data.status === 'paid' || data.data.financial_status?.toUpperCase() === 'PAID') onOrderPaid?.();
-    showToast('Despacho registrado');
+    const paid = data.data.status === 'paid' || data.data.financial_status?.toUpperCase() === 'PAID';
+    if (paid) onOrderPaid?.();
+    showToast(!paid && data.data.payment_method === 'transferencia'
+      ? 'Despacho registrado · Transferencia pendiente de confirmación'
+      : 'Despacho registrado');
   };
 
   const handleResendLink = async (orderId) => {
@@ -1776,8 +1779,8 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
             )}
             <DispatchAction source="bot" id={order.id} order={order} onDispatch={onDispatch} />
             {!['paid', 'cancelled', 'failed'].includes(order.status) && (
-              <button onClick={() => onStatusChange(order.id, 'paid')} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgAccent, color: colors.green, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: `1px solid ${colors.green}33`, cursor: 'pointer' }}>
-                <CheckCircle size={12} /> Marcar pagado
+              <button type="button" onClick={() => onStatusChange(order.id, 'paid')} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgHover, color: colors.textPrimary, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: `1px solid ${colors.border}`, cursor: 'pointer' }}>
+                <CheckCircle size={12} /> {order.payment_method === 'transferencia' ? 'Registrar transferencia recibida' : 'Registrar pago recibido'}
               </button>
             )}
             {order.status === 'paid' && (
@@ -1816,9 +1819,16 @@ function DispatchAction({ source, id, order, onDispatch }) {
   if (['cancelled', 'failed'].includes(status) || order.last_attempt_status === 'cancelado_definitivo' ||
       ['VOIDED', 'REFUNDED'].includes(financialStatus) || order.raw_json?.cancelledAt || order.cancelled_at) return null;
   if (order.delivered_at || status === 'entregado') {
-    return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.teal, fontSize: 12 }}>
-      <CheckCircle size={13} /> Despachado{recordedMethod ? ' · ' + recordedMethod : ''}
-    </span>;
+    const pendingTransfer = order.payment_method === 'transferencia' && !paid;
+    return <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.teal }}>
+        <CheckCircle size={13} /> Despachado
+        {recordedMethod && !pendingTransfer ? ' · ' + recordedMethod : ''}
+      </span>
+      {pendingTransfer && (
+        <span style={{ color: colors.warning }}>{status === 'payment_received' ? 'Transferencia por verificar' : 'Transferencia pendiente'}</span>
+      )}
+    </div>;
   }
   if (String(order.fulfillment_status || '').toUpperCase() === 'FULFILLED') return null;
 
@@ -1848,7 +1858,7 @@ function DispatchAction({ source, id, order, onDispatch }) {
 
   return <div role="group" aria-label="Registrar despacho" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
     <span style={{ color: colors.textSecondary, fontSize: 12 }}>
-      {keepRecorded ? `Pago registrado${recordedMethod ? ' · ' + recordedMethod : ''}` : '¿Cómo se pagó?'}
+      {keepRecorded ? `Pago registrado${recordedMethod ? ' · ' + recordedMethod : ''}` : '¿Cuál es el medio de pago?'}
     </span>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
       {!keepRecorded && ['transferencia', 'efectivo'].map(method =>
