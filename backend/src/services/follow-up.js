@@ -18,6 +18,8 @@ const {
 } = require('./outbound-policy');
 const salesClosing = require('./sales-closing');
 const personalOffers = require('./personal-offers');
+const { getCustomerServiceWindow } = require('./delivery-notifications');
+const checkout = require('./order-checkout');
 
 const FOLLOW_UP_PROMPT = `Eres alguien que trabaja en una tienda y vas a escribirle a un cliente que estaba interesado pero dejó de responder.
 
@@ -76,6 +78,19 @@ async function generateFollowUpMessage(conv, history, storeContext) {
   return text;
 }
 
+async function reminderChannel(conversation, now) {
+  const orgId = conversation.organization_id;
+  const channelId = conversation.whatsapp_channel_id;
+  const config = channelId == null
+    ? await db.getWhatsappConfig(orgId)
+    : await db.getWhatsappChannel(orgId, channelId);
+  if (!config || config.assigned_user_id != null) return null;
+  if (config.provider === 'evolution') return config;
+
+  const window = await getCustomerServiceWindow(orgId, conversation.phone_number, now, conversation.id);
+  return window.available && String(window.whatsappChannelId ?? '') === String(channelId ?? '') ? config : null;
+}
+
 async function runFollowUp(io = null, now = new Date(), options = {}) {
   let sent = 0, skipped = 0;
 
@@ -120,9 +135,9 @@ async function runFollowUp(io = null, now = new Date(), options = {}) {
         }
 
         // Obtener config de WhatsApp de la org
-        const whatsappConfig = await whatsappProvider.configForConversation(conv.organization_id, conv);
-        if (!whatsappConfig) {
-          console.warn(`[FollowUp] Sin WhatsApp config para org ${conv.organization_id}`);
+        const whatsappConfig = await reminderChannel(conv, now);
+        if (!whatsappConfig || await db.hasOpenFulfillmentOrder(conv.organization_id, conv.id)) {
+          skipped++;
           continue;
         }
 
@@ -216,20 +231,25 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
         continue;
       }
 
-      const whatsappConfig = await whatsappProvider.configForConversation(candidate.organization_id, candidate);
+      const whatsappConfig = await reminderChannel(candidate, now);
       if (!whatsappConfig) {
         skipped++;
         continue;
       }
 
       const stage = salesClosing.closingStage(candidate);
-      const claimed = await db.claimHotClosingFollowUp(candidate.organization_id, candidate.id, stage);
+      const claimed = await db.claimHotClosingFollowUp(
+        candidate.organization_id, candidate.id, stage, candidate.whatsapp_channel_id
+      );
       if (!claimed) {
         skipped++;
         continue;
       }
 
-      const message = salesClosing.buildHotFollowUpMessage({ ...candidate, ...claimed }, now, { cutoffTime });
+      const lastOutbound = history.findLast(message => message.direction === 'outbound');
+      const message = stage === 'confirmation' && /todo correcto/i.test(lastOutbound?.content || '')
+        ? checkout.REVIEW_REMINDER
+        : salesClosing.buildHotFollowUpMessage({ ...candidate, ...claimed }, now, { cutoffTime });
       const providerResult = await whatsappProvider.sendTextMessage(candidate.phone_number, message, whatsappConfig);
       const saved = await db.saveMessage({
         conversationId: candidate.id,
