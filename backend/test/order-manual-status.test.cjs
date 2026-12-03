@@ -5,10 +5,21 @@ const { load, handler, response, noop } = require('./helpers.cjs');
 function fixture(order = { id: 51, organization_id: 2, status: 'nuevo', payment_status: 'pending' }) {
   const writes = [];
   const router = load('src/routes/orders.js', {
+    '../services/payment-collection': {},
+    '../services/delivery-items': {},
+    '../services/delivery-follow-up': {},
     '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
     '../db/database': {
       getPool: () => ({ query: async (sql, args) => {
         assert.match(sql, /id = \$1 AND organization_id = \$2/);
+        if (/^UPDATE orders/.test(sql)) {
+          assert.match(sql, /payment_previous_status = status/);
+          assert.deepEqual(Array.from(args).slice(0, 2), [51, 2]);
+          if (!order || !args[2].includes(order.status)) return { rows: [] };
+          const changes = { payment_previous_status: order.status, status: 'paid' };
+          writes.push({ id: args[0], changes, orgId: args[1] });
+          return { rows: [Object.assign(order, changes)] };
+        }
         assert.deepEqual(Array.from(args), [51, 2]);
         return { rows: order ? [order] : [] };
       } }),
@@ -45,6 +56,7 @@ test('volver a despacho y los estados anteriores conservan compatibilidad', asyn
     const f = fixture();
     assert.equal((await f.call(status)).code, 200, status);
     assert.equal(f.writes[0].orgId, 2);
+    if (status === 'paid') assert.equal(f.writes[0].changes.payment_previous_status, 'nuevo');
   }
 });
 
