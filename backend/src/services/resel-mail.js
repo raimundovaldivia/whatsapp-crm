@@ -14,6 +14,7 @@ function mailboxConfig(env = process.env) {
   return {
     address: cleanAddress(env.RESEL_MAIL_ADDRESS),
     owner: cleanAddress(env.RESEL_MAIL_OWNER_EMAIL),
+    aliases: [...new Set((env.RESEL_MAIL_ALIASES || '').split(',').map(cleanAddress).filter(emailAddress))],
     testRecipient: cleanAddress(env.RESEL_MAIL_TEST_RECIPIENT),
     orgSlug: env.RESEL_MAIL_ORG_SLUG?.trim(),
     key: env.RESEL_MAIL_RESEND_KEY,
@@ -36,8 +37,10 @@ function receivingAddresses(email) {
   return recipients.map((value) => cleanAddress(emailAddress(value)));
 }
 
-function normalizeReceivedEmail(email, address, testRecipient) {
-  if (!receivingAddresses(email).some((recipient) => recipient && (recipient === address || recipient === testRecipient))) return null;
+function normalizeReceivedEmail(email, address, testRecipient, aliases = []) {
+  const recipients = receivingAddresses(email);
+  const matchedAddress = [address, ...aliases].find((candidate) => candidate && recipients.includes(candidate));
+  if (!matchedAddress && (!testRecipient || !recipients.includes(testRecipient))) return null;
   const attachments = (email.attachments || []).filter((file) => isMailId(file.id)).map((file) => ({
     id: file.id,
     filename: String(file.filename || 'Adjunto').slice(0, 250),
@@ -51,6 +54,7 @@ function normalizeReceivedEmail(email, address, testRecipient) {
   const date = new Date(email.created_at);
   const messageId = /^<[^\s<>]+>$/.test(email.message_id || '') ? email.message_id : null;
   return {
+    mailboxRecipient: matchedAddress || address,
     sender: String(email.from || '').slice(0, 500),
     replyTo: emailAddress(email.reply_to?.[0]) || emailAddress(email.from),
     messageId,
@@ -75,4 +79,4 @@ async function resendRequest(key, path, { payload, idempotencyKey } = {}) {
   return response.json();
 }
 
-module.exports = { mailboxConfig, isMailId, verifyWebhook, normalizeReceivedEmail, resendRequest };
+module.exports = { emailAddress, mailboxConfig, isMailId, verifyWebhook, normalizeReceivedEmail, resendRequest };

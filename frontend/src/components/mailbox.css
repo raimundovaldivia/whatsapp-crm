@@ -38,3 +38,16 @@
   .resel-mail__list { flex: 1; border: 0; }
   .resel-mail__message { padding: 16px; }
 }
+
+.resel-mail__folders { display: flex; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--mail-border); }
+.resel-mail__folders [aria-pressed=true] { border-color: var(--mail-accent); background: var(--mail-active); }
+.resel-mail__recipient { color: var(--mail-muted); overflow-wrap: anywhere; }
+.resel-mail .resel-mail__primary { border-color: var(--mail-accent); font-weight: 600; }
+.resel-mail__overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 12px; background: rgb(0 0 0 / 45%); }
+.resel-mail__compose { display: grid; gap: 12px; width: min(100%, 660px); max-height: 95dvh; overflow: auto; padding: 18px; border-radius: 12px; background: var(--mail-panel); border: 1px solid var(--mail-border); }
+.resel-mail__compose .resel-mail__meta { margin: 0; }
+.resel-mail__compose fieldset { display: grid; gap: 10px; margin: 0; padding: 0; min-width: 0; border: 0; }
+.resel-mail__compose label { display: grid; gap: 4px; }
+.resel-mail__compose input, .resel-mail__compose textarea, .resel-mail__compose select { box-sizing: border-box; }
+.resel-mail__compose select { color: inherit; background: var(--mail-input); border: 1px solid var(--mail-border); border-radius: 8px; padding: 8px 10px; font: inherit; }
+.resel-mail__compose button { justify-self: start; }
