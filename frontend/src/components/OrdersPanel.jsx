@@ -596,6 +596,18 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
     } catch { showToast('Error actualizando estado', 'error'); }
   };
 
+  const handleDispatch = async (source, id, paymentMethod) => {
+    const { data } = await api.patch('/orders/mark-dispatched', { source, id, paymentMethod });
+    if (source === 'bot') {
+      setBotOrders(prev => prev.map(order => order.id === id ? { ...order, ...data.data } : order));
+    } else {
+      setShopifyOrders(prev => prev.map(order => (order.shopify_order_id || order.id) === id
+        ? { ...order, ...data.data } : order));
+    }
+    if (data.data.status === 'paid' || data.data.financial_status?.toUpperCase() === 'PAID') onOrderPaid?.();
+    showToast('Despacho registrado');
+  };
+
   const handleResendLink = async (orderId) => {
     try {
       await ordersAPI.resendLink(orderId);
@@ -1308,6 +1320,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
                 {order.source === 'bot'
                   ? <BotOrderCard key={order._key} order={order.raw}
                       onStatusChange={handleStatusChange}
+                      onDispatch={handleDispatch}
                       onResendLink={handleResendLink}
                       onSyncShopify={handleSyncShopify}
                       onGoToConversation={(convId) => openConvDrawer(convId, order.raw?.customer_name || order.raw?.contact_name, order.raw?.customer_phone || order.raw?.phone_number)}
@@ -1320,6 +1333,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
                       selected={selected.has(order._key)}
                       onToggleSelect={() => toggleSelect(order._key)}
                       onAddressUpdated={load}
+                      onDispatch={handleDispatch}
                     />}
                   <button onClick={()=>setReturnOrder(order)} style={{background:'none',border:0,color:colors.textSecondary,cursor:'pointer',padding:8}}>↩ Registrar devolución o cambio</button>
                   {(order.raw.delivery_follow_up?.repeated || order.raw.delivery_follow_up?.pending) && (
@@ -1436,7 +1450,7 @@ function SelectBox({ checked, onChange, colors }) {
 }
 
 // ─── Card pedido Bot ──────────────────────────────────────────────
-function BotOrderCard({ order, onStatusChange, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated }) {
+function BotOrderCard({ order, onDispatch, onStatusChange, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated }) {
   const { colors } = useTheme();
   const [expanded,   setExpanded]   = useState(false);
   const [editMode,   setEditMode]   = useState(false);
@@ -1566,7 +1580,7 @@ function BotOrderCard({ order, onStatusChange, onResendLink, onSyncShopify, onGo
           </div>
         )}
         {/* Badge: el cliente pidió que se le entregue otro día */}
-        {order.delivery_date && (() => {
+        {order.delivery_date && !order.delivered_at && order.status !== 'entregado' && (() => {
           const iso = String(order.delivery_date).slice(0, 10);
           const [y, m, d] = iso.split('-');
           return (
@@ -1728,7 +1742,7 @@ function BotOrderCard({ order, onStatusChange, onResendLink, onSyncShopify, onGo
                 {syncing ? 'Sincronizando...' : 'Sincronizar'}
               </button>
             )}
-            {!['cancelled', 'entregado', 'en_camino', 'asignado_ruta'].includes(order.status) && (
+            {!order.delivered_at && !['cancelled', 'entregado', 'en_camino', 'asignado_ruta'].includes(order.status) && (
               <DeliverySchedule source="bot" id={order.id} currentDate={order.delivery_date} onSaved={onItemsUpdated} />
             )}
             {/* Botones logísticos en cadena según estado */}
@@ -1747,11 +1761,7 @@ function BotOrderCard({ order, onStatusChange, onResendLink, onSyncShopify, onGo
                 <RotateCcw size={12} /> Volver a despacho
               </button>
             )}
-            {order.status === 'en_camino' && (
-              <button onClick={() => onStatusChange(order.id, 'entregado')} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: '#07231f', color: colors.teal, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: '1px solid ' + colors.teal + '33', cursor: 'pointer' }}>
-                <CheckCircle size={12} /> Marcar entregado
-              </button>
-            )}
+            <DispatchAction source="bot" id={order.id} order={order} onDispatch={onDispatch} />
             {/* Marcar pagado: disponible en cualquier estado no pagado/cancelado */}
             {!['paid', 'cancelled', 'entregado'].includes(order.status) && (
               <button onClick={() => onStatusChange(order.id, 'paid')} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgAccent, color: colors.green, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: `1px solid ${colors.green}33`, cursor: 'pointer' }}>
@@ -1771,6 +1781,76 @@ function BotOrderCard({ order, onStatusChange, onResendLink, onSyncShopify, onGo
       )}
     </div>
   );
+}
+
+const DISPATCH_PAYMENT_LABELS = { transferencia: 'Transferencia', efectivo: 'Efectivo', mixto: 'Mixto', otro: 'Otro' };
+
+function DispatchAction({ source, id, order, onDispatch }) {
+  const { colors } = useTheme();
+  const [choosing, setChoosing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const status = source === 'bot' ? order.status : order.crm_status;
+  const financialStatus = String(order.financial_status || '').toUpperCase();
+  const paid = source === 'bot' ? status === 'paid' : financialStatus === 'PAID';
+  const recordedMethod = DISPATCH_PAYMENT_LABELS[order.payment_method];
+  const keepRecorded = paid && Boolean(order.payment_method);
+
+  if (['cancelled', 'failed'].includes(status) || order.last_attempt_status === 'cancelado_definitivo' ||
+      ['VOIDED', 'REFUNDED'].includes(financialStatus) || order.raw_json?.cancelledAt || order.cancelled_at) return null;
+  if (order.delivered_at || status === 'entregado') {
+    return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.teal, fontSize: 12 }}>
+      <CheckCircle size={13} /> Despachado{recordedMethod ? ' · ' + recordedMethod : ''}
+    </span>;
+  }
+  if (String(order.fulfillment_status || '').toUpperCase() === 'FULFILLED') return null;
+
+  const save = async (method) => {
+    setSaving(true);
+    setError('');
+    try {
+      await onDispatch(source, id, method);
+      setChoosing(false);
+    } catch (err) {
+      setError(err.response?.data?.error || 'No se pudo registrar el despacho. Intenta de nuevo.');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const buttonStyle = {
+    display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 8,
+    backgroundColor: colors.bgHover, border: `1px solid ${colors.border}`, color: colors.textPrimary,
+    fontSize: 12, cursor: saving ? 'wait' : 'pointer',
+  };
+
+  if (!choosing) {
+    return <button type="button" onClick={() => setChoosing(true)} style={buttonStyle}>
+      <Truck size={13} /> Marcar como despachado
+    </button>;
+  }
+
+  return <div role="group" aria-label="Registrar despacho" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+    <span style={{ color: colors.textSecondary, fontSize: 12 }}>
+      {keepRecorded ? `Pago registrado${recordedMethod ? ' · ' + recordedMethod : ''}` : '¿Cómo se pagó?'}
+    </span>
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+      {!keepRecorded && ['transferencia', 'efectivo'].map(method =>
+        <button key={method} type="button" disabled={saving} onClick={() => save(method)} style={buttonStyle}>
+          {DISPATCH_PAYMENT_LABELS[method]}
+        </button>
+      )}
+      {(keepRecorded || (paid && source === 'shopify')) && (
+        <button type="button" disabled={saving} onClick={() => save(null)} style={buttonStyle}>
+          {keepRecorded ? 'Confirmar despacho' : 'Mantener pago registrado'}
+        </button>
+      )}
+      <button type="button" disabled={saving} onClick={() => { setChoosing(false); setError(''); }} style={buttonStyle}>
+        Cancelar
+      </button>
+    </div>
+    {saving && <span role="status" style={{ color: colors.textSecondary, fontSize: 12 }}>Guardando…</span>}
+    {error && <span role="alert" style={{ color: colors.red, fontSize: 12 }}>{error}</span>}
+  </div>;
 }
 
 function DeliverySchedule({ source, id, currentDate, onSaved }) {
@@ -1805,7 +1885,7 @@ function DeliverySchedule({ source, id, currentDate, onSaved }) {
 }
 
 // ─── Card pedido Shopify ──────────────────────────────────────────
-function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated }) {
+function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch }) {
   const { colors } = useTheme();
   const [expanded, setExpanded]     = useState(false);
   const [editingAddr, setEditingAddr] = useState(false);
@@ -1955,9 +2035,10 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated })
               )}
 
               <div style={{ color: colors.tealSoft }}>🛍️ Canal: Shopify</div>
-              {!['cancelled', 'entregado', 'en_camino', 'asignado_ruta'].includes(order.crmStatus) && order.fulfillmentStatus !== 'FULFILLED' && !order.raw?.cancelled_at && (
+              {!order.raw.delivered_at && !['cancelled', 'entregado', 'en_camino', 'asignado_ruta'].includes(order.crmStatus) && order.fulfillmentStatus !== 'FULFILLED' && !order.raw?.cancelled_at && (
                 <DeliverySchedule source="shopify" id={order.rawId} currentDate={order.raw?.delivery_date} onSaved={onAddressUpdated} />
               )}
+              <DispatchAction source="shopify" id={order.rawId} order={order.raw} onDispatch={onDispatch} />
             </div>
           </div>
         </div>

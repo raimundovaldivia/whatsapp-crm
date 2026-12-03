@@ -20,9 +20,13 @@ async function recordRouteOutcome(client, orgId, source, id, status, note = '') 
     `SELECT id, status, orders, stop_statuses
        FROM delivery_routes
       WHERE organization_id = $1 AND status IN ('sent', 'in_progress')
-      ORDER BY created_at DESC
+        AND CASE WHEN jsonb_typeof(orders) = 'array' THEN EXISTS (
+          SELECT 1 FROM jsonb_array_elements(orders) AS member
+           WHERE member->>'source' = $2 AND member->>'id' = $3
+        ) ELSE TRUE END
+      ORDER BY id
       FOR UPDATE`,
-    [orgId]
+    [orgId, source, String(id)]
   );
   const touched = [];
   for (const route of rows) {

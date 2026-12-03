@@ -1325,6 +1325,115 @@ router.patch('/history-payment', async (req, res) => {
   }
 });
 
+// Confirma una entrega desde Pedidos y registra el medio de pago en la misma transacción.
+router.patch('/mark-dispatched', async (req, res) => {
+  const { source, id, paymentMethod } = req.body || {};
+  const key = ['string', 'number'].includes(typeof id) ? String(id) : '';
+  const isBot = source === 'bot';
+  const validId = isBot ? /^[1-9]\d*$/.test(key) && Number(key) <= 2147483647
+    : /^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(key);
+  if ((!isBot && source !== 'shopify') || !validId ||
+      !['efectivo', 'transferencia', null].includes(paymentMethod)) {
+    return res.status(400).json({ error: 'Indica un pedido y un medio de pago válidos.' });
+  }
+
+  const table = isBot ? 'orders' : 'shopify_orders';
+  const idColumn = isBot ? 'id' : 'shopify_order_id';
+  let client;
+  try {
+    client = await getPool().connect();
+    await client.query('BEGIN');
+    // Repartos también bloquea la ruta antes del pedido.
+    const routeIds = await recordRouteOutcome(client, req.orgId, source, key, 'entregado');
+    const { rows: [order] } = await client.query(
+      `SELECT * FROM ${table} WHERE ${idColumn} = $1 AND organization_id = $2 FOR UPDATE`,
+      [key, req.orgId]
+    );
+    if (!order) throw Object.assign(new Error('Pedido no encontrado.'), { status: 404 });
+
+    const status = isBot ? order.status : order.crm_status;
+    const financialStatus = String(order.financial_status || '').toUpperCase();
+    if (['cancelled', 'failed'].includes(status) || order.last_attempt_status === 'cancelado_definitivo' ||
+        ['VOIDED', 'REFUNDED'].includes(financialStatus) || order.raw_json?.cancelledAt || order.cancelled_at) {
+      throw Object.assign(new Error('El pedido está cancelado o cerrado.'), { status: 409 });
+    }
+    if (order.delivered_at || status === 'entregado' || String(order.fulfillment_status || '').toUpperCase() === 'FULFILLED') {
+      if (order.delivered_at && (paymentMethod === null || paymentMethod === order.payment_method)) {
+        await client.query('ROLLBACK');
+        return res.json({ success: true, data: dispatchSummary(order) });
+      }
+      throw Object.assign(new Error('La entrega ya está registrada. Actualiza el pedido.'), { status: 409 });
+    }
+
+    const paid = isBot ? status === 'paid' : financialStatus === 'PAID';
+    if (paid && order.payment_method && paymentMethod && paymentMethod !== order.payment_method) {
+      throw Object.assign(new Error('El medio de pago registrado cambió. Actualiza el pedido.'), { status: 409 });
+    }
+    if (paymentMethod === null && (!paid || (isBot && !order.payment_method))) {
+      throw Object.assign(new Error('Selecciona Transferencia o Efectivo.'), { status: 400 });
+    }
+
+    const method = paymentMethod ?? order.payment_method;
+    const preservePayment = paid && Boolean(order.payment_method);
+    const amounts = preservePayment
+      ? { cash: order.payment_cash_amount, transfer: order.payment_transfer_amount }
+      : paymentBreakdown(method, order.total_price);
+    const cashReceived = !paid && method === 'efectivo';
+    const updates = isBot
+      ? "status = CASE WHEN $5::boolean THEN 'paid' WHEN status IN ('paid', 'payment_received') THEN status ELSE 'entregado' END,"
+      : "crm_status = 'entregado', financial_status = CASE WHEN $5::boolean THEN 'paid' ELSE financial_status END,";
+    const { rows: [updated] } = await client.query(
+      `UPDATE ${table}
+          SET ${updates}
+              delivered_at = NOW(),
+              payment_method = $1,
+              payment_cash_amount = $2,
+              payment_transfer_amount = $3,
+              payment_marked_at = CASE WHEN $5::boolean THEN NOW() ELSE payment_marked_at END,
+              payment_marked_by = CASE WHEN $5::boolean THEN $4 ELSE payment_marked_by END,
+              updated_at = NOW()
+        WHERE ${idColumn} = $6 AND organization_id = $7 RETURNING *`,
+      [method, amounts.cash, amounts.transfer, req.userId, cashReceived, key, req.orgId]
+    );
+
+    if (routeIds.length) {
+      const stopKey = `${source}_${key}`;
+      if (method) {
+        await client.query(
+          `UPDATE delivery_routes
+              SET stop_payments = COALESCE(stop_payments, '{}'::jsonb) || jsonb_build_object($1::text, $2::text),
+                  stop_payment_amounts = COALESCE(stop_payment_amounts, '{}'::jsonb) || jsonb_build_object($1::text, $3::jsonb)
+            WHERE organization_id = $4 AND id = ANY($5::int[])`,
+          [stopKey, method, JSON.stringify(amounts), req.orgId, routeIds]
+        );
+      }
+      await client.query(
+        `UPDATE conversations SET delivery_state = 'completed', updated_at = NOW()
+          WHERE organization_id = $1 AND delivery_route_id = ANY($2::int[]) AND delivery_stop_key = $3`,
+        [req.orgId, routeIds, stopKey]
+      );
+    }
+    await client.query('COMMIT');
+    return res.json({ success: true, data: dispatchSummary(updated) });
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    if (!err.status) console.error('[Orders/mark-dispatched]', err.message);
+    return res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo registrar el despacho.' });
+  } finally {
+    client?.release();
+  }
+});
+
+function dispatchSummary(order) {
+  const { delivered_at, payment_method, payment_cash_amount, payment_transfer_amount,
+    payment_marked_at, status, crm_status, financial_status } = order;
+  return {
+    delivered_at, payment_method, payment_cash_amount, payment_transfer_amount,
+    payment_marked_at, status, crm_status, financial_status,
+    delivery_follow_up: deliveryFollowUp.deliveryFollowUp(order),
+  };
+}
+
 /**
  * PATCH /api/orders/:id/status
  * Actualizar estado manualmente (ej: marcar como pagada)
