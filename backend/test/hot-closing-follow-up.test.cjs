@@ -4,7 +4,7 @@ const { load } = require('./helpers.cjs');
 
 const atChile = value => new Date(`${value}-03:00`);
 
-function harness({ candidate, optedOut = false }) {
+function harness({ candidate, optedOut = false, openOrder = false, windowOpen = true, channelProvider = 'kapso' }) {
   const calls = { sent: [], claimed: [], saved: [] };
   const db = {
     getHotClosingCandidates: async () => candidate ? [candidate] : [],
@@ -13,8 +13,11 @@ function harness({ candidate, optedOut = false }) {
       { direction: 'outbound', content: 'Perfecto, ¿cuál es tu dirección?' },
     ],
     getContact: async () => ({ opt_out: optedOut }),
-    claimHotClosingFollowUp: async (orgId, id, stage) => {
-      calls.claimed.push({ orgId, id, stage });
+    getWhatsappConfig: async () => ({ provider: 'kapso' }),
+    getWhatsappChannel: async () => ({ provider: channelProvider }),
+    claimHotClosingFollowUp: async (orgId, id, stage, channelId) => {
+      calls.claimed.push({ orgId, id, stage, channelId });
+      if (openOrder) return null;
       return { ...candidate, hot_follow_up_count: 1, hot_follow_up_stage: stage };
     },
     saveMessage: async message => { calls.saved.push(message); return message; },
@@ -23,14 +26,19 @@ function harness({ candidate, optedOut = false }) {
     updatePipelineState: async () => {},
   };
   const whatsapp = {
-    configForConversation: async () => ({ provider: 'kapso' }),
-    sendTextMessage: async (phone, message) => { calls.sent.push({ phone, message }); return { messages: [{ id: 'wamid.1' }] }; },
+    sendTextMessage: async (phone, message, config) => {
+      calls.sent.push({ phone, message, provider: config.provider });
+      return { messages: [{ id: 'wamid.1' }] };
+    },
     messageId: value => value.messages[0].id,
   };
   const service = load('src/services/follow-up.js', {
     '../db/database': db,
     './whatsapp-provider': whatsapp,
     './commercial': { permitted: async () => true },
+    './delivery-notifications': {
+      getCustomerServiceWindow: async () => ({ available: windowOpen, whatsappChannelId: candidate?.whatsapp_channel_id }),
+    },
     '@anthropic-ai/sdk': class { constructor() { this.messages = { create: async () => ({ content: [{ text: 'seguimiento' }] }) }; } },
   }, { console });
   return { service, calls };
@@ -38,16 +46,17 @@ function harness({ candidate, optedOut = false }) {
 
 test('envía el recordatorio de cinco minutos y pide solo el dato pendiente', async () => {
   const candidate = {
-    id: 10, organization_id: 1, phone_number: '56911111111', contact_name: 'Ana',
+    id: 10, organization_id: 1, whatsapp_channel_id: 42, phone_number: '56911111111', contact_name: 'Ana',
     pipeline_state: 'collecting_order', agent_mode: 'ai',
     order_draft: JSON.stringify({ items: [{ product_name: 'XL', quantity: 2 }], customer_name: 'Ana' }),
     sales_started_at: atChile('2026-10-14T12:49:00'),
     same_day_hold_until: atChile('2026-10-14T13:00:00'),
   };
-  const { service, calls } = harness({ candidate });
+  const { service, calls } = harness({ candidate, channelProvider: 'evolution', windowOpen: false });
   const result = await service.runHotClosingFollowUp(null, atChile('2026-10-14T12:55:00'));
   assert.equal(result.sent, 1);
-  assert.deepEqual(calls.claimed, [{ orgId: 1, id: 10, stage: 'address' }]);
+  assert.deepEqual(calls.claimed, [{ orgId: 1, id: 10, stage: 'address', channelId: 42 }]);
+  assert.equal(calls.sent[0].provider, 'evolution');
   assert.match(calls.sent[0].message, /mantengo la opción de despacho para hoy/i);
   assert.match(calls.sent[0].message, /dirección de entrega/i);
 });
@@ -90,4 +99,28 @@ test('un corte configurado en Resel acepta el minuto de las 13:00 y se comunica 
   assert.match(calls.sent[0].message, /hasta las 13:00/);
   const afterCutoff = await service.runHotClosingFollowUp(null, atChile('2026-11-30T13:01:00'));
   assert.equal(afterCutoff.sent, 0);
+});
+
+test('detiene el recordatorio si el cliente tiene un pedido activo al momento de reclamarlo', async () => {
+  const candidate = {
+    id: 14, organization_id: 1, whatsapp_channel_id: 42, phone_number: '56911111111',
+    pipeline_state: 'collecting_order', order_draft: '{}',
+  };
+  const { service, calls } = harness({ candidate, openOrder: true });
+  const result = await service.runHotClosingFollowUp(null, atChile('2026-10-14T12:40:00'));
+  assert.equal(result.sent, 0);
+  assert.equal(calls.claimed.length, 1);
+  assert.equal(calls.sent.length, 0);
+});
+
+test('omite el chat de Kapso si su ventana está cerrada', async () => {
+  const candidate = {
+    id: 15, organization_id: 1, whatsapp_channel_id: 42, phone_number: '56911111111',
+    pipeline_state: 'collecting_order', order_draft: '{}',
+  };
+  const { service, calls } = harness({ candidate, windowOpen: false });
+  const result = await service.runHotClosingFollowUp(null, atChile('2026-10-14T12:40:00'));
+  assert.equal(result.sent, 0);
+  assert.equal(calls.claimed.length, 0);
+  assert.equal(calls.sent.length, 0);
 });
