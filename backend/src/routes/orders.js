@@ -1434,6 +1434,92 @@ function dispatchSummary(order) {
   };
 }
 
+const REVERSIBLE_ORDER_STATUSES = ['draft', 'sent', 'payment_received', 'nuevo', 'por_despachar', 'asignado_ruta', 'en_camino', 'no_entregado', 'entregado'];
+
+router.patch('/:id/unmark-paid', async (req, res) => {
+  const id = Number(req.params.id);
+  if (!/^[1-9]\d*$/.test(req.params.id) || id > 2147483647) {
+    return res.status(400).json({ error: 'Pedido inválido.' });
+  }
+
+  let client;
+  try {
+    client = await getPool().connect();
+    await client.query('BEGIN');
+    const { rows: [order] } = await client.query(
+      'SELECT * FROM orders WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+      [id, req.orgId]
+    );
+    if (!order) throw Object.assign(new Error('Pedido no encontrado.'), { status: 404 });
+    if (order.status !== 'paid') {
+      await client.query('COMMIT');
+      return res.json({ success: true, data: dispatchSummary(order) });
+    }
+
+    const { rows: [evidence] } = await client.query(
+      `SELECT
+         EXISTS (
+           SELECT 1 FROM payment_proofs
+            WHERE organization_id = $2 AND order_id = $1
+              AND (status IN ('verified', 'pre_verified') OR bank_movement_id IS NOT NULL)
+         ) AS has_proof,
+         EXISTS (
+           SELECT 1 FROM bank_movements bm
+            CROSS JOIN LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(bm.matched_orders) = 'array' THEN bm.matched_orders ELSE '[]'::jsonb END
+            ) AS matched
+            WHERE bm.organization_id = $2 AND bm.status = 'matched'
+              AND matched->>'source' = 'bot' AND matched->>'id' = $1::int::text
+         ) AS reconciled,
+         EXISTS (
+           SELECT 1 FROM delivery_routes
+            WHERE organization_id = $2 AND stop_statuses->>$3 IN ('entregado', 'partial')
+              AND stop_payments->>$3 IN ('efectivo', 'mixto')
+         ) AS route_payment,
+         (
+           SELECT route.status FROM delivery_routes route
+            WHERE route.organization_id = $2 AND route.status IN ('draft', 'sent', 'in_progress')
+              AND COALESCE(route.stop_statuses->>$3, 'pending') = 'pending'
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(
+                  CASE WHEN jsonb_typeof(route.orders) = 'array' THEN route.orders ELSE '[]'::jsonb END
+                ) AS member
+                 WHERE member->>'source' = 'bot' AND member->>'id' = $1::int::text
+              )
+            ORDER BY (route.status = 'in_progress') DESC, route.id DESC LIMIT 1
+         ) AS route_status`,
+      [id, req.orgId, `bot_${id}`]
+    );
+    const recordedPayment = order.payment_record_source ||
+      (order.payment_marked_at && (!order.payment_previous_status || order.payment_method === 'efectivo'));
+    if (evidence.has_proof || evidence.reconciled || evidence.route_payment || order.shopify_order_id || recordedPayment) {
+      throw Object.assign(new Error('Este pedido tiene un pago registrado. Revísalo en Pagos o Repartos antes de cambiar su estado.'), { status: 409 });
+    }
+
+    const previous = order.payment_previous_status;
+    let status = 'nuevo';
+    if (order.delivered_at || previous === 'entregado') status = 'entregado';
+    else if (evidence.route_status) status = evidence.route_status === 'in_progress' ? 'en_camino' : 'asignado_ruta';
+    else if (REVERSIBLE_ORDER_STATUSES.includes(previous) && !['en_camino', 'asignado_ruta'].includes(previous)) status = previous;
+    else if (order.last_attempt_status === 'no_entregado') status = 'no_entregado';
+    else if (order.delivery_date || ['en_camino', 'asignado_ruta'].includes(previous)) status = 'por_despachar';
+
+    const { rows: [updated] } = await client.query(
+      `UPDATE orders SET status = $1, payment_previous_status = NULL, updated_at = NOW()
+        WHERE id = $2 AND organization_id = $3 RETURNING *`,
+      [status, id, req.orgId]
+    );
+    await client.query('COMMIT');
+    return res.json({ success: true, data: dispatchSummary(updated) });
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    if (!err.status) console.error('[Orders/unmark-paid]', err.message);
+    return res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo quitar la marca de pago.' });
+  } finally {
+    client?.release();
+  }
+});
+
 /**
  * PATCH /api/orders/:id/status
  * Actualizar estado manualmente (ej: marcar como pagada)
@@ -1443,12 +1529,26 @@ router.patch('/:id/status', async (req, res) => {
     const { status } = req.body;
     // Keep the individual card actions compatible with the operational states
     // already supported by the order list and bulk editor.
-    const validStatuses = ['nuevo', 'por_despachar', 'en_camino', 'no_entregado', 'entregado', 'draft', 'sent', 'payment_received', 'paid', 'cancelled'];
+    const validStatuses = [...REVERSIBLE_ORDER_STATUSES.filter(value => value !== 'asignado_ruta'), 'paid', 'cancelled'];
     if (!/^[1-9]\d*$/.test(String(req.params.id)) || !Number.isSafeInteger(Number(req.params.id))) {
       return res.status(400).json({ success: false, error: 'Pedido inválido' });
     }
     if (!validStatuses.includes(status)) {
       return res.status(400).json({ success: false, error: `Estado inválido. Opciones: ${validStatuses.join(', ')}` });
+    }
+
+    if (status === 'paid') {
+      const { rows: [marked] } = await getPool().query(
+        `UPDATE orders
+            SET payment_previous_status = status,
+                delivered_at = CASE WHEN status = 'entregado'
+                  THEN COALESCE(delivered_at, updated_at, created_at, NOW()) ELSE delivered_at END,
+                status = 'paid', updated_at = NOW()
+          WHERE id = $1 AND organization_id = $2 AND status = ANY($3::text[])
+          RETURNING *`,
+        [Number(req.params.id), req.orgId, REVERSIBLE_ORDER_STATUSES]
+      );
+      if (marked) return res.json({ success: true, data: marked });
     }
 
     const { rows: [order] } = await getPool().query(
@@ -1458,6 +1558,10 @@ router.patch('/:id/status', async (req, res) => {
     if (!order) return res.status(404).json({ success: false, error: 'Orden no encontrada' });
 
     const updates = { status, updated_at: new Date() };
+    if (status === 'paid') {
+      if (order.status === 'paid') return res.json({ success: true, data: order });
+      return res.status(409).json({ success: false, error: 'Este pedido no admite una marca de pago.' });
+    }
     // Delivery is independent from payment. Retain the original completion time
     // on retries, and never mark cash or a transfer as paid from this action.
     if (status === 'entregado') updates.delivered_at = order.delivered_at || new Date();

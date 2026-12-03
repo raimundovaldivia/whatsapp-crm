@@ -638,6 +638,7 @@ async function setupDatabase() {
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_marked_at    TIMESTAMP;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_marked_by    INTEGER REFERENCES users(id) ON DELETE SET NULL;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_record_source TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS charge_requested_at  TIMESTAMP;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS charge_message_id TEXT;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS charge_request_count INTEGER DEFAULT 0;
@@ -730,10 +731,9 @@ async function setupDatabase() {
       -- reaparece en la lista de Repartos aunque su status quede en 'paid'.
       ALTER TABLE orders         ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMP;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS delivered_at TIMESTAMP;
-      -- Backfill: los pedidos que hoy están entregados/pagados ya se repartieron.
-      -- (Su fecha aproximada es cuando se marcó el pago o la última actualización.)
+      -- Solo un estado de entrega explícito permite inferir una fecha histórica de entrega.
       UPDATE orders SET delivered_at = COALESCE(payment_marked_at, updated_at, created_at)
-        WHERE delivered_at IS NULL AND status IN ('entregado', 'paid');
+        WHERE delivered_at IS NULL AND status = 'entregado';
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_marked_at TIMESTAMP;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
       UPDATE shopify_orders SET delivered_at = COALESCE(payment_marked_at, updated_at, synced_at)

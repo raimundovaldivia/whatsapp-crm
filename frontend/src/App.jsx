@@ -633,6 +633,7 @@ export default function App() {
         <OrdersPanel
           onSelectConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
           onOrderPaid={() => setPendingOrders(n => Math.max(0, n - 1))}
+          onOrderUnpaid={loadOrderStats}
         />
       )}
 
@@ -670,6 +671,7 @@ export default function App() {
           paymentsMode
           onSelectConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
           onOrderPaid={() => setPendingOrders(n => Math.max(0, n - 1))}
+          onOrderUnpaid={loadOrderStats}
         />
       )}
 

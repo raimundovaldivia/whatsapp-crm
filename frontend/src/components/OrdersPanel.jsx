@@ -157,7 +157,7 @@ function getShopifyFulfillmentStyle(status, colors) {
 }
 
 // ─── Componente principal ─────────────────────────────────────────
-export default function OrdersPanel({ onSelectConversation, onOrderPaid, paymentsMode = false }) {
+export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false }) {
   const [returnOrder,setReturnOrder]=useState(null);
   const { colors } = useTheme();
   const [botOrders,        setBotOrders]        = useState([]);
@@ -594,6 +594,18 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
       if (newStatus === 'paid') onOrderPaid?.();
       showToast('Estado actualizado');
     } catch { showToast('Error actualizando estado', 'error'); }
+  };
+
+  const handleUnmarkPaid = async (orderId) => {
+    if (!window.confirm('¿Quitar la marca de pago de este pedido?')) return;
+    try {
+      const { data } = await api.patch(`/orders/${orderId}/unmark-paid`);
+      setBotOrders(prev => prev.map(order => order.id === orderId ? { ...order, ...data.data } : order));
+      onOrderUnpaid?.();
+      showToast('Marca de pago quitada');
+    } catch (err) {
+      showToast(err.response?.data?.error || 'No se pudo quitar la marca de pago', 'error');
+    }
   };
 
   const handleDispatch = async (source, id, paymentMethod) => {
@@ -1320,6 +1332,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, payment
                 {order.source === 'bot'
                   ? <BotOrderCard key={order._key} order={order.raw}
                       onStatusChange={handleStatusChange}
+                      onUnmarkPaid={handleUnmarkPaid}
                       onDispatch={handleDispatch}
                       onResendLink={handleResendLink}
                       onSyncShopify={handleSyncShopify}
@@ -1450,7 +1463,7 @@ function SelectBox({ checked, onChange, colors }) {
 }
 
 // ─── Card pedido Bot ──────────────────────────────────────────────
-function BotOrderCard({ order, onDispatch, onStatusChange, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated }) {
+function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated }) {
   const { colors } = useTheme();
   const [expanded,   setExpanded]   = useState(false);
   const [editMode,   setEditMode]   = useState(false);
@@ -1762,10 +1775,14 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onResendLink, onSyncS
               </button>
             )}
             <DispatchAction source="bot" id={order.id} order={order} onDispatch={onDispatch} />
-            {/* Marcar pagado: disponible en cualquier estado no pagado/cancelado */}
-            {!['paid', 'cancelled', 'entregado'].includes(order.status) && (
+            {!['paid', 'cancelled', 'failed'].includes(order.status) && (
               <button onClick={() => onStatusChange(order.id, 'paid')} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgAccent, color: colors.green, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: `1px solid ${colors.green}33`, cursor: 'pointer' }}>
                 <CheckCircle size={12} /> Marcar pagado
+              </button>
+            )}
+            {order.status === 'paid' && (
+              <button type="button" onClick={() => onUnmarkPaid(order.id)} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgHover, color: colors.warning, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: `1px solid ${colors.warning}33`, cursor: 'pointer' }}>
+                <RotateCcw size={12} /> Marcar como no pagado
               </button>
             )}
             {!['cancelled', 'paid', 'entregado'].includes(order.status) && (
