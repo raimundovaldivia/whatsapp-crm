@@ -718,6 +718,47 @@ async function updateFollowUpSent(id) {
   );
 }
 
+function hasOpenFulfillmentOrderSql(conversation) {
+  const phone = identityPhoneSql(`${conversation}.phone_number`);
+  const statuses = "'draft','nuevo','sent','payment_received','por_despachar','asignado_ruta','en_camino'";
+  return `(
+    EXISTS (
+      SELECT 1 FROM orders o
+      LEFT JOIN conversations order_chat
+        ON order_chat.id = o.conversation_id AND order_chat.organization_id = o.organization_id
+      WHERE o.organization_id = ${conversation}.organization_id
+        AND o.status IN (${statuses})
+        AND (
+          o.conversation_id = ${conversation}.id
+          OR (NULLIF(${phone}, '') IS NOT NULL AND (
+            ${identityPhoneSql('o.customer_phone')} = ${phone}
+            OR ${identityPhoneSql('order_chat.phone_number')} = ${phone}
+          ))
+        )
+    )
+    OR EXISTS (
+      SELECT 1 FROM shopify_orders o
+      WHERE o.organization_id = ${conversation}.organization_id
+        AND NULLIF(${phone}, '') IS NOT NULL
+        AND ${identityPhoneSql('o.customer_phone')} = ${phone}
+        AND COALESCE(o.crm_status, 'nuevo') IN (${statuses})
+        AND o.delivered_at IS NULL
+        AND UPPER(COALESCE(o.fulfillment_status, '')) <> 'FULFILLED'
+        AND UPPER(COALESCE(o.financial_status, '')) NOT IN ('VOIDED', 'REFUNDED')
+        AND COALESCE(o.raw_json->>'cancelled_at', '') = ''
+    )
+  )`;
+}
+
+async function hasOpenFulfillmentOrder(orgId, conversationId) {
+  const row = await queryOne(
+    `SELECT ${hasOpenFulfillmentOrderSql('c')} AS has_open_order
+       FROM conversations c WHERE c.organization_id = $1 AND c.id = $2`,
+    [orgId, conversationId]
+  );
+  return row?.has_open_order === true;
+}
+
 /**
  * Busca conversaciones abandonadas dentro de la ventana de 24h.
  * Criterios: cliente escribió hace 2-22h, bot estaba activo, sin follow-up reciente.
@@ -742,7 +783,7 @@ async function getStalledConversations({ organizationId = null, minIdleHours = 4
     SELECT
       c.id, c.organization_id, c.phone_number, c.contact_name,
       c.pipeline_state, c.order_draft, c.last_inbound_at,
-      c.follow_up_sent_at, c.agent_mode,
+      c.follow_up_sent_at, c.agent_mode, c.whatsapp_channel_id,
       o.name AS org_name
     FROM conversations c
     JOIN organizations o ON o.id = c.organization_id
@@ -773,7 +814,8 @@ async function getStalledConversations({ organizationId = null, minIdleHours = 4
         )
           AND lm.direction = 'outbound' AND lm.sent_by = 'ai'
       )
-      -- No mandar follow-up si ya existe un pedido activo (no cancelado) en las últimas 48h
+      AND NOT ${hasOpenFulfillmentOrderSql('c')}
+      -- Mantener la exclusión de pedidos recientes en el mismo chat (no cancelado) en las últimas 48h
       AND NOT EXISTS (
         SELECT 1 FROM orders o2
         WHERE o2.conversation_id = c.id
@@ -989,11 +1031,13 @@ async function getHotClosingCandidates(now = new Date()) {
            c.pipeline_state, c.order_draft, c.agent_mode,
            c.sales_started_at, c.same_day_hold_until,
            c.hot_follow_up_sent_at, c.hot_follow_up_count, c.hot_follow_up_stage,
-           c.last_inbound_at, c.last_message_at, delivery.value AS delivery_info
+           c.last_inbound_at, c.last_message_at, c.whatsapp_channel_id, delivery.value AS delivery_info
       FROM conversations c
       LEFT JOIN settings delivery ON delivery.organization_id = c.organization_id AND delivery.key = 'delivery_info'
      WHERE c.agent_mode = 'ai'
+       AND c.source_channel = 'whatsapp'
        AND NOT ${isAdQuoteFollowUpConversation('c')}
+       AND NOT ${hasOpenFulfillmentOrderSql('c')}
        AND c.pipeline_state IN ('interested','collecting_order')
        AND COALESCE(c.hot_lead_excluded, FALSE) = FALSE
        AND COALESCE(c.hot_follow_up_count, 0) < $2
@@ -1040,7 +1084,7 @@ async function getHotClosingCandidates(now = new Date()) {
   return rows;
 }
 
-async function claimHotClosingFollowUp(organizationId, conversationId, stage) {
+async function claimHotClosingFollowUp(organizationId, conversationId, stage, whatsappChannelId) {
   return queryOne(`
     UPDATE conversations
        SET hot_follow_up_sent_at = NOW(),
@@ -1049,7 +1093,10 @@ async function claimHotClosingFollowUp(organizationId, conversationId, stage) {
            updated_at = NOW()
      WHERE id = $1 AND organization_id = $2
        AND agent_mode = 'ai'
+       AND source_channel = 'whatsapp'
+       AND whatsapp_channel_id IS NOT DISTINCT FROM $5
        AND NOT ${isAdQuoteFollowUpConversation('conversations')}
+       AND NOT ${hasOpenFulfillmentOrderSql('conversations')}
        AND pipeline_state IN ('interested','collecting_order')
        AND COALESCE(hot_lead_excluded, FALSE) = FALSE
        AND COALESCE(hot_follow_up_count, 0) < $4
@@ -1087,7 +1134,7 @@ async function claimHotClosingFollowUp(organizationId, conversationId, stage) {
             AND pp.created_at > NOW() - INTERVAL '48 hours'
        )
      RETURNING *
-  `, [conversationId, organizationId, stage, salesClosing.MAX_HOT_FOLLOW_UPS]);
+  `, [conversationId, organizationId, stage, salesClosing.MAX_HOT_FOLLOW_UPS, whatsappChannelId ?? null]);
 }
 
 async function markConversationAsRead(id) {
@@ -3170,7 +3217,7 @@ module.exports = {
   updatePipelineState, calculateLeadQualification, applyLeadQualification, refreshLeadQualification, getOrderDraft, claimOrderCreation,
   // Scheduled orders
   createScheduledOrder, getPendingScheduledOrders, markScheduledOrderSent, cancelScheduledOrder,
-  updateLastInbound, updateFollowUpSent, getStalledConversations,
+  updateLastInbound, updateFollowUpSent, getStalledConversations, hasOpenFulfillmentOrder,
   getPersonalOfferCandidates, claimPersonalOffer, markPersonalOfferSent, markPersonalOfferFailed, getActivePersonalOffer,
   beginSalesClosing, clearSameDayHold, getHotClosingCandidates, claimHotClosingFollowUp,
   // Messages
