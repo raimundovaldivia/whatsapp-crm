@@ -83,7 +83,7 @@ test('la encuesta se registra y deriva antes de activar ventas', async () => {
       setLastEscalation: async (_id, _message, reason) => { escalation = reason; },
     },
     './customer-feedback': feedback,
-    './commercial': { consumeBotTurn: async () => assert.fail('La encuesta no debe activar ventas') },
+    './commercial': { consumeBotTurn: async () => {}, permitted: async () => assert.fail('La encuesta no debe activar ventas') },
   });
   const result = await pipeline.processMessage(4, 22, '2/5, los huevos llegaron rotos');
   assert.equal(result.reason, 'SURVEY_RECORDED');
