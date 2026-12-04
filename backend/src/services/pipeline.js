@@ -349,42 +349,16 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
       return { response: null, skipped: true, newState: 'opted_out', reason: 'MARKETING_OPT_OUT' };
     }
   }
-  const noop = { step:()=>{}, context:()=>{}, intent:()=>{}, escalation:()=>{}, agent:()=>{}, error:()=>{} };
-  const L = log || noop;
-  const conversation = await db.getConversationById(conversationId, orgId);
-  if (!conversation) return { response: null, skipped: true, reason: 'CONVERSATION_NOT_FOUND' };
-  let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16);
-  if ((conversation.source_channel || 'whatsapp') === 'whatsapp' && typeof customerFeedback.handleInboundFeedback === 'function') {
-    let feedback;
-    try {
-      feedback = await customerFeedback.handleInboundFeedback(orgId, conversationId, userMessage, null, history);
-    } catch (error) {
-      console.warn('[Pipeline] No se pudo registrar feedback:', error.message);
-      return { response: null, skipped: true, reason: 'SURVEY_STORAGE_ERROR' };
-    }
-    if (feedback) {
-      L.step('customer_feedback', feedback.reason);
-      if (!feedback.response) return { response: null, skipped: true, reason: feedback.reason };
-      const result = { response: feedback.response, agentType: feedback.agentType, reason: feedback.reason };
-      if (!feedback.needsHuman) return result;
-      const score = feedback.score ? ` (${feedback.score}/5)` : '';
-      const reason = `Feedback negativo de primera compra${score}: ${feedback.text.slice(0, 300)}`;
-      await db.setAgentMode(conversationId, 'coordinating');
-      await db.setLastEscalation(conversationId, userMessage, reason);
-      return {
-        ...result,
-        switchToHuman: true,
-        escalationReason: reason,
-        adminNotice: `💬 *Feedback primera compra* — ${conversation.contact_name || conversation.phone_number}${score}. "${feedback.text.slice(0, 300)}"`,
-      };
-    }
-  }
   try { await require('./commercial').consumeBotTurn(orgId); }
   catch(error) {
     if (![403,429].includes(error.status)) throw error;
     log?.step?.('commercial_pause', error.message);
     return { response: null, skipped: true, reason: error.code || 'COMMERCIAL_ACCESS' };
   }
+  const noop = { step:()=>{}, context:()=>{}, intent:()=>{}, escalation:()=>{}, agent:()=>{}, error:()=>{} };
+  const L = log || noop;
+  const conversation = await db.getConversationById(conversationId, orgId);
+  if (!conversation) return { response: null, skipped: true, reason: 'CONVERSATION_NOT_FOUND' };
   const collection = await db.getCollectionState(orgId, conversation.phone_number);
   if (collection) return require('./collection-bot').reply(orgId, userMessage, collection);
   const { funnel: salesFunnel, lastPurchase } = await resolveSalesProfile(orgId, conversation);
@@ -413,6 +387,32 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
       newState: conversation?.pipeline_state || 'exploring',
       switchToHuman: false,
     };
+  }
+  let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16);
+  if ((conversation.source_channel || 'whatsapp') === 'whatsapp' && typeof customerFeedback.handleInboundFeedback === 'function') {
+    let feedback;
+    try {
+      feedback = await customerFeedback.handleInboundFeedback(orgId, conversationId, userMessage, null, history);
+    } catch (error) {
+      console.warn('[Pipeline] No se pudo registrar feedback:', error.message);
+      return { response: null, skipped: true, reason: 'SURVEY_STORAGE_ERROR' };
+    }
+    if (feedback) {
+      L.step('customer_feedback', feedback.reason);
+      if (!feedback.response) return { response: null, skipped: true, reason: feedback.reason };
+      const result = { response: feedback.response, agentType: feedback.agentType, reason: feedback.reason };
+      if (!feedback.needsHuman) return result;
+      const score = feedback.score ? ` (${feedback.score}/5)` : '';
+      const reason = `Feedback negativo de primera compra${score}: ${feedback.text.slice(0, 300)}`;
+      await db.setAgentMode(conversationId, 'coordinating');
+      await db.setLastEscalation(conversationId, userMessage, reason);
+      return {
+        ...result,
+        switchToHuman: true,
+        escalationReason: reason,
+        adminNotice: `💬 *Feedback primera compra* — ${conversation.contact_name || conversation.phone_number}${score}. "${feedback.text.slice(0, 300)}"`,
+      };
+    }
   }
   if (['collecting_order', 'interested', 'template_sent', 'opted_out'].includes(conversation.pipeline_state)
       && inboundPolicy.isPurchaseDecline(userMessage)) {
