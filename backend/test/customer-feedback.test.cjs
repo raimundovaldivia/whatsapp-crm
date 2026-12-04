@@ -20,6 +20,7 @@ test('interpreta notas y comentarios claros sin confundir un pedido nuevo', () =
   assert.equal(service.parseFeedbackReply('No quedé conforme').sentiment, 'negative');
   assert.equal(service.parseFeedbackReply('Quiero 2 bandejas'), null);
   assert.equal(service.parseFeedbackReply('2 cajas XL'), null);
+  assert.equal(service.parseFeedbackReply('Quiero una bandeja'), null);
   assert.equal(service.parseFeedbackReply('2,5'), null);
   assert.equal(service.parseFeedbackReply('Les doy un 5, los huevos excelentes').score, 5);
   assert.equal(service.parseFeedbackReply('Me llegaron huevos rotos').sentiment, 'negative');
@@ -70,6 +71,19 @@ test('una respuesta repetida se silencia y una encuesta vencida no intercepta ve
   assert.equal((await service.handleInboundFeedback(4, 22, '5', null, survey)).reason, 'SURVEY_ALREADY_REPLIED');
   assert.equal(await service.handleInboundFeedback(4, 22, '5', null, [{ ...survey[0], created_at: '2020-01-01' }]), null);
   assert.equal(calls, 2);
+});
+
+test('agrega el comentario posterior sin sobrescribir la nota y deriva un reclamo', async () => {
+  const history = [{ direction: 'outbound', agent_type: 'customer_feedback_ack' }];
+  const service = serviceWith(async (sql, params) => {
+    assert.match(sql, /SET feedback_text/);
+    assert.doesNotMatch(sql, /SET[^]*score =/);
+    assert.equal(params.join('|'), 'Los huevos llegaron rotos|negative|4|22');
+    return { rows: [{ id: 9 }] };
+  });
+  const result = await service.handleInboundFeedback(4, 22, 'Los huevos llegaron rotos', null, history);
+  assert.equal(result.needsHuman, true);
+  assert.equal((await service.handleInboundFeedback(4, 22, 'Gracias', null, history)).response, null);
 });
 
 test('la encuesta se registra y deriva antes de activar ventas', async () => {
