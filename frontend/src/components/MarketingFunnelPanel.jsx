@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useTheme } from '../theme.js';
-import { dashboardAPI } from '../utils/api.js';
+import { dashboardAPI, metaAPI } from '../utils/api.js';
 import './MarketingFunnelPanel.css';
 
 const number = new Intl.NumberFormat('es-CL');
+const money = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 });
+const multiple = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat('es-CL', { style: 'percent', maximumFractionDigits: 1 });
 const date = new Intl.DateTimeFormat('es-CL', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const formatDate = value => date.format(new Date(`${value}T00:00:00Z`));
@@ -38,6 +40,52 @@ function Breakdown({ title, rows, labels }) {
         </tr>)}</tbody>
       </table>
     </div>
+  </section>;
+}
+
+function AcquisitionReport({ acquisition, start, end }) {
+  const [meta, setMeta] = useState(null);
+  const [manualSpend, setManualSpend] = useState('');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    metaAPI.insights({ since: start, until: end }, controller.signal)
+      .then(({ insights }) => {
+        if (controller.signal.aborted) return;
+        const amount = insights?.spend == null || insights.spend === '' ? NaN : Number(insights.spend);
+        const spend = insights?.account_currency === 'CLP' && Number.isFinite(amount) && amount >= 0 ? amount : null;
+        setMeta({ spend, account: insights?.account_name, currency: insights?.account_currency });
+      })
+      .catch(() => { if (!controller.signal.aborted) setMeta({ spend: null }); });
+    return () => controller.abort();
+  }, [start, end]);
+
+  const { all, ads } = acquisition;
+  const spend = meta?.spend ?? (manualSpend ? Number(manualSpend) : null);
+  const ticket = group => group.ordersWithAmount ? money.format(group.revenue / group.ordersWithAmount) : '—';
+  const revenue = ads.converted && !ads.ordersWithAmount ? '—' : money.format(ads.revenue);
+  const completeRevenue = ads.converted === ads.ordersWithAmount;
+  const cost = count => spend != null && count ? money.format(spend / count) : '—';
+
+  return <section className="marketing-card marketing-report">
+    <h2>Rendimiento de nuevos leads</h2>
+    <p>Personas que escribieron por primera vez en el período y aún no habían recibido un pedido. Las ventas consideran la primera entrega, aunque siga pendiente de pago.</p>
+    <div className="marketing-metrics marketing-acquisition-metrics">
+      <Metric label="Ticket promedio de nuevos leads" value={ticket(all)} detail={`${number.format(all.ordersWithAmount)} primeras entregas con monto`} />
+      <Metric label="Nuevos leads de Meta" value={number.format(ads.leads)} detail={`${number.format(ads.converted)} con primera entrega · ${rate(ads.converted, ads.leads)} de conversión`} />
+      <Metric label="Ticket promedio desde Meta" value={ticket(ads)} detail={`${number.format(ads.ordersWithAmount)} primeras entregas con monto`} />
+      <Metric label="Ventas de primeras entregas desde Meta" value={revenue} detail={`${number.format(ads.ordersWithAmount)} de ${number.format(ads.converted)} entregas con monto`} accent />
+      <Metric label="Gasto en Meta" value={spend == null ? '—' : money.format(spend)} detail={meta?.spend != null ? (meta.account || 'Cuenta publicitaria conectada') : manualSpend ? 'Monto ingresado para este cálculo' : meta ? 'Sin gasto disponible en CLP' : 'Consultando Meta…'} />
+      <Metric label="Costo por nuevo lead de Meta" value={cost(ads.leads)} detail="Gasto ÷ nuevos leads atribuidos" />
+      <Metric label="Costo por nuevo cliente de Meta" value={cost(ads.converted)} detail="Gasto ÷ nuevos leads con primera entrega" />
+      <Metric label="ROAS de primeras entregas" value={spend > 0 && completeRevenue ? `${multiple.format(ads.revenue / spend)}×` : '—'} detail="Ventas atribuidas ÷ gasto total de la cuenta" />
+    </div>
+    {meta && meta.spend === null && <label className="marketing-period marketing-manual-spend">
+      Gasto del período en CLP
+      <input inputMode="numeric" value={manualSpend} onChange={event => setManualSpend(event.target.value.replace(/[^0-9]/g, '').slice(0, 12))} placeholder="Ingresar monto" />
+    </label>}
+    {meta?.currency && meta.currency !== 'CLP' && <p>Meta reporta el gasto en {meta.currency}. Ingresa su equivalente en CLP para calcular el retorno.</p>}
+    {!completeRevenue && <p>Faltan montos en algunas primeras entregas atribuidas a Meta. El ROAS estará disponible cuando estén registrados.</p>}
   </section>;
 }
 
@@ -120,6 +168,7 @@ export default function MarketingFunnelPanel() {
           <Metric label="Tasa de conversión" value={rate(metrics.converted, metrics.leads)} detail="Primeras entregas ÷ leads" />
           <Metric label="Clientes que recompraron" value={number.format(metrics.repeatBuyers)} detail="Ya eran clientes cuando escribieron y recibieron otro pedido en el período" />
         </div>
+        {data.acquisition && <AcquisitionReport key={`${data.start}:${data.end}`} acquisition={data.acquisition} start={data.start} end={data.end} />}
         {!metrics.contacts ? <p className="marketing-card marketing-report" role="status">No hay mensajes entrantes en este período.</p> : <>
           <div className="marketing-columns">
             <section className="marketing-card marketing-report">

@@ -543,7 +543,7 @@ router.get('/ads/insights', async (req, res) => {
     const since = req.query.since || new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
     const until = req.query.until || new Date().toISOString().slice(0, 10);
     const data = await meta.graphGet(`${connection.ad_account_id}/insights`, token, {
-      fields: 'account_name,spend,impressions,reach,clicks,ctr,cpc,cpm,actions,action_values',
+      fields: 'account_name,account_currency,spend,impressions,reach,clicks,ctr,cpc,cpm,actions,action_values',
       time_range: JSON.stringify({ since, until }), level: 'account',
     });
     res.json({ since, until, insights: data.data?.[0] || null });

@@ -30,7 +30,7 @@
 .marketing-panel .marketing-range { margin: 0; font-size: 13px; }
 .marketing-period { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 
-.marketing-period select, .marketing-panel button {
+.marketing-period select, .marketing-period input, .marketing-panel button {
   padding: 9px 12px;
   border: 1px solid var(--marketing-line);
   border-radius: 8px;
@@ -43,6 +43,9 @@
 .marketing-panel button { margin-top: 12px; }
 .marketing-card { border: 1px solid var(--marketing-line); border-radius: 12px; background: var(--marketing-card); }
 .marketing-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 12px; }
+.marketing-acquisition-metrics { margin-top: 16px; }
+.marketing-manual-spend { margin-top: 14px; flex-wrap: wrap; }
+.marketing-manual-spend input { width: min(100%, 170px); cursor: text; }
 .marketing-metric { display: grid; align-content: start; gap: 6px; padding: 15px; }
 .marketing-metric-accent { background: var(--marketing-accent); border-color: var(--marketing-green); }
 .marketing-metric > span { font-weight: 600; font-size: 13px; }

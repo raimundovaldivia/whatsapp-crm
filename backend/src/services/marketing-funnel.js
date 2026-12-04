@@ -32,6 +32,8 @@ const QUERY = `
     FROM today
   ), crm_orders AS MATERIALIZED (
     SELECT o.id, o.conversation_id, o.shopify_order_id, o.delivered_at, o.created_at, o.status,
+           CASE WHEN BTRIM(o.total_price::text) ~ '^[0-9]+([.,][0-9]+)?$'
+                THEN REPLACE(BTRIM(o.total_price::text), ',', '.')::numeric END AS total,
            ${phoneKey('o.customer_phone')} AS phone
     FROM orders o
     WHERE o.organization_id = $1 AND o.status IS DISTINCT FROM 'cancelled'
@@ -71,25 +73,31 @@ const QUERY = `
   ), orders_with_identity AS (
     SELECT COALESCE(c.person, 'phone:' || o.phone) AS person,
            COALESCE('shopify:' || NULLIF(o.shopify_order_id, ''), 'crm:' || o.id) AS order_key,
-           o.delivered_at, o.created_at, o.status
+           o.delivered_at, o.created_at, o.status, o.total, FALSE AS is_shopify
     FROM crm_orders o LEFT JOIN chats c ON c.id = o.conversation_id
     UNION ALL
     SELECT COALESCE(link.person, 'phone:' || ${phoneKey('s.customer_phone')}),
-           'shopify:' || s.shopify_order_id, s.delivered_at, s.shopify_created_at, s.crm_status
+           'shopify:' || s.shopify_order_id, s.delivered_at, s.shopify_created_at, s.crm_status,
+           CASE WHEN UPPER(COALESCE(s.financial_status, '')) = 'REFUNDED' THEN 0
+                WHEN s.total_price >= 0 THEN s.total_price END, TRUE
     FROM shopify_orders s
     LEFT JOIN linked_shopify link ON link.shopify_order_id = s.shopify_order_id
     WHERE s.organization_id = $1
       AND s.crm_status IS DISTINCT FROM 'cancelled'
       AND UPPER(COALESCE(s.financial_status, '')) NOT IN ('VOIDED', 'CANCELLED')
   ), distinct_deliveries AS (
-    SELECT d.person, d.order_key, MIN(d.delivered_at) AS delivered_at
+    SELECT d.person, d.order_key, MIN(d.delivered_at) AS delivered_at,
+           COALESCE(MAX(d.total) FILTER (WHERE d.is_shopify), MAX(d.total)) AS total
     FROM orders_with_identity d JOIN first_seen f ON f.person = d.person CROSS JOIN bounds b
-    WHERE d.delivered_at <= b.now_utc GROUP BY d.person, d.order_key
+    WHERE d.delivered_at IS NULL OR d.delivered_at <= b.now_utc
+    GROUP BY d.person, d.order_key HAVING MIN(d.delivered_at) IS NOT NULL
   ), ranked_deliveries AS (
-    SELECT person, delivered_at, ROW_NUMBER() OVER (PARTITION BY person ORDER BY delivered_at, order_key) AS delivery_number
+    SELECT person, delivered_at, total,
+           ROW_NUMBER() OVER (PARTITION BY person ORDER BY delivered_at, order_key) AS delivery_number
     FROM distinct_deliveries
   ), purchase_history AS (
     SELECT person, MIN(delivered_at) AS first_delivery,
+           MAX(total) FILTER (WHERE delivery_number = 1) AS first_delivery_total,
            BOOL_OR(delivery_number > 1 AND delivered_at >= b.start_utc) AS repeat_delivery
     FROM ranked_deliveries CROSS JOIN bounds b GROUP BY person
   ), cohort_orders AS (
@@ -105,6 +113,7 @@ const QUERY = `
          s.first_inbound >= b.start_utc AS first_time_contact,
          COALESCE(h.first_delivery < f.period_first, FALSE) AS existing_customer,
          COALESCE(h.first_delivery >= f.period_first, FALSE) AS converted,
+         h.first_delivery_total,
          COALESCE(h.repeat_delivery, FALSE) AS repeat_delivery,
          COALESCE(o.ordered, FALSE) AS ordered, COALESCE(o.active_order, FALSE) AS active_order,
          first_chat.source_channel,
@@ -150,10 +159,24 @@ function record(metrics, person) {
   if (person.converted) metrics.converted++;
 }
 
+function acquisitionCounts() {
+  return { leads: 0, converted: 0, ordersWithAmount: 0, revenue: 0 };
+}
+
+function recordAcquisition(metrics, person) {
+  metrics.leads++;
+  if (!person.converted) return;
+  metrics.converted++;
+  if (person.first_delivery_total == null) return;
+  metrics.ordersWithAmount++;
+  metrics.revenue += Number(person.first_delivery_total);
+}
+
 async function getMarketingFunnel(pool, organizationId, days) {
   const { rows } = await pool.query(QUERY, [organizationId, days]);
   const { start_day: start, end_day: end } = rows[0];
   const summary = counts();
+  const acquisition = { all: acquisitionCounts(), ads: acquisitionCounts() };
   const stages = new Map(STAGES.map(([key, label]) => [key, { key, label, count: 0 }]));
   const channels = new Map();
   const sources = new Map();
@@ -173,6 +196,10 @@ async function getMarketingFunnel(pool, organizationId, days) {
       record(metrics, person);
     }
     if (person.existing_customer) continue;
+    if (person.first_time_contact) {
+      recordAcquisition(acquisition.all, person);
+      if (source === 'meta_ad') recordAcquisition(acquisition.ads, person);
+    }
     let stage = person.converted ? 'delivered' : person.pipeline_state;
     if (stage === 'collecting_order') {
       if (person.active_order) stage = 'confirmed';
@@ -181,7 +208,7 @@ async function getMarketingFunnel(pool, organizationId, days) {
     (stages.get(stage) || stages.get('unknown')).count++;
   }
 
-  return { start, end, summary, stages: [...stages.values()], channels: [...channels.values()], sources: [...sources.values()], daily: [...daily.values()] };
+  return { start, end, summary, acquisition, stages: [...stages.values()], channels: [...channels.values()], sources: [...sources.values()], daily: [...daily.values()] };
 }
 
 module.exports = { getMarketingFunnel };
