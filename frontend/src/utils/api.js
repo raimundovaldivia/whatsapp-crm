@@ -98,6 +98,7 @@ export const catalogoAPI = {
 };
 
 export const dashboardAPI = {
+  getCustomerFeedback: (start, end, signal) => api.get('/customer-feedback', { params: { start, end, limit: 100 }, signal }).then(r => r.data),
   getWins: () => api.get('/dashboard/wins').then(r => r.data.data),
   getMarketingFunnel: (period, signal) => api.get('/dashboard/marketing-funnel', {
     params: period === 'week' ? { period } : { days: period }, signal,
