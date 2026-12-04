@@ -14,13 +14,17 @@ router.use(requireAuth);
 router.use(requireRole('owner', 'admin'));
 
 router.get('/marketing-funnel', async (req, res) => {
+  const { period } = req.query;
   const days = req.query.days ?? '30';
+  if (period !== undefined && (period !== 'week' || req.query.days !== undefined)) {
+    return res.status(400).json({ success: false, error: 'Selecciona la semana actual o un período en días.' });
+  }
   if (typeof days !== 'string' || !/^(?:[1-9]|[1-8][0-9]|90)$/.test(days)) {
     return res.status(400).json({ success: false, error: 'El período debe ser de 1 a 90 días.' });
   }
 
   try {
-    const data = await getMarketingFunnel(getPool(), req.orgId, Number(days));
+    const data = await getMarketingFunnel(getPool(), req.orgId, period ?? Number(days));
     res.set('Cache-Control', 'no-store');
     return res.json({ success: true, data });
   } catch (err) {

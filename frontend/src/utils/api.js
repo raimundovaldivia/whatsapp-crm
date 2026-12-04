@@ -99,7 +99,9 @@ export const catalogoAPI = {
 
 export const dashboardAPI = {
   getWins: () => api.get('/dashboard/wins').then(r => r.data.data),
-  getMarketingFunnel: (days, signal) => api.get('/dashboard/marketing-funnel', { params: { days }, signal }).then(r => r.data.data),
+  getMarketingFunnel: (period, signal) => api.get('/dashboard/marketing-funnel', {
+    params: period === 'week' ? { period } : { days: period }, signal,
+  }).then(r => r.data.data),
   getPersonalOffers: (days = 30) => api.get('/dashboard/personal-offers', { params: { days } }).then(r => r.data.data),
 };
 
