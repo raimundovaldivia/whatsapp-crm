@@ -89,6 +89,55 @@ function AcquisitionReport({ acquisition, start, end }) {
   </section>;
 }
 
+const responseDate = new Intl.DateTimeFormat('es-CL', {
+  dateStyle: 'short', timeZone: 'America/Santiago',
+});
+
+function CustomerFeedbackReport({ start, end }) {
+  const [result, setResult] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    dashboardAPI.getCustomerFeedback(start, end, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setResult(data); })
+      .catch(() => { if (!controller.signal.aborted) setResult({ error: true }); });
+    return () => controller.abort();
+  }, [start, end, attempt]);
+
+  const summary = result?.summary;
+  const replies = result?.feedback?.filter(entry => entry.status === 'replied') || [];
+  return <section className="marketing-card marketing-report" aria-labelledby="customer-feedback-heading">
+    <h2 id="customer-feedback-heading">Encuesta de primera compra</h2>
+    <p>Resultados de las encuestas enviadas en el período seleccionado.</p>
+    {!result && <p role="status">Cargando encuestas.</p>}
+    {result?.error && <div role="alert">
+      <p>No fue posible cargar las encuestas.</p>
+      <button type="button" onClick={() => { setResult(null); setAttempt(value => value + 1); }}>Reintentar</button>
+    </div>}
+    {summary && <div className="marketing-metrics marketing-acquisition-metrics">
+      <Metric label="Enviadas" value={number.format(summary.sent)} detail={`${number.format(summary.awaiting)} sin respuesta`} />
+      <Metric label="Respuestas" value={number.format(summary.responses)} detail={`${rate(summary.responses, summary.sent)} de participación`} />
+      <Metric label="Nota promedio" value={summary.average_score == null ? '—' : `${multiple.format(summary.average_score)}/5`} detail={`${number.format(summary.scored)} respuestas con nota`} accent />
+      <Metric label="Evaluaciones negativas" value={number.format(summary.negative)} detail="Notas de 1 a 3 o comentarios negativos" />
+    </div>}
+    {!!replies.length && <div className="marketing-table-scroll">
+      <table aria-label="Evaluaciones de primera compra">
+        <thead><tr>
+          <th scope="col">Fecha</th><th scope="col">Cliente / pedido</th><th scope="col">Evaluación</th><th scope="col">Comentario</th>
+        </tr></thead>
+        <tbody>{replies.map(entry => <tr key={entry.id}>
+          <td>{responseDate.format(new Date(entry.replied_at))}</td>
+          <th scope="row">{entry.customer_name || entry.customer_phone}{entry.order_label && <small> · {entry.order_label}</small>}</th>
+          <td>{entry.score != null ? `${entry.score}/5` : entry.sentiment === 'negative' ? 'Negativa' : 'Positiva'}</td>
+          <td style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{entry.feedback_text}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    {summary && summary.responses > replies.length && <p>Se muestran las {replies.length} respuestas más recientes de {summary.responses}.</p>}
+    {summary?.responses === 0 && <p role="status">Aún no hay respuestas registradas para este período.</p>}
+  </section>;
+}
+
 function DailyTrend({ days }) {
   const max = Math.max(1, ...days.map(day => day.leads));
   return <section className="marketing-card marketing-report">
@@ -170,6 +219,7 @@ export default function MarketingFunnelPanel({ initialPeriod = '30' }) {
           <Metric label="Clientes que recompraron" value={number.format(metrics.repeatBuyers)} detail="Ya eran clientes cuando escribieron y recibieron otro pedido en el período" />
         </div>
         {data.acquisition && <AcquisitionReport key={`${data.start}:${data.end}`} acquisition={data.acquisition} start={data.start} end={data.end} />}
+        <CustomerFeedbackReport key={`${data.start}:${data.end}`} start={data.start} end={data.end} />
         {!metrics.contacts ? <p className="marketing-card marketing-report" role="status">No hay mensajes entrantes en este período.</p> : <>
           <div className="marketing-columns">
             <section className="marketing-card marketing-report">
