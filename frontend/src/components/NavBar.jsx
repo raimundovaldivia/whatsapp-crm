@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  BarChart2, Check, ChevronRight, Facebook, Layers, LogOut, Mail, Megaphone, Menu,
+  BarChart2, Check, ChevronRight, Facebook, Layers, LayoutDashboard, LogOut, Mail, Megaphone, Menu,
   MessageSquare, Moon, Receipt, Settings, Share2, ShoppingBag, Store, Sun,
   Truck, UserCog, Users, Wifi, WifiOff, X,
 } from 'lucide-react';
@@ -15,6 +15,7 @@ const ROLE_VIEWS = {
 };
 
 const MAIN_NAV_ITEMS = [
+  { key: 'marketing', icon: LayoutDashboard, label: 'Dashboard' },
   { key: 'chats',    icon: MessageSquare, label: 'Chats' },
   { key: 'mailbox',  icon: Mail,         label: 'Correos' },
   { key: 'orders',   icon: ShoppingBag,   label: 'Pedidos' },
@@ -24,7 +25,6 @@ const MAIN_NAV_ITEMS = [
 ];
 
 const MORE_NAV_ITEMS = [
-  { key: 'marketing',  icon: BarChart2, label: 'Marketing' },
   { key: 'mensajeria', icon: Megaphone, label: 'Mensajería' },
   { key: 'campaigns',  icon: BarChart2, label: 'Campañas a WhatsApp' },
   { key: 'social',     icon: Facebook,   label: 'Facebook e Instagram' },
@@ -37,7 +37,7 @@ const MORE_NAV_ITEMS = [
   { key: 'users',      icon: UserCog,   label: 'Equipo' },
 ];
 
-const MOBILE_MAIN_KEYS = ['chats', 'orders', 'repartos', 'clientes'];
+const MOBILE_MAIN_KEYS = ['marketing', 'chats', 'orders', 'repartos', 'clientes'];
 
 export default function NavBar(props) {
   return props.isMobile ? <MobileNav {...props} /> : <DesktopNav {...props} />;

@@ -100,7 +100,7 @@ export default function MarketingFunnelPanel() {
   return <main className="marketing-panel" style={theme}>
     <div className="marketing-container">
       <header className="marketing-header">
-        <div><h1>Marketing</h1><p>Conversaciones, primeras entregas y recompra</p></div>
+        <div><h1>Dashboard</h1><p>Conversaciones, primeras entregas y recompra</p></div>
         <label className="marketing-period">Período
           <select value={days} onChange={event => setDays(Number(event.target.value))}>
             {[7, 30, 90].map(value => <option key={value} value={value}>Últimos {value} días</option>)}
