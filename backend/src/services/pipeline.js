@@ -106,6 +106,13 @@ function scheduleCoversWeekday(schedule, weekday) {
   return new RegExp(`\\b${wanted}\\b`).test(text) ? true : null;
 }
 
+function isWeekendDeliveryDate(date) {
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  return weekday === 0 || weekday === 6;
+}
+
+const WEEKDAY_DELIVERY_REPLY = 'Repartimos de lunes a viernes. ¿Qué día hábil te acomoda para la entrega?';
+
 function looksLikeDeliveryDateConfirmation(message, history = []) {
   const text = String(message || '').trim();
   if (!text || text.length > 160) return false;
@@ -693,16 +700,18 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   const freeShippingRaw = deliveryEnabled && xlContext.web ? await db.getSetting(orgId, 'store_free_shipping') : null;
   let deliverySection = '';
   let cutoffTime = null;
+  let weekdaysOnly = false;
   let deliveryZone = '';
   let deliverySchedule = '';   // el horario tal cual, para responder "¿a qué hora llega?" con dato real
   if (deliveryRaw) {
     try {
       const d = JSON.parse(deliveryRaw);
-      deliverySchedule = (d.schedule || '').trim();
+      deliverySchedule = salesClosing.deliverySchedule(d);
+      weekdaysOnly = salesClosing.weekdaysOnlySchedule(d);
       deliveryZone = (d.zone || '').trim();
-      cutoffTime = salesClosing.deliveryCutoff(d);
+      cutoffTime = salesClosing.deliveryCutoff(d, nowCl);
       const lines = [];
-      if (d.schedule)       lines.push(`📅 Horarios de entrega: ${d.schedule}`);
+      if (deliverySchedule) lines.push(`📅 Horarios de entrega: ${deliverySchedule}`);
       if (d.zone)           lines.push(`📍 Zona de reparto: ${d.zone}`);
       if (d.minimum)        lines.push(`💰 Pedido mínimo: ${d.minimum}`);
       if (d.paymentMethods) lines.push(`💳 Métodos de pago: ${d.paymentMethods}`);
@@ -718,14 +727,16 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     if (priceLine) deliverySection = `## Información de Entrega\n${priceLine}`;
   }
   orderCtx.cutoffTime = cutoffTime;
+  orderCtx.weekdaysOnly = weekdaysOnly;
   const deliveryHoursEnded = deliveryWindowEnded(deliverySchedule, nowCl);
   const closingPolicy = salesClosing.sameDayPolicy({
     now: nowCl,
     cutoffTime,
+    weekdaysOnly,
     startedAt: conversation.sales_started_at,
     holdUntil: conversation.same_day_hold_until,
   });
-  const closingSection = salesClosing.closingPromptSection(conversation, nowCl, { cutoffTime });
+  const closingSection = salesClosing.closingPromptSection(conversation, nowCl, { cutoffTime, weekdaysOnly });
 
   // Instrucciones de pago — sección EXPLÍCITA para que el bot las comparta cuando el cliente pregunte
   let paymentInfoRaw = await db.getSetting(orgId, 'payment_info') || '';
@@ -1766,6 +1777,9 @@ REGLAS ABSOLUTAS:
     if (!extracted.desiredDate || !extracted.productNotes || /su pedido habitual/i.test(extracted.productNotes)) {
       return { response: !extracted.productNotes ? '¿Qué producto y cantidad quieres pedir?' : '¿Para qué día necesitas el pedido?', agentType: 'orchestrator', newState: currentState };
     }
+    if (weekdaysOnly && isWeekendDeliveryDate(extracted.desiredDate)) {
+      return { response: WEEKDAY_DELIVERY_REPLY, agentType: 'orchestrator', newState: currentState };
+    }
     const contact = await db.getContact(orgId, conversation.phone_number).catch(() => null);
     const templateName = await db.getSetting(orgId, 'scheduled_order_template') || null;
 
@@ -2042,6 +2056,11 @@ REGLAS ABSOLUTAS:
     };
     delete confirmedDraft.pending_delivery_date;
     delete confirmedDraft.pending_delivery_label;
+    if (weekdaysOnly && isWeekendDeliveryDate(confirmedDraft.delivery_date)) {
+      delete confirmedDraft.delivery_date;
+      await db.updatePipelineState(conversationId, 'collecting_order', confirmedDraft);
+      return { response: WEEKDAY_DELIVERY_REPLY, agentType: 'orders', newState: 'collecting_order' };
+    }
     await db.updatePipelineState(conversationId, 'collecting_order', confirmedDraft);
     const missing = missingOrderData(confirmedDraft, conversation);
     const suffix = missing.length
@@ -2068,6 +2087,7 @@ REGLAS ABSOLUTAS:
         activeClosingPolicy = salesClosing.sameDayPolicy({
           now: nowCl,
           cutoffTime,
+          weekdaysOnly,
           startedAt: savedClosing?.sales_started_at,
           holdUntil: savedClosing?.same_day_hold_until,
         });
@@ -2102,7 +2122,7 @@ REGLAS ABSOLUTAS:
     }
     const covered = requested ? scheduleCoversWeekday(deliverySchedule, requested.weekday) : null;
     const nextDraft = { ...(orderDraft || {}) };
-    if (requested) {
+    if (requested && covered !== false) {
       nextDraft.pending_delivery_date = requested.date;
       nextDraft.pending_delivery_label = requested.weekday;
     }
@@ -2392,6 +2412,9 @@ REGLAS ABSOLUTAS:
         }
       } catch (e) { console.warn('[Pipeline] reprogramar-en-cancel error:', e.message); }
 
+      if (reprogramDate && weekdaysOnly && isWeekendDeliveryDate(reprogramDate)) {
+        return { response: WEEKDAY_DELIVERY_REPLY, agentType: 'orders', newState: currentState };
+      }
       if (reprogramDate) {
         const stamp  = new Date().toLocaleString('es-CL', { timeZone: 'America/Santiago' });
         const cuando = formatDateEs(reprogramDate);
@@ -2834,6 +2857,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const orderClosingPolicy = salesClosing.sameDayPolicy({
     now: orderNow,
     cutoffTime: orderCtx.cutoffTime,
+    weekdaysOnly: orderCtx.weekdaysOnly,
     startedAt: closingConversation.sales_started_at,
     holdUntil: closingConversation.same_day_hold_until,
   });
@@ -2987,6 +3011,21 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   }
   const todayForOrder = todayISOChile(orderNow);
   const requestedDeliveryDate = toISODate(updatedDraft.delivery_date);
+  if (orderCtx.weekdaysOnly && requestedDeliveryDate && isWeekendDeliveryDate(requestedDeliveryDate)) {
+    delete updatedDraft.delivery_date;
+    delete updatedDraft.delivery_requested_today;
+    await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+    return { response: WEEKDAY_DELIVERY_REPLY, agentType: 'orders', newState: 'collecting_order' };
+  }
+  if (orderCtx.weekdaysOnly && requestedDeliveryDate === todayForOrder && !orderClosingPolicy.orderOpen && !orderClosingPolicy.needsHumanReview) {
+    delete updatedDraft.delivery_date;
+    delete updatedDraft.delivery_requested_today;
+    await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+    return {
+      response: 'El despacho de hoy ya cerró. ¿Qué día del próximo reparto te acomoda? Repartimos de lunes a viernes.',
+      agentType: 'orders', newState: 'collecting_order',
+    };
+  }
   const hasExplicitNonTodayDelivery = Boolean(requestedDeliveryDate && requestedDeliveryDate !== todayForOrder);
   // La fecha de hoy se fija por código solamente para un cierre protegido. Si
   // ya pasaron las 13:00, se conserva la solicitud pero queda pendiente de

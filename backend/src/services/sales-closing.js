@@ -32,7 +32,19 @@ function sameChileDay(first, second) {
   return chileParts(first).isoDate === chileParts(second).isoDate;
 }
 
-function deliveryCutoff(info) {
+const DATED_CUTOFF = /(?:^|\s)Corte excepcional (\d{4}-\d{2}-\d{2}): ((?:[01]\d|2[0-3]):[0-5]\d)\.?\s*$/i;
+
+function deliverySchedule(info) {
+  return String(info?.schedule || '').replace(DATED_CUTOFF, '').trim();
+}
+
+function weekdaysOnlySchedule(info) {
+  return /\blunes\s+a\s+viernes\b/i.test(deliverySchedule(info));
+}
+
+function deliveryCutoff(info, now = new Date()) {
+  const exception = String(info?.schedule || '').match(DATED_CUTOFF);
+  if (exception && exception[1] === chileParts(now).isoDate) return exception[2];
   return info?.cutoffTime || String(info?.schedule || '').match(/horario habitual:\s*pedidos hasta las ((?:[01]\d|2[0-3]):[0-5]\d) inclusive/i)?.[1] || null;
 }
 
@@ -46,26 +58,26 @@ function cutoffs(cutoffTime) {
   return { offer: SAME_DAY_OFFER_CUTOFF_MINUTES, order: SAME_DAY_ORDER_CUTOFF_MINUTES, offerLabel: '12:50', orderLabel: '13:00' };
 }
 
-function startedBeforeOfferCutoff(startedAt, now = new Date(), cutoffTime = null) {
+function startedBeforeOfferCutoff(startedAt, now = new Date(), cutoffTime = null, weekdaysOnly = false) {
   if (!startedAt) return false;
   const started = new Date(startedAt);
   if (Number.isNaN(started.getTime()) || !sameChileDay(started, now)) return false;
   const parts = chileParts(started);
-  return parts.weekday >= 1 && parts.weekday <= 6
+  return parts.weekday >= 1 && parts.weekday <= (weekdaysOnly ? 5 : 6)
     && parts.totalMinutes < cutoffs(cutoffTime).offer;
 }
 
-function sameDayPolicy({ now = new Date(), startedAt = null, holdUntil = null, cutoffTime = null } = {}) {
+function sameDayPolicy({ now = new Date(), startedAt = null, holdUntil = null, cutoffTime = null, weekdaysOnly = false } = {}) {
   const current = chileParts(now);
   const cutoff = cutoffs(cutoffTime);
-  const dispatchDay = current.weekday >= 1 && current.weekday <= 6;
+  const dispatchDay = current.weekday >= 1 && current.weekday <= (weekdaysOnly ? 5 : 6);
   const offerOpen = dispatchDay && current.totalMinutes < cutoff.offer;
   const orderOpen = dispatchDay && current.totalMinutes < cutoff.order;
-  const startedInTime = startedBeforeOfferCutoff(startedAt, now, cutoffTime);
+  const startedInTime = startedBeforeOfferCutoff(startedAt, now, cutoffTime, weekdaysOnly);
   const holdDate = holdUntil ? new Date(holdUntil) : null;
   const hasHold = !!holdDate && !Number.isNaN(holdDate.getTime()) && sameChileDay(holdDate, now);
   const holdActive = hasHold && holdDate.getTime() > new Date(now).getTime();
-  const protectedOrder = startedInTime || hasHold;
+  const protectedOrder = dispatchDay && (startedInTime || hasHold);
   return {
     dispatchDay,
     offerOpen,
@@ -119,11 +131,12 @@ function followUpDelayMinutes(conversation = {}) {
   return null;
 }
 
-function buildHotFollowUpMessage(conversation = {}, now = new Date(), { cutoffTime = null } = {}) {
+function buildHotFollowUpMessage(conversation = {}, now = new Date(), { cutoffTime = null, weekdaysOnly = false } = {}) {
   const stage = closingStage(conversation);
   const policy = sameDayPolicy({
     now,
     cutoffTime,
+    weekdaysOnly,
     startedAt: conversation.sales_started_at,
     holdUntil: conversation.same_day_hold_until,
   });
@@ -148,14 +161,18 @@ function buildHotFollowUpMessage(conversation = {}, now = new Date(), { cutoffTi
   return `${greeting}${request.charAt(0).toUpperCase()}${request.slice(1)}`;
 }
 
-function closingPromptSection(conversation = {}, now = new Date(), { cutoffTime = null } = {}) {
+function closingPromptSection(conversation = {}, now = new Date(), { cutoffTime = null, weekdaysOnly = false } = {}) {
   const cutoff = cutoffs(cutoffTime);
   const policy = sameDayPolicy({
     now,
     cutoffTime,
+    weekdaysOnly,
     startedAt: conversation.sales_started_at,
     holdUntil: conversation.same_day_hold_until,
   });
+  if (!policy.dispatchDay) {
+    return 'Hoy no hay reparto. Toma pedidos para el próximo día de reparto disponible sin prometer despacho hoy.';
+  }
   if (policy.canContinueSameDay && policy.protectedOrder && !policy.offerOpen) {
     return `## Protección de cierre comercial\nEl cliente comenzó el pedido antes del cierre. Mantén la opción de despacho para hoy mientras completa el pedido, hasta las ${cutoff.orderLabel}. No le digas que perdió el despacho por haber respondido después del inicio del cierre. Pide únicamente el dato pendiente.`;
   }
@@ -184,6 +201,8 @@ module.exports = {
   MAX_HOT_FOLLOW_UPS,
   chileParts,
   deliveryCutoff,
+  deliverySchedule,
+  weekdaysOnlySchedule,
   startedBeforeOfferCutoff,
   sameDayPolicy,
   closingStage,
