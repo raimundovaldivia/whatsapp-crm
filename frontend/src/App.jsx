@@ -12,6 +12,7 @@ const OrdersPanel = lazy(() => import('./components/OrdersPanel.jsx'));
 const CatalogoPanel = lazy(() => import('./components/CatalogoPanel.jsx'));
 const DashboardPanel = lazy(() => import('./components/DashboardPanel.jsx'));
 const StatsPanel = lazy(() => import('./components/StatsPanel.jsx'));
+const MarketingFunnelPanel = lazy(() => import('./components/MarketingFunnelPanel.jsx'));
 const ClientesPanel = lazy(() => import('./components/ClientesPanel.jsx'));
 const MailboxPanel = lazy(() => import('./components/MailboxPanel.jsx'));
 const SettingsPanel = lazy(() => import('./components/SettingsPanel.jsx'));
@@ -370,8 +371,8 @@ export default function App() {
 
   // Qué vistas puede ver cada rol
   const ROLE_VIEWS = {
-    owner:      new Set(['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'dashboard', 'users', 'solutions', 'mailbox']),
-    admin:      new Set(['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'dashboard', 'users', 'solutions', 'mailbox']),
+    owner:      new Set(['chats', 'stats', 'marketing', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'dashboard', 'users', 'solutions', 'mailbox']),
+    admin:      new Set(['chats', 'stats', 'marketing', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'dashboard', 'users', 'solutions', 'mailbox']),
     supervisor: new Set(['chats', 'orders', 'repartos', 'pagos']),
     coordinador: new Set(['repartos']),
     agent:      new Set(['chats']),
@@ -664,6 +665,7 @@ export default function App() {
 
       {/* Vista Estadísticas */}
       {view === 'stats' && <StatsPanel />}
+      {view === 'marketing' && allowedViews.has('marketing') && <MarketingFunnelPanel key={org?.id} />}
 
       {/* Vista Comprobantes de pago */}
       {view === 'pagos' && (

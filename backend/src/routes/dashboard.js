@@ -8,9 +8,26 @@ const express      = require('express');
 const router       = express.Router();
 const { getPool }  = require('../db/database');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { getMarketingFunnel } = require('../services/marketing-funnel');
 
 router.use(requireAuth);
 router.use(requireRole('owner', 'admin'));
+
+router.get('/marketing-funnel', async (req, res) => {
+  const days = req.query.days ?? '30';
+  if (typeof days !== 'string' || !/^(?:[1-9]|[1-8][0-9]|90)$/.test(days)) {
+    return res.status(400).json({ success: false, error: 'El período debe ser de 1 a 90 días.' });
+  }
+
+  try {
+    const data = await getMarketingFunnel(getPool(), req.orgId, Number(days));
+    res.set('Cache-Control', 'no-store');
+    return res.json({ success: true, data });
+  } catch (err) {
+    console.error('[dashboard/marketing-funnel]', err.message);
+    return res.status(500).json({ success: false, error: 'No se pudo calcular el embudo de marketing.' });
+  }
+});
 
 /**
  * GET /api/dashboard/wins

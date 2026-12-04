@@ -1,0 +1,102 @@
+const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const test = require('node:test');
+const { PGlite } = require('@electric-sql/pglite');
+const { getMarketingFunnel } = require('../src/services/marketing-funnel');
+
+test('counts unique inbound leads, verified deliveries and current chat stages by organization', async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`
+    SET TIME ZONE 'Pacific/Auckland';
+    CREATE TABLE conversations (
+      id int PRIMARY KEY, organization_id int, phone_number text, source_channel text DEFAULT 'whatsapp',
+      pipeline_state text DEFAULT 'exploring', order_draft text DEFAULT '{}', contact_name text DEFAULT 'Cliente',
+      attribution_source_type text, attribution_ad_id text, attribution_first_seen_at timestamptz
+    );
+    CREATE TABLE messages (id serial PRIMARY KEY, conversation_id int, direction text, created_at timestamp);
+    CREATE TABLE orders (
+      id serial PRIMARY KEY, organization_id int, conversation_id int, customer_phone text,
+      status text, created_at timestamp, delivered_at timestamp, shopify_order_id text
+    );
+    CREATE TABLE shopify_orders (
+      organization_id int, shopify_order_id text, customer_phone text, crm_status text,
+      financial_status text, shopify_created_at timestamp, delivered_at timestamp
+    );
+    CREATE TABLE whatsapp_attributions (
+      organization_id int, conversation_id int, message_id int, source_type text,
+      ad_id text, ctwa_clid text, first_seen_at timestamptz
+    );
+    INSERT INTO conversations (id, organization_id, phone_number, source_channel, pipeline_state, order_draft) VALUES
+      (1, 1, '912345671', 'whatsapp', 'interested', '{}'),
+      (2, 1, '+56 9 1234 5671', 'whatsapp', 'done', '{}'),
+      (3, 1, '912345672', 'whatsapp', 'awaiting_payment', '{}'),
+      (4, 1, NULL, 'instagram', 'collecting_order', '{"items":[{}],"address":"Calle 4","city":"La Serena"}'),
+      (5, 1, '912345673', 'whatsapp', 'done', '{}'),
+      (6, 1, '912345674', 'whatsapp', 'exploring', '{}'),
+      (7, 2, '912345672', 'whatsapp', 'done', '{}'),
+      (8, 1, '912345675', 'whatsapp', 'done', '{}'),
+      (9, 1, NULL, 'facebook', 'exploring', '{}'),
+      (10, 1, '912345676', 'whatsapp', 'done', '{}'),
+      (11, 1, '912345677', 'whatsapp', 'collecting_order', '{"items":[{}],"address":"Calle 1","city":"La Serena"}');
+    INSERT INTO messages (conversation_id, direction, created_at) VALUES
+      (1, 'inbound', '2026-12-02 03:05'), (2, 'inbound', '2026-12-03 14:00'),
+      (3, 'inbound', '2026-12-02 02:59'), (3, 'inbound', '2026-12-04 14:00'),
+      (4, 'inbound', '2026-12-02 15:00'), (5, 'inbound', '2026-12-02 16:00'),
+      (6, 'outbound', '2026-12-02 16:00'), (7, 'inbound', '2026-12-02 16:00'),
+      (8, 'inbound', '2026-12-03 16:00'), (9, 'inbound', '2026-12-03 17:00'),
+      (10, 'inbound', '2026-12-03 18:00'), (11, 'inbound', '2026-12-03 19:00');
+    INSERT INTO orders (organization_id, conversation_id, customer_phone, status, created_at, delivered_at, shopify_order_id) VALUES
+      (1, 2, NULL, 'entregado', '2026-12-03 15:00', '2026-12-04 14:00', NULL),
+      (1, 3, NULL, 'paid', '2026-12-04 15:00', NULL, NULL),
+      (1, 5, NULL, 'entregado', '2026-11-20', '2026-11-21', NULL),
+      (1, 5, NULL, 'entregado', '2026-12-02 18:00', '2026-12-03 16:00', NULL),
+      (2, 7, NULL, 'entregado', '2026-12-02 18:00', '2026-12-03 16:00', NULL),
+      (1, 8, NULL, 'entregado', '2026-12-02 18:00', '2026-12-02 20:00', '123'),
+      (1, 10, NULL, 'cancelled', '2026-12-03 19:00', '2026-12-04 17:00', NULL),
+      (1, 11, NULL, 'por_despachar', '2026-12-03 20:00', NULL, NULL);
+    INSERT INTO shopify_orders VALUES
+      (1, '123', '56912345675', 'entregado', 'PENDING', '2026-12-02', '2026-12-04 10:00'),
+      (2, '456', '56912345672', 'entregado', 'PENDING', '2026-12-02', '2026-12-04 10:00');
+    INSERT INTO whatsapp_attributions VALUES (1, 1, 1, 'ad', 'abc', NULL, '2026-12-02 03:05+00');
+  `);
+
+  const pool = { query: (sql, params) => db.query(sql.replaceAll('NOW()', "TIMESTAMPTZ '2026-12-04 20:00+00'"), params) };
+  const report = await getMarketingFunnel(pool, 1, 3);
+  assert.deepEqual(report.summary, {
+    contacts: 8, leads: 6, newLeads: 5, ordered: 3, converted: 1, existingCustomers: 2, repeatBuyers: 1,
+  });
+  assert.deepEqual([report.start, report.end], ['2026-12-02', '2026-12-04']);
+  assert.deepEqual(Object.fromEntries(report.stages.filter(stage => stage.count).map(stage => [stage.key, stage.count])), {
+    exploring: 1, pending_confirmation: 1, confirmed: 1, awaiting_payment: 1, done: 1, delivered: 1,
+  });
+  assert.equal(report.channels.find(channel => channel.key === 'instagram').leads, 1);
+  assert.equal(report.sources.find(source => source.key === 'meta_ad').converted, 1);
+  assert.equal(report.daily.find(day => day.date === '2026-12-02').converted, 1);
+  assert.equal(report.daily.find(day => day.date === '2026-12-04').converted, 0);
+  assert.equal((await getMarketingFunnel(pool, 2, 3)).summary.converted, 1);
+  assert.equal((await getMarketingFunnel(pool, 3, 3)).summary.contacts, 0);
+
+  const databasePath = require.resolve('../src/db/database');
+  process.env.JWT_SECRET = randomBytes(32).toString('hex');
+  const users = {
+    1: { id: 1, role: 'owner', organization_id: 1 },
+    2: { id: 2, role: 'agent', organization_id: 1 },
+  };
+  require.cache[databasePath] = { exports: { getPool: () => pool, getUserById: id => users[id] } };
+  const { generateToken } = require('../src/middleware/auth');
+  const app = require('express')();
+  app.use('/api/dashboard', require('../src/routes/dashboard'));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}/api/dashboard/marketing-funnel`;
+  const headers = user => ({ Authorization: `Bearer ${generateToken(user)}` });
+  assert.equal((await fetch(base)).status, 401);
+  assert.equal((await fetch(base, { headers: headers(users[2]) })).status, 403);
+  assert.equal((await fetch(`${base}?days=1&days=2`, { headers: headers(users[1]) })).status, 400);
+  const response = await fetch(`${base}?days=3&organizationId=2`, { headers: headers(users[1]) });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual((await response.json()).data.summary, report.summary);
+});

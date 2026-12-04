@@ -1,0 +1,82 @@
+.marketing-panel {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  color: var(--marketing-text);
+  background: var(--marketing-bg);
+}
+
+.marketing-container {
+  max-width: 1320px;
+  padding: clamp(16px, 3vw, 40px);
+  margin: auto;
+  display: grid;
+  gap: 16px;
+}
+
+.marketing-header {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.marketing-panel h1 { margin: 0; font-size: clamp(27px, 4vw, 38px); }
+.marketing-panel h2 { margin: 0; font-size: 17px; }
+.marketing-panel p { margin: 5px 0 0; line-height: 1.45; }
+.marketing-panel small, .marketing-panel p, .marketing-period { color: var(--marketing-muted); }
+.marketing-panel .marketing-range { margin: 0; font-size: 13px; }
+.marketing-period { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+
+.marketing-period select, .marketing-panel button {
+  padding: 9px 12px;
+  border: 1px solid var(--marketing-line);
+  border-radius: 8px;
+  background: var(--marketing-card);
+  color: var(--marketing-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.marketing-panel button { margin-top: 12px; }
+.marketing-card { border: 1px solid var(--marketing-line); border-radius: 12px; background: var(--marketing-card); }
+.marketing-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 12px; }
+.marketing-metric { display: grid; align-content: start; gap: 6px; padding: 15px; }
+.marketing-metric-accent { background: var(--marketing-accent); border-color: var(--marketing-green); }
+.marketing-metric > span { font-weight: 600; font-size: 13px; }
+.marketing-metric > strong { font-size: 30px; font-variant-numeric: tabular-nums; }
+.marketing-metric > small { font-size: 12px; line-height: 1.4; }
+.marketing-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; align-items: start; }
+.marketing-report { padding: clamp(15px, 2.4vw, 24px); min-width: 0; }
+.marketing-report > p { font-size: 13px; }
+.marketing-stages { list-style: none; margin: 20px 0 0; padding: 0; display: grid; gap: 16px; }
+.marketing-stages-compact { gap: 9px; }
+.marketing-stages li > div:first-child { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.marketing-stages strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.marketing-stages small { display: inline-block; min-width: 47px; margin-left: 4px; text-align: right; font-weight: 400; }
+.marketing-bar { height: 7px; background: var(--marketing-track); border-radius: 5px; margin-top: 5px; }
+.marketing-bar > div { height: 100%; background: var(--marketing-blue); border-radius: inherit; }
+.marketing-bar > .marketing-fill-converted { background: var(--marketing-green); }
+.marketing-table-scroll { overflow: auto; }
+.marketing-panel table { border-collapse: collapse; width: 100%; margin-top: 11px; font-size: 13px; }
+.marketing-panel :is(th, td) { padding: 9px 7px; text-align: right; border-bottom: 1px solid var(--marketing-line); }
+.marketing-panel th:first-child { text-align: left; }
+.marketing-panel thead { color: var(--marketing-muted); }
+.marketing-panel tbody th { font-weight: 500; }
+.marketing-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 14px 0 10px; font-size: 12px; }
+.marketing-legend span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; background: var(--marketing-blue); }
+.marketing-legend span:nth-child(2)::before { background: var(--marketing-green); }
+.marketing-chart { display: flex; height: 110px; gap: 3px; align-items: stretch; border-bottom: 1px solid var(--marketing-line); }
+.marketing-chart-day { display: flex; align-items: end; flex: 1; min-width: 0; }
+.marketing-chart-day > div { flex: 1; background: var(--marketing-blue); border-radius: 2px 2px 0 0; }
+.marketing-chart-day > div:nth-child(2) { background: var(--marketing-green); }
+.marketing-chart-dates { display: flex; justify-content: space-between; margin-top: 5px; font-size: 12px; color: var(--marketing-muted); }
+.marketing-panel summary { margin-top: 14px; cursor: pointer; font-size: 13px; }
+
+@media (max-width: 480px) {
+  .marketing-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .marketing-metric { padding: 12px; }
+  .marketing-chart { gap: 1px; }
+}

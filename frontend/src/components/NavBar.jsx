@@ -7,8 +7,8 @@ import {
 import { useTheme } from '../theme.js';
 
 const ROLE_VIEWS = {
-  owner:       ['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'users', 'solutions', 'mailbox'],
-  admin:       ['chats', 'stats', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'users', 'solutions', 'mailbox'],
+  owner:       ['chats', 'stats', 'marketing', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'users', 'solutions', 'mailbox'],
+  admin:       ['chats', 'stats', 'marketing', 'orders', 'repartos', 'pagos', 'clientes', 'mensajeria', 'campaigns', 'social', 'referidos', 'productos', 'evaluacion', 'settings', 'users', 'solutions', 'mailbox'],
   supervisor:  ['chats', 'orders', 'repartos', 'pagos'],
   coordinador: ['repartos'],
   agent:       ['chats'],
@@ -24,6 +24,7 @@ const MAIN_NAV_ITEMS = [
 ];
 
 const MORE_NAV_ITEMS = [
+  { key: 'marketing',  icon: BarChart2, label: 'Marketing' },
   { key: 'mensajeria', icon: Megaphone, label: 'Mensajería' },
   { key: 'campaigns',  icon: BarChart2, label: 'Campañas a WhatsApp' },
   { key: 'social',     icon: Facebook,   label: 'Facebook e Instagram' },
