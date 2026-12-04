@@ -17,11 +17,11 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
     CREATE TABLE messages (id serial PRIMARY KEY, conversation_id int, direction text, created_at timestamp);
     CREATE TABLE orders (
       id serial PRIMARY KEY, organization_id int, conversation_id int, customer_phone text,
-      status text, created_at timestamp, delivered_at timestamp, shopify_order_id text
+      status text, created_at timestamp, delivered_at timestamp, shopify_order_id text, total_price text
     );
     CREATE TABLE shopify_orders (
       organization_id int, shopify_order_id text, customer_phone text, crm_status text,
-      financial_status text, shopify_created_at timestamp, delivered_at timestamp
+      financial_status text, shopify_created_at timestamp, delivered_at timestamp, total_price numeric
     );
     CREATE TABLE whatsapp_attributions (
       organization_id int, conversation_id int, message_id int, source_type text,
@@ -56,9 +56,16 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
       (1, 10, NULL, 'cancelled', '2026-12-03 19:00', '2026-12-04 17:00', NULL),
       (1, 11, NULL, 'por_despachar', '2026-12-03 20:00', NULL, NULL);
     INSERT INTO shopify_orders VALUES
-      (1, '123', '56912345675', 'entregado', 'PENDING', '2026-12-02', '2026-12-04 10:00'),
-      (2, '456', '56912345672', 'entregado', 'PENDING', '2026-12-02', '2026-12-04 10:00');
-    INSERT INTO whatsapp_attributions VALUES (1, 1, 1, 'ad', 'abc', NULL, '2026-12-02 03:05+00');
+      (1, '123', '56912345675', 'entregado', 'PENDING', '2026-12-02', '2026-12-04 10:00', 10000),
+      (2, '456', '56912345672', 'entregado', 'PENDING', '2026-12-02', '2026-12-04 10:00', 35000),
+      (1, '789', '56912345671', 'entregado', 'PENDING', '2026-12-03 15:00', NULL, 27000);
+    UPDATE orders SET shopify_order_id = '789', total_price = '30000' WHERE organization_id = 1 AND conversation_id = 2;
+    UPDATE orders SET total_price = '40000' WHERE organization_id = 2 AND conversation_id = 7;
+    INSERT INTO orders (organization_id, conversation_id, status, created_at, delivered_at, total_price)
+      VALUES (1, 2, 'entregado', '2026-12-04 15:00', '2026-12-04 16:00', '50000');
+    INSERT INTO whatsapp_attributions VALUES
+      (1, 1, 1, 'ad', 'abc', NULL, '2026-12-02 03:05+00'),
+      (1, 3, 4, 'ad', 'abc', NULL, '2026-12-04 14:00+00');
   `);
 
   const pool = { query: (sql, params) => db.query(sql.replaceAll('NOW()', "TIMESTAMPTZ '2026-12-04 20:00+00'"), params) };
@@ -72,10 +79,19 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   });
   assert.equal(report.channels.find(channel => channel.key === 'instagram').leads, 1);
   assert.equal(report.sources.find(source => source.key === 'meta_ad').converted, 1);
+  assert.deepEqual(report.acquisition, {
+    all: { leads: 5, converted: 1, ordersWithAmount: 1, revenue: 27000 },
+    ads: { leads: 1, converted: 1, ordersWithAmount: 1, revenue: 27000 },
+  });
   assert.equal(report.daily.find(day => day.date === '2026-12-02').converted, 1);
   assert.equal(report.daily.find(day => day.date === '2026-12-04').converted, 0);
   assert.equal((await getMarketingFunnel(pool, 2, 3)).summary.converted, 1);
   assert.equal((await getMarketingFunnel(pool, 3, 3)).summary.contacts, 0);
+
+  await db.exec("UPDATE shopify_orders SET total_price = NULL WHERE shopify_order_id = '789'; UPDATE orders SET total_price = 'sin monto' WHERE shopify_order_id = '789'");
+  assert.deepEqual((await getMarketingFunnel(pool, 1, 3)).acquisition.ads, {
+    leads: 1, converted: 1, ordersWithAmount: 0, revenue: 0,
+  });
 
   const databasePath = require.resolve('../src/db/database');
   process.env.JWT_SECRET = randomBytes(32).toString('hex');
