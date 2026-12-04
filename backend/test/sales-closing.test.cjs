@@ -92,3 +92,24 @@ test('el mensaje protegido pide solo el dato pendiente y conserva el acuerdo', (
   assert.match(message, /dirección de entrega/i);
   assert.doesNotMatch(message, /producto y cantidad/i);
 });
+
+
+test('uses the dated Chile cutoff only on its configured day and excludes weekends for weekday schedules', () => {
+  const info = {
+    schedule: 'Repartos de lunes a viernes, de 15:00 a 21:00. Corte excepcional 2026-12-04: 16:00.',
+    cutoffTime: '13:00',
+  };
+  const policy = (iso) => {
+    const now = new Date(iso);
+    return closing.sameDayPolicy({
+      now, cutoffTime: closing.deliveryCutoff(info, now), weekdaysOnly: closing.weekdaysOnlySchedule(info),
+    });
+  };
+  assert.equal(closing.deliverySchedule(info), 'Repartos de lunes a viernes, de 15:00 a 21:00.');
+  assert.equal(policy('2026-12-04T19:00:59Z').orderOpen, true);
+  assert.equal(policy('2026-12-04T19:01:00Z').orderOpen, false);
+  assert.equal(policy('2026-12-05T14:00:00Z').dispatchDay, false);
+  assert.equal(policy('2026-12-06T14:00:00Z').dispatchDay, false);
+  assert.equal(policy('2026-12-07T16:00:59Z').orderOpen, true);
+  assert.equal(policy('2026-12-07T16:01:00Z').orderOpen, false);
+});

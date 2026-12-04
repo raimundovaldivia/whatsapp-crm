@@ -189,12 +189,13 @@ async function runFollowUp(io = null, now = new Date(), options = {}) {
 
 /**
  * Seguimiento corto y determinístico para conversaciones con intención real de
- * compra. Solo opera antes de las 13:00, dentro de la ventana de 24 horas, y
+ * compra. Opera durante el horario de pedidos, dentro de la ventana de 24 horas, y
  * reclama cada etapa atómicamente para no duplicar mensajes entre instancias.
  */
 async function runHotClosingFollowUp(io = null, now = new Date()) {
   let sent = 0, skipped = 0;
-  if (!salesClosing.isHotClosingHour(now)) {
+  const { weekday, totalMinutes } = salesClosing.chileParts(now);
+  if (weekday === 0 || totalMinutes < 9 * 60) {
     return { sent, skipped, reason: 'outside_hot_closing_hours' };
   }
 
@@ -205,11 +206,13 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
         skipped++;
         continue;
       }
-      const delivery = candidate.delivery_info;
-      const cutoffTime = salesClosing.deliveryCutoff(delivery ? JSON.parse(delivery) : null);
+      const delivery = candidate.delivery_info ? JSON.parse(candidate.delivery_info) : null;
+      const cutoffTime = salesClosing.deliveryCutoff(delivery, now);
+      const weekdaysOnly = salesClosing.weekdaysOnlySchedule(delivery);
       const policy = salesClosing.sameDayPolicy({
         now,
         cutoffTime,
+        weekdaysOnly,
         startedAt: candidate.sales_started_at,
         holdUntil: candidate.same_day_hold_until,
       });
@@ -249,7 +252,7 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
       const lastOutbound = history.findLast(message => message.direction === 'outbound');
       const message = stage === 'confirmation' && /todo correcto/i.test(lastOutbound?.content || '')
         ? checkout.REVIEW_REMINDER
-        : salesClosing.buildHotFollowUpMessage({ ...candidate, ...claimed }, now, { cutoffTime });
+        : salesClosing.buildHotFollowUpMessage({ ...candidate, ...claimed }, now, { cutoffTime, weekdaysOnly });
       const providerResult = await whatsappProvider.sendTextMessage(candidate.phone_number, message, whatsappConfig);
       const saved = await db.saveMessage({
         conversationId: candidate.id,
