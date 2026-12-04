@@ -118,21 +118,21 @@ function DailyTrend({ days }) {
   </section>;
 }
 
-export default function MarketingFunnelPanel() {
+export default function MarketingFunnelPanel({ initialPeriod = '30' }) {
   const { colors } = useTheme();
-  const [days, setDays] = useState(30);
+  const [period, setPeriod] = useState(initialPeriod);
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    dashboardAPI.getMarketingFunnel(days, controller.signal)
-      .then(data => { if (!controller.signal.aborted) setResult({ days, reload, data }); })
-      .catch(() => { if (!controller.signal.aborted) setResult({ days, reload, error: true }); });
+    dashboardAPI.getMarketingFunnel(period, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setResult({ period, reload, data }); })
+      .catch(() => { if (!controller.signal.aborted) setResult({ period, reload, error: true }); });
     return () => controller.abort();
-  }, [days, reload]);
+  }, [period, reload]);
 
-  const current = result?.days === days && result.reload === reload ? result : null;
+  const current = result?.period === period && result.reload === reload ? result : null;
   const data = current?.data;
   const metrics = data?.summary;
   const funnel = metrics ? [
@@ -150,7 +150,8 @@ export default function MarketingFunnelPanel() {
       <header className="marketing-header">
         <div><h1>Dashboard</h1><p>Conversaciones, primeras entregas y recompra</p></div>
         <label className="marketing-period">Período
-          <select value={days} onChange={event => setDays(Number(event.target.value))}>
+          <select value={period} onChange={event => setPeriod(event.target.value)}>
+            <option value="week">Esta semana (domingo a hoy)</option>
             {[7, 30, 90].map(value => <option key={value} value={value}>Últimos {value} días</option>)}
           </select>
         </label>

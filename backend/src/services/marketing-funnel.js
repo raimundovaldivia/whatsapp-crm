@@ -26,10 +26,12 @@ const QUERY = `
   WITH today AS (
     SELECT (NOW() AT TIME ZONE 'America/Santiago')::date AS day,
            NOW() AT TIME ZONE 'UTC' AS now_utc
-  ), bounds AS (
-    SELECT day, day - ($2::int - 1) AS start_day, now_utc,
-           ((day - ($2::int - 1))::timestamp AT TIME ZONE 'America/Santiago') AT TIME ZONE 'UTC' AS start_utc
+  ), period AS (
+    SELECT day, day - COALESCE($2::int - 1, EXTRACT(DOW FROM day)::int) AS start_day, now_utc
     FROM today
+  ), bounds AS (
+    SELECT *, (start_day::timestamp AT TIME ZONE 'America/Santiago') AT TIME ZONE 'UTC' AS start_utc
+    FROM period
   ), crm_orders AS MATERIALIZED (
     SELECT o.id, o.conversation_id, o.shopify_order_id, o.delivered_at, o.created_at, o.status,
            CASE WHEN BTRIM(o.total_price::text) ~ '^[0-9]+([.,][0-9]+)?$'
@@ -172,8 +174,8 @@ function recordAcquisition(metrics, person) {
   metrics.revenue += Number(person.first_delivery_total);
 }
 
-async function getMarketingFunnel(pool, organizationId, days) {
-  const { rows } = await pool.query(QUERY, [organizationId, days]);
+async function getMarketingFunnel(pool, organizationId, period) {
+  const { rows } = await pool.query(QUERY, [organizationId, period === 'week' ? null : period]);
   const { start_day: start, end_day: end } = rows[0];
   const summary = counts();
   const acquisition = { all: acquisitionCounts(), ads: acquisitionCounts() };

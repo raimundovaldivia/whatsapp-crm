@@ -88,6 +88,21 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   assert.equal((await getMarketingFunnel(pool, 2, 3)).summary.converted, 1);
   assert.equal((await getMarketingFunnel(pool, 3, 3)).summary.contacts, 0);
 
+  await db.exec(`
+    INSERT INTO conversations (id, organization_id, phone_number) VALUES
+      (12, 1, '912345678'), (13, 1, '912345679');
+    INSERT INTO messages (conversation_id, direction, created_at) VALUES
+      (12, 'inbound', '2026-11-29 02:59:59'), (13, 'inbound', '2026-11-29 03:00:00');
+    INSERT INTO whatsapp_attributions VALUES (1, 13, NULL, 'ad', 'abc', NULL, '2026-11-29 03:00+00');
+  `);
+  const week = await getMarketingFunnel(pool, 1, 'week');
+  assert.deepEqual([week.start, week.end, week.daily.length], ['2026-11-29', '2026-12-04', 6]);
+  assert.equal(week.daily[0].leads, 1);
+  assert.equal(week.acquisition.ads.leads, 2);
+  const partlySaturdayInChile = { query: (sql, params) => db.query(sql.replaceAll('NOW()', "TIMESTAMPTZ '2026-11-29 02:59:59+00'"), params) };
+  const saturday = await getMarketingFunnel(partlySaturdayInChile, 1, 'week');
+  assert.deepEqual([saturday.start, saturday.end], ['2026-11-22', '2026-11-28']);
+
   await db.exec("UPDATE shopify_orders SET total_price = NULL WHERE shopify_order_id = '789'; UPDATE orders SET total_price = 'sin monto' WHERE shopify_order_id = '789'");
   assert.deepEqual((await getMarketingFunnel(pool, 1, 3)).acquisition.ads, {
     leads: 1, converted: 1, ordersWithAmount: 0, revenue: 0,
@@ -111,6 +126,10 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   assert.equal((await fetch(base)).status, 401);
   assert.equal((await fetch(base, { headers: headers(users[2]) })).status, 403);
   assert.equal((await fetch(`${base}?days=1&days=2`, { headers: headers(users[1]) })).status, 400);
+  assert.equal((await fetch(`${base}?period=week&days=7`, { headers: headers(users[1]) })).status, 400);
+  const weekResponse = await fetch(`${base}?period=week`, { headers: headers(users[1]) });
+  assert.equal(weekResponse.status, 200);
+  assert.equal((await weekResponse.json()).data.start, '2026-11-29');
   const response = await fetch(`${base}?days=3&organizationId=2`, { headers: headers(users[1]) });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
