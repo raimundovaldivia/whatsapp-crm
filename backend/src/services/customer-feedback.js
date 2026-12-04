@@ -56,7 +56,7 @@ function normalizeText(value = '') {
 function isSeparateRequest(text) {
   return /\b(no me (?:escriban|contacten)|no quiero (?:mas )?mensajes|no me manden (?:mas )?(?:mensajes|encuestas)|dejen de escribir|dar de baja)\b/.test(text)
     || /\b(?:quiero|quisiera|necesito|puedo)\s+(?:comprar|pedir|encargar|cotizar|hacer un pedido)\b/.test(text)
-    || /\b(?:quiero|quisiera|dame|deme|mandame|enviame|anotame|agregame)\s+\d+\s*(?:bandejas?|cajas?|huevos?|quesos?|manjar(?:es)?)\b/.test(text)
+    || /\b(?:quiero|quisiera|dame|deme|mandame|enviame|anotame|agregame)\s+(?:\d+|un[ao]?|dos|tres|cuatro|cinco|seis)\s*(?:bandejas?|cajas?|huevos?|quesos?|manjar(?:es)?)\b/.test(text)
     || /^(?:\d+\s*(?:bandejas?|cajas?|huevos?|quesos?|manjar(?:es)?))(?:\s+(?:por favor|porfa|xl|l|m|jumbo|extra|blancos?|caf[eé]s?))*[.!\s]*$/.test(text)
     || /\b(?:cuanto(?:s)?\s+(?:cuesta(?:n)?|vale(?:n)?|sale(?:n)?|esta(?:n)?)|a cuanto)\b.{0,45}\b(?:bandejas?|cajas?|huevos?|queso|manjar|aceitunas|despacho|reparto)\b/.test(text)
     || /\b(?:precio|valor|stock|tienen|les queda)\s+(?:de\s+)?(?:(?:los?|las?|el|una?)\s+)?(?:bandejas?|cajas?|huevos?|queso|manjar|aceitunas)\b/.test(text)
@@ -221,11 +221,38 @@ async function handleInboundFeedback(orgId, conversationId, message, pool, histo
     || Date.now() - new Date(lastOutbound.created_at).getTime() < 7 * 86400000;
   if (!fresh) return null;
   const answered = lastOutbound.agent_type === 'customer_feedback_ack';
-  if (answered || (!parsed && acknowledgement)) {
-    return parsed || acknowledgement ? { reason: 'SURVEY_ACKNOWLEDGEMENT', response: null } : null;
+  if (acknowledgement && (answered || !parsed)) {
+    return { reason: 'SURVEY_ACKNOWLEDGEMENT', response: null };
+  }
+  if (answered && (!parsed || parsed.score != null)) {
+    return parsed ? { reason: 'SURVEY_ALREADY_REPLIED', response: null } : null;
   }
 
   const database = pool || db.getPool();
+  if (answered) {
+    const { rows } = await database.query(
+      `UPDATE customer_feedback_requests
+          SET feedback_text = LEFT(CONCAT_WS(E'\\n', NULLIF(feedback_text, ''), $1), 2000),
+              sentiment = CASE WHEN $2 = 'negative' THEN 'negative' ELSE sentiment END,
+              updated_at = NOW()
+        WHERE organization_id = $3 AND conversation_id = $4
+          AND status = 'replied' AND sent_at > NOW() - INTERVAL '7 days'
+          AND STRPOS(COALESCE(feedback_text, ''), $1) = 0
+        RETURNING id`,
+      [parsed.text, parsed.sentiment, orgId, conversationId]
+    );
+    if (!rows.length || parsed.sentiment !== 'negative') {
+      return { reason: 'SURVEY_ACKNOWLEDGEMENT', response: null };
+    }
+    return {
+      ...parsed,
+      needsHuman: true,
+      reason: 'SURVEY_RECORDED',
+      agentType: 'customer_feedback_ack',
+      response: 'Gracias por contarnos. Le pasé tu comentario al equipo para que lo revise contigo por aquí.',
+    };
+  }
+
   if (!parsed) {
     const { rows } = await database.query(
       `SELECT id FROM customer_feedback_requests
