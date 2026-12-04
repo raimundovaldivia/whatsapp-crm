@@ -388,6 +388,32 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
       switchToHuman: false,
     };
   }
+  let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16);
+  if ((conversation.source_channel || 'whatsapp') === 'whatsapp' && typeof customerFeedback.handleInboundFeedback === 'function') {
+    let feedback;
+    try {
+      feedback = await customerFeedback.handleInboundFeedback(orgId, conversationId, userMessage, null, history);
+    } catch (error) {
+      console.warn('[Pipeline] No se pudo registrar feedback:', error.message);
+      return { response: null, skipped: true, reason: 'SURVEY_STORAGE_ERROR' };
+    }
+    if (feedback) {
+      L.step('customer_feedback', feedback.reason);
+      if (!feedback.response) return { response: null, skipped: true, reason: feedback.reason };
+      const result = { response: feedback.response, agentType: feedback.agentType, reason: feedback.reason };
+      if (!feedback.needsHuman) return result;
+      const score = feedback.score ? ` (${feedback.score}/5)` : '';
+      const reason = `Feedback negativo de primera compra${score}: ${feedback.text.slice(0, 300)}`;
+      await db.setAgentMode(conversationId, 'coordinating');
+      await db.setLastEscalation(conversationId, userMessage, reason);
+      return {
+        ...result,
+        switchToHuman: true,
+        escalationReason: reason,
+        adminNotice: `💬 *Feedback primera compra* — ${conversation.contact_name || conversation.phone_number}${score}. "${feedback.text.slice(0, 300)}"`,
+      };
+    }
+  }
   if (['collecting_order', 'interested', 'template_sent', 'opted_out'].includes(conversation.pipeline_state)
       && inboundPolicy.isPurchaseDecline(userMessage)) {
     if (conversation.pipeline_state === 'opted_out') {
@@ -399,7 +425,6 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
       agentType: 'orchestrator', newState: 'exploring', reason: 'PURCHASE_DECLINED',
     };
   }
-  let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16);
   if (conversation?.source_channel === 'instagram') {
     history = await require('./instagram-quotes').loadInstagramQuotes(getPool(), orgId, conversationId, history);
   }
@@ -420,32 +445,6 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
       agentType: 'orchestrator',
       newState: conversation.pipeline_state || 'exploring',
     };
-  }
-  if (typeof customerFeedback.handleInboundFeedback === 'function') {
-    const feedback = await customerFeedback.handleInboundFeedback(orgId, conversationId, userMessage).catch(error => {
-      console.warn('[Pipeline] No se pudo registrar feedback:', error.message);
-      return null;
-    });
-    if (feedback) {
-      if (feedback.needsHuman) {
-        const reason = `Feedback negativo de primera compra${feedback.score ? ` (${feedback.score}/5)` : ''}: ${String(feedback.text).slice(0, 300)}`;
-        await db.setAgentMode(conversationId, 'coordinating');
-        await db.setLastEscalation(conversationId, userMessage, reason);
-        return {
-          response: feedback.response,
-          agentType: 'orchestrator',
-          newState: conversation?.pipeline_state || 'done',
-          switchToHuman: true,
-          escalationReason: reason,
-          adminNotice: `💬 *Feedback primera compra* — ${conversation.contact_name || conversation.phone_number}${feedback.score ? `: ${feedback.score}/5` : ''}. "${String(feedback.text).slice(0, 300)}"`,
-        };
-      }
-      return {
-        response: feedback.response,
-        agentType: 'orchestrator',
-        newState: conversation?.pipeline_state || 'done',
-      };
-    }
   }
   if (inboundPolicy.isClosingAcknowledgement?.(userMessage, history, conversation?.pipeline_state)) {
     return { response: null, skipped: true, reason: 'CLOSING_ACKNOWLEDGEMENT' };
