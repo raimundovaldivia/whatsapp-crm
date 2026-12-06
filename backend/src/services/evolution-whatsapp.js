@@ -278,19 +278,21 @@ async function getConnectedPhone(config) {
   return String(found?.ownerJid || found?.owner || '').split('@')[0].split(':')[0].replace(/\D/g, '') || null;
 }
 
-async function createInstance(config) {
+async function createInstance(config, { number } = {}) {
   const { instance } = credentials(config);
   const response = await client(config).post('/instance/create', {
     instanceName: instance,
     integration: 'WHATSAPP-BAILEYS',
     qrcode: true,
+    ...(number && { number }),
   });
   return response.data;
 }
 
-async function getConnectQr(config) {
+async function getConnectQr(config, { number } = {}) {
   const { instance } = credentials(config);
-  const response = await client(config).get(`/instance/connect/${encodeURIComponent(instance)}`);
+  const response = await client(config).get(`/instance/connect/${encodeURIComponent(instance)}`,
+    number ? { params: { number } } : undefined);
   return response.data;
 }
 

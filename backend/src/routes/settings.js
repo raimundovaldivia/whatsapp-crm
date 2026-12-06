@@ -386,12 +386,24 @@ router.get('/whatsapp/channels', async (req, res) => {
   }
 });
 
+const validEvolutionPhone = number => /^[1-9]\d{7,14}$/.test(number);
+const evolutionPairingCode = data => {
+  const code = data?.pairingCode ?? data?.qrcode?.pairingCode;
+  return typeof code === 'string' && /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(code) ? code : null;
+};
+
 router.post('/whatsapp/channels', async (req, res) => {
   try {
     const {
       name, phoneNumber, evolutionApiUrl, evolutionApiKey,
-      evolutionInstance, isDefault = false,
+      evolutionInstance, isDefault = false, pairingMethod,
     } = req.body;
+    const phone = phoneNumber ? db.normalizePhone(phoneNumber) : '';
+    const byCode = pairingMethod === 'code';
+    if (byCode && !validEvolutionPhone(phone)) {
+      return res.status(400).json({ success: false, error: 'Ingresa un número con código de país para vincular por código.' });
+    }
+    const pairingOptions = byCode ? { number: phone } : undefined;
     const channelApiKey = typeof evolutionApiKey === 'string' ? evolutionApiKey.trim() : '';
     if (!name?.trim() || !evolutionApiUrl?.trim() || !evolutionInstance?.trim()) {
       return res.status(400).json({ success: false, error: 'Nombre, URL e instancia son obligatorios' });
@@ -418,7 +430,7 @@ router.post('/whatsapp/channels', async (req, res) => {
       connection = await evolution.getConnectionState(config);
     } catch (stateError) {
       if (stateError.response?.status === 404) {
-        const created = await evolution.createInstance(config);
+        const created = await evolution.createInstance(config, pairingOptions);
         qr = created?.qrcode || created;
       } else {
         throw stateError;
@@ -428,7 +440,7 @@ router.post('/whatsapp/channels', async (req, res) => {
     const state = evolution.normalizeConnectionState(connection);
     const channel = await db.createWhatsappChannel(req.orgId, {
       name: name.trim(),
-      phoneNumber: phoneNumber ? db.normalizePhone(phoneNumber) : null,
+      phoneNumber: phoneNumber ? phone : null,
       evolutionApiUrl: config.evolution_api_url,
       evolutionApiKey: config.evolution_api_key,
       evolutionInstance: config.evolution_instance,
@@ -448,9 +460,12 @@ router.post('/whatsapp/channels', async (req, res) => {
     }
 
     if (!qr && state !== 'connected') {
-      try { qr = await evolution.getConnectQr(config); } catch { /* se puede solicitar luego */ }
+      try { qr = await evolution.getConnectQr(config, pairingOptions); } catch { /* se puede solicitar luego */ }
     }
-    res.json({ success: true, data: { channel, qr }, warning: webhookWarning });
+    const { evolution_api_key, webhook_token, ...publicChannel } = channel;
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, data: { channel: publicChannel, qr: byCode ? null : qr,
+      pairingCode: byCode ? evolutionPairingCode(qr) : null, state }, warning: webhookWarning });
   } catch (err) {
     const detail = err.response?.data?.response?.message || err.response?.data?.message || err.message;
     res.status(502).json({ success: false, error: detail });
@@ -464,6 +479,32 @@ router.get('/whatsapp/channels/:id/qr', async (req, res) => {
     res.json({ success: true, data: { state, qr }, warning });
   } catch (err) {
     res.status(err.status || 502).json({ success: false, error: 'No se pudo comprobar o vincular el canal Evolution. Reintenta.' });
+  }
+});
+
+router.post('/whatsapp/channels/:id/pairing-code', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const { channel, state, warning } = await evolutionConnection.refreshChannel(req.orgId, Number(req.params.id), { force: true });
+    if (state === 'connected') return res.json({ success: true, data: { state }, warning });
+    const number = db.normalizePhone(channel.phone_number || req.body?.phoneNumber);
+    if (!validEvolutionPhone(number)) {
+      return res.status(400).json({ success: false, error: 'Ingresa un número con código de país para vincular por código.' });
+    }
+    const result = await evolution.getConnectQr(channel, { number });
+    if (evolution.normalizeConnectionState(result) === 'connected') {
+      return res.json({ success: true, data: { state: 'connected' } });
+    }
+    const pairingCode = evolutionPairingCode(result);
+    if (!pairingCode) {
+      const error = state === 'connecting'
+        ? 'Evolution tiene un intento de vinculación en curso. Si abriste un QR, espera a que expire y vuelve a pedir el código.'
+        : 'Evolution aún no devolvió un código. Espera unos segundos y vuelve a intentarlo.';
+      return res.status(409).json({ success: false, error });
+    }
+    res.json({ success: true, data: { state, pairingCode } });
+  } catch (err) {
+    res.status(err.status || 502).json({ success: false, error: 'No se pudo generar el código de Evolution. Reintenta.' });
   }
 });
 
