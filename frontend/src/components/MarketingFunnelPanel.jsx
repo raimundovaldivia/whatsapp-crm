@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+
+const RepurchaseDashboard = lazy(() => import('./RepurchaseDashboard.jsx'));
 import { useTheme } from '../theme.js';
 import { dashboardAPI, metaAPI } from '../utils/api.js';
 import './MarketingFunnelPanel.css';
@@ -118,19 +120,21 @@ function DailyTrend({ days }) {
   </section>;
 }
 
-export default function MarketingFunnelPanel({ initialPeriod = '30' }) {
+export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurchase = false, canSendFollowup = false }) {
   const { colors } = useTheme();
+  const [section, setSection] = useState('acquisition');
   const [period, setPeriod] = useState(initialPeriod);
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState(null);
 
   useEffect(() => {
+    if (section !== 'acquisition') return;
     const controller = new AbortController();
     dashboardAPI.getMarketingFunnel(period, controller.signal)
       .then(data => { if (!controller.signal.aborted) setResult({ period, reload, data }); })
       .catch(() => { if (!controller.signal.aborted) setResult({ period, reload, error: true }); });
     return () => controller.abort();
-  }, [period, reload]);
+  }, [period, reload, section]);
 
   const current = result?.period === period && result.reload === reload ? result : null;
   const data = current?.data;
@@ -149,13 +153,20 @@ export default function MarketingFunnelPanel({ initialPeriod = '30' }) {
     <div className="marketing-container">
       <header className="marketing-header">
         <div><h1>Dashboard</h1><p>Conversaciones, primeras entregas y recompra</p></div>
-        <label className="marketing-period">Período
+        {section === 'acquisition' && <label className="marketing-period">Período
           <select value={period} onChange={event => setPeriod(event.target.value)}>
             <option value="week">Esta semana (domingo a hoy)</option>
             {[7, 30, 90].map(value => <option key={value} value={value}>Últimos {value} días</option>)}
           </select>
-        </label>
+        </label>}
       </header>
+      {showRepurchase && <nav aria-label="Secciones del Dashboard" className="repurchase-nav">
+        <button type="button" aria-pressed={section === 'acquisition'} onClick={() => setSection('acquisition')}>Adquisición</button>
+        <button type="button" aria-pressed={section === 'repurchase'} onClick={() => setSection('repurchase')}>Recompra</button>
+      </nav>}
+      {section === 'repurchase' ? <Suspense fallback={<p role="status">Cargando recompra…</p>}>
+        <RepurchaseDashboard canSendFollowup={canSendFollowup} />
+      </Suspense> : <>
       {!current && <p role="status" className="marketing-card marketing-report">Cargando métricas…</p>}
       {current?.error && <div className="marketing-card marketing-report" role="alert">
         <p>No fue posible cargar las métricas.</p><button type="button" onClick={() => setReload(value => value + 1)}>Reintentar</button>
@@ -199,6 +210,7 @@ export default function MarketingFunnelPanel({ initialPeriod = '30' }) {
             <Breakdown title="Por origen" rows={data.sources} labels={SOURCES} />
           </div>
         </>}
+      </>}
       </>}
     </div>
   </main>;

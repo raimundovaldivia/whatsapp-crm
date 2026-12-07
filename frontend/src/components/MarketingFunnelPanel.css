@@ -83,3 +83,33 @@
   .marketing-metric { padding: 12px; }
   .marketing-chart { gap: 1px; }
 }
+
+.repurchase-nav, .repurchase-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+  margin-bottom: 1rem;
+}
+.repurchase-nav button, .repurchase-actions button, .repurchase-actions select, .repurchase-actions input {
+  padding: .55rem .75rem;
+  border: 1px solid var(--marketing-line);
+  border-radius: .45rem;
+  background: var(--marketing-card);
+  color: var(--marketing-text);
+}
+.repurchase-nav button[aria-pressed="true"], .repurchase-metrics button[aria-pressed="true"] {
+  border-color: var(--marketing-green);
+}
+.repurchase-metrics button { text-align: left; color: inherit; cursor: pointer; }
+.repurchase-metrics strong { display: block; margin: .45rem 0; font-size: 1.45rem; }
+.repurchase-metrics small, .repurchase-table small { display: block; color: var(--marketing-muted); }
+.repurchase-table { overflow-x: auto; }
+.repurchase-table table { width: 100%; min-width: 44rem; border-collapse: collapse; }
+.repurchase-table th, .repurchase-table td {
+  padding: .65rem;
+  border-bottom: 1px solid var(--marketing-line);
+  text-align: left;
+  vertical-align: top;
+}
+.repurchase-composer { display: flex; height: max(34rem, 75vh); }

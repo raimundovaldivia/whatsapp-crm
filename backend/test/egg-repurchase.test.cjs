@@ -55,3 +55,86 @@ test('Shopify mirror reserves its ID and disabled stores never run the ledger', 
   }};
   assert.equal(await readForStore(disabled,4),null);
 });
+
+test('dashboard counts mature cohorts from confirmed deliveries and rechecks campaign eligibility', () => {
+  const deliveries = weekly.map(entry => ({ ...entry, delivered_at: entry.date }));
+  const newPhone = '56922223333';
+  const paidOnly = '56922224444';
+  const first = order('2026-10-01T12:00:00Z', { phone: newPhone, delivered_at: '2026-10-02T12:00:00Z' });
+  const paid = order('2026-09-01T12:00:00Z', {
+    phone: paidOnly, dispatch: 'paid', delivered_at: '2026-09-01T12:00:00Z',
+  });
+  const contacts = [{ phone: newPhone, repurchase_interval_days: 14 }];
+  const ledger = [first, paid, ...deliveries];
+  const report = buildProfiles(ledger, contacts, [], [], day, [], [
+    { phone, at: '2026-10-24T12:00:00Z', day: '2026-10-24', result_status: 'accepted', replied: true },
+  ], [{ phone: newPhone }]).dashboard;
+  assert.deepEqual(report.cohort, { eligible: 1, repeated: 0 });
+  assert.deepEqual(report.results, { sent: 1, replies: 1, buyers: 1 });
+  assert.equal(report.queue.find(row => row.phone === phone).source, 'history');
+  assert.equal(report.queue.find(row => row.phone === newPhone).holdReason, 'queued');
+  assert.equal(report.queue.find(row => row.phone === newPhone).interval, 14);
+  assert.equal(report.customers.some(row => row.phone === paidOnly), false);
+  const contacted = buildProfiles(ledger, contacts, [], [], day, [], [
+    { phone: newPhone, at: '2026-10-16T12:00:00Z', day: '2026-10-16', result_status: 'unknown' },
+  ]).dashboard;
+  assert.equal(contacted.queue.find(row => row.phone === newPhone).holdReason, 'already_contacted');
+  const inTransit = order('2026-11-04T15:00:00Z', { phone: newPhone, dispatch: 'en_camino' });
+  assert.equal(buildProfiles([...ledger, inTransit], contacts, [], [], day).dashboard.queue.find(row => row.phone === newPhone).holdReason, 'order');
+});
+
+test('risk thresholds distinguish a regular buyer from a wide range of intervals', () => {
+  const dates = (gaps) => gaps.reduce((days, gap) => [...days, new Date(Date.parse(days.at(-1)) + gap * 86400000).toISOString().slice(0, 10)], ['2026-01-01']);
+  const variable = '56922225555';
+  const regular = dates([7, 7, 7, 7, 7, 7, 7, 10, 11]);
+  const long = dates([7, 7, 7, 7, 7, 7, 7, 10, 20]);
+  const records = (series, number) => series.map(date => order(date + 'T12:00:00Z', { phone: number, delivered_at: date + 'T12:00:00Z' }));
+  const report = buildProfiles([...records(regular, phone), ...records(long, variable)], [], [], [], '2026-03-30').dashboard;
+  assert.equal(report.queue.find(row => row.phone === phone).risk, 'high');
+  assert.equal(report.queue.find(row => row.phone === variable).risk, 'due');
+});
+
+test('reads tenant-scoped Evolution jobs and campaign outcomes from SQL', async () => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const { load } = require('./helpers.cjs');
+  const { todayISOChile, addDays } = require('../src/services/business-date');
+  const pool = new PGlite();
+  try {
+    const delivered = addDays(todayISOChile(), -16) + 'T15:00:00Z';
+    await pool.exec([
+      'CREATE TABLE organizations (id integer, slug text)',
+      "INSERT INTO organizations VALUES (1, 'diez-rios-mrs96z69'), (2, 'other')",
+      'CREATE TABLE contacts (organization_id integer, phone text, name text, email text, address text, address1 text, city text, shopify_id text, last_order_at timestamp, opt_out boolean, repurchase_interval_days integer)',
+      'CREATE TABLE scheduled_orders (organization_id integer, phone text, status text, desired_date date)',
+      'CREATE TABLE conversations (id integer, organization_id integer, phone_number text, whatsapp_channel_id integer)',
+      'CREATE TABLE whatsapp_channels (id integer, organization_id integer, assigned_user_id integer)',
+      'CREATE TABLE messages (conversation_id integer, direction text, created_at timestamptz, status text)',
+      'CREATE TABLE broadcast_campaigns (id integer, organization_id integer, pacing_settings jsonb, test_mode boolean, status text)',
+      'CREATE TABLE broadcast_campaign_recipients (campaign_id integer, organization_id integer, destination_phone text, created_at timestamptz, result_status text, template_name text)',
+      'CREATE TABLE broadcast_jobs (organization_id integer, campaign_id integer, state text, item jsonb)',
+      "INSERT INTO contacts (organization_id, phone, repurchase_interval_days) VALUES (1,'56911112222',7)",
+      "INSERT INTO broadcast_campaigns VALUES (10,1,jsonb_build_object('purpose','repurchase'),false,'processing'), (11,2,jsonb_build_object('purpose','repurchase'),false,'processing')",
+      "INSERT INTO broadcast_jobs VALUES (1,10,'pending',jsonb_build_object('phone','56911112222'))",
+      "INSERT INTO broadcast_campaign_recipients VALUES (11,2,'56911112222',NOW()-interval '4 days','accepted',NULL)",
+    ].join(';'));
+    const service = load('src/services/egg-repurchase.js', {
+      './repurchase-dashboard': require('../src/services/repurchase-dashboard'),
+      './product-identity': require('../src/services/product-identity'),
+      './broadcast-purchases': {
+      loadOrderLedger: async (_pool, orgId) => {
+        assert.equal(orgId, 1);
+        return [order(delivered, { delivered_at: delivered })];
+      },
+    } });
+    assert.equal(await service.readForStore(pool, 2), null);
+    const result = await service.readForStore(pool, 1, { refresh: true });
+    assert.equal(result.dashboard.queue[0].holdReason, 'queued');
+    assert.equal(result.dashboard.results.sent, 0);
+    await pool.exec("INSERT INTO broadcast_campaign_recipients VALUES (10,1,'56911112222',NOW()-interval '4 days','accepted',NULL)");
+    const updated = await service.readForStore(pool, 1, { refresh: true });
+    assert.equal(updated.dashboard.queue[0].holdReason, 'already_contacted');
+    assert.equal(updated.dashboard.results.sent, 1);
+  } finally {
+    await pool.close();
+  }
+});

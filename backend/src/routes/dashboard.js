@@ -13,6 +13,44 @@ const { getMarketingFunnel } = require('../services/marketing-funnel');
 router.use(requireAuth);
 router.use(requireRole('owner', 'admin'));
 
+router.get('/repurchase', async (req, res) => {
+  try {
+    const report = await require('../services/egg-repurchase').readForStore(getPool(), req.orgId, { refresh: true });
+    if (!report) return res.status(404).json({ error: 'Informe no disponible.' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ data: report.dashboard });
+  } catch (error) {
+    console.error('[dashboard/repurchase]', error.message);
+    return res.status(503).json({ error: 'No se pudo cargar la recompra.' });
+  }
+});
+
+router.put('/repurchase/interval', async (req, res) => {
+  const { phone, days } = req.body || {};
+  if (typeof phone !== 'string' || !/^\d{8,15}$/.test(phone) ||
+      (days !== null && (!Number.isInteger(days) || days < 1 || days > 180))) {
+    return res.status(400).json({ error: 'Indica un intervalo de 1 a 180 dias.' });
+  }
+  try {
+    const pool = getPool();
+    const service = require('../services/egg-repurchase');
+    const report = await service.readForStore(pool, req.orgId);
+    if (!report?.profiles.some(profile => profile.phone === phone)) {
+      return res.status(404).json({ error: 'Cliente no disponible.' });
+    }
+    const { resolveCustomerPhones } = require('../services/customer-identity');
+    const aliases = await resolveCustomerPhones(pool, req.orgId, phone);
+    const { rowCount } = await pool.query(`UPDATE contacts SET repurchase_interval_days = $3
+      WHERE organization_id = $1 AND phone = ANY($2::text[])`, [req.orgId, aliases, days]);
+    if (!rowCount) return res.status(409).json({ error: 'El cliente requiere una ficha de contacto.' });
+    const updated = await service.readForStore(pool, req.orgId, { refresh: true });
+    return res.json({ data: updated.dashboard });
+  } catch (error) {
+    console.error('[dashboard/repurchase/interval]', error.message);
+    return res.status(503).json({ error: 'No se pudo guardar la frecuencia.' });
+  }
+});
+
 router.get('/marketing-funnel', async (req, res) => {
   const { period } = req.query;
   const days = req.query.days ?? '30';

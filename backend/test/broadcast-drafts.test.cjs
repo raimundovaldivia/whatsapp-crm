@@ -135,7 +135,7 @@ test('campaign lookup executes in SQL and isolates tenant, phone, personal chann
   } finally { await engine.close(); }
 });
 
-function setup() {
+function setup(serviceOverrides = {}) {
   const calls = [];
   const database = {
     normalizePhone: phone => String(phone).replace(/\D/g, ''),
@@ -158,6 +158,7 @@ function setup() {
     '../db/database': database,
     './ai-provider': { modelFor: tier => { assert.equal(tier, 'smart'); return 'configured-smart-model'; } },
     './customer-identity': { resolveCustomerPhones: async (_pool, org, phone) => { assert.equal(org, 7); return [phone]; } },
+    ...serviceOverrides,
   });
   return { drafts, database, calls };
 }
@@ -366,4 +367,33 @@ test('only explicit requests to stop messaging are permanent exclusions', () => 
   }
   const optOut = drafts.messageSafety([{ direction: 'inbound', content: 'No quiero más mensajes', created_at: '2026-10-21T15:00:00Z' }], '2026-10-22');
   assert.equal(optOut.explicitDecline, true);
+});
+
+test('repurchase uses AI only for eligible recipients and binds the delivery used in the draft', async () => {
+  const phone = '56911111111';
+  const blocked = '56922222222';
+  const deliveryAt = '2026-10-01T15:00:00.000Z';
+  const { drafts } = setup({ './egg-repurchase': { readForStore: async (_pool, orgId, options) => {
+    assert.equal(orgId, 7);
+    assert.equal(options.refresh, true);
+    return { dashboard: { queue: [
+      { phone, name: 'Ana', lastDelivery: '2026-10-01', product: 'Huevos XL, bandeja de 30', deliveryAt },
+      { phone: blocked, holdReason: 'order' },
+    ] } };
+  } } });
+  let calls = 0;
+  const ai = { messages: { create: async request => {
+    calls++;
+    const context = JSON.parse(request.messages[0].content).cliente;
+    assert.equal(context.ultimaEntregaDeHuevos.productos, 'Huevos XL, bandeja de 30');
+    return { content: [{ type: 'tool_use', name: 'customer_draft', input: {
+      decision: 'draft', message: 'Hola Ana, ¿te gustaría volver a pedir huevos XL?', reason: 'Consulta de recompra.',
+    } }] };
+  } } };
+  const request = { phones: [phone, blocked], contextSource: 'repurchase_ai', instruction: 'Consultar por una nueva compra.' };
+  const result = await drafts.generateDrafts(7, request, ai);
+  assert.equal(calls, 1);
+  assert.equal(result.drafts[0].repurchaseDeliveryAt, deliveryAt);
+  assert.equal(result.drafts[1].reasonCode, 'repurchase_unavailable');
+  await assert.rejects(drafts.generateDrafts(7, request, { messages: { create: async () => { throw Error('AI unavailable'); } } }), /AI unavailable/);
 });
