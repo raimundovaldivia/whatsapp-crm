@@ -321,6 +321,36 @@ async function getCustomerReviewableProofs(orgId, pool = getPool(), normalizePho
   return byPhone;
 }
 
+async function hasUnreviewedReceiptAttachment(orgId, phone, orders, pool = getPool()) {
+  // Search all of the customer's WhatsApp channels from the creation of the
+  // oldest order being charged, including attachments received before delivery.
+  const dates = orders.map(order => order.created_at || order.reference_date)
+    .filter(Boolean).map(value => new Date(value).getTime()).filter(Number.isFinite);
+  if (!phone || !dates.length) return false;
+  const since = new Date(Math.min(...dates));
+  const localPhone = /^569\d{8}$/.test(phone) ? phone.slice(2) : phone;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM conversations c
+      JOIN messages m ON m.conversation_id = c.id
+     WHERE c.organization_id = $1
+       AND c.phone_number IN ($2, $3)
+       AND m.direction = 'inbound'
+       AND m.type IN ('image', 'document')
+       AND NULLIF(m.media_id, '') IS NOT NULL
+       AND m.created_at >= ($4::text::timestamptz AT TIME ZONE 'UTC')
+       AND (m.content ~* '(comprobante|voucher|recibo de (pago|transferencia))'
+            OR (m.type = 'image' AND m.content ~* '^[^[:alnum:]]*imagen[^[:alnum:]]*$'))
+       AND NOT EXISTS (
+         SELECT 1 FROM payment_proofs pp
+          WHERE pp.organization_id = c.organization_id
+            AND pp.conversation_id = c.id AND pp.media_id = m.media_id
+       )
+     LIMIT 1`,
+    [orgId, phone, localPhone, since.toISOString()]
+  );
+  return rows.length > 0;
+}
+
 async function getCollectionState(orgId, value, pool = getPool(), normalizePhone = db.normalizePhone) {
   const phone = normalizePhone(value);
   if (!phone) return null;
@@ -391,10 +421,18 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
   }
 
   const orderNotices = require('./order-notices');
-  if (await orderNotices.enabled(orgId)) {
+  const useNotices = await orderNotices.enabled(orgId);
+  if (useNotices || dailyDay || opts.automatic) {
+    const phone = db.normalizePhone(order.customer_phone);
     const proofs = await getCustomerReviewableProofs(orgId);
-    const proofId = proofs.get(db.normalizePhone(order.customer_phone));
+    const proofId = proofs.get(phone);
     if (proofId) return { ok: false, reason: 'voucher_por_revisar', proofId };
+    if ((dailyDay || opts.automatic) && await hasUnreviewedReceiptAttachment(orgId, phone, trackingOrders)) {
+      return { ok: false, reason: 'adjunto_de_pago_por_revisar' };
+    }
+  }
+
+  if (useNotices) {
     const staged = aiOnly && mode === 'charge';
     const groups = new Map();
     if (staged) {
@@ -414,7 +452,8 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
       notice = await orderNotices.send(orgId, { phone: order.customer_phone, customerName: order.customer_name,
         orderName: staged ? undefined : orderReference(order) }, {
         kind: staged ? 'charge_reminder' : mode, fields,
-        queueRef: { ...(dailyDay && { key: `daily-charge:${dailyDay}`, dailyDay }), charges: trackingOrders.map(item => ({
+        queueRef: { ...(dailyDay && { key: `daily-charge:${dailyDay}`, dailyDay }),
+          ...(opts.automatic && { automatic: true }), charges: trackingOrders.map(item => ({
           source: item.source, id: String(item.id), total: Number(item.total_price),
           ...(staged && { count: Number(item.charge_request_count) || 0 }),
         })) },
@@ -903,6 +942,7 @@ async function reconcileCharges(orgId, selection, io) {
 module.exports = {
   registerChargeSent,
   getCustomerReviewableProofs,
+  hasUnreviewedReceiptAttachment,
   getCollectionState,
   reconcileCharges,
   submitChargeTemplate,

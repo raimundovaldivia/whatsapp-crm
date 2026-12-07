@@ -128,7 +128,7 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
         await require('./kapso-webhook').handlePaymentProof(org, channel, parsed, { service: mediaService, io, channelId: channel.id });
         continue;
       }
-      const caption = parsed.text;
+      const caption = parsed.text || (parsed.type === 'document' ? parsed.fileName : null);
       parsed.text = caption || (parsed.type === 'audio' ? '🎤 [Audio]' : parsed.type === 'video' ? '🎥 [Video]' : '📎 [Documento]');
       prepareMedia = async () => {
         if (parsed.type === 'audio' && audioTranscription.isConfigured()) {

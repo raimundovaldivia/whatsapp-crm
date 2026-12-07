@@ -89,7 +89,7 @@ async function runPaymentPromiseFollowUps(io = null, now = new Date()) {
         skipped++;
         continue;
       }
-      const result = await collection.sendChargeRequest(due.organization_id, order, { io });
+      const result = await collection.sendChargeRequest(due.organization_id, order, { io, automatic: true });
       if (result?.ok || ['envio_pendiente', 'envio_sin_verificar'].includes(result?.reason)) {
         await markFollowedUp(due.organization_id, due.source, due.id);
         result?.ok ? sent++ : skipped++;

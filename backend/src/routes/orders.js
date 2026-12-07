@@ -847,7 +847,7 @@ router.patch('/payment-method', async (req, res) => {
         if (settings.autoSendOnTransfer) {
           const order = await collection.getOrderForCharge(req.orgId, source, id);
           if (order) {
-            const r = await collection.sendChargeRequest(req.orgId, order, { io });
+            const r = await collection.sendChargeRequest(req.orgId, order, { io, automatic: true });
             autoCharge = { attempted: true, ...r };
           } else {
             // No está "por cobrar" todavía (p. ej. aún no se entregó): saldrá al entregar.

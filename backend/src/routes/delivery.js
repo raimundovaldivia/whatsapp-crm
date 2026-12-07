@@ -3586,7 +3586,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
         if (settings.autoSendOnTransfer) {
           const order = await collection.getOrderForCharge(req.orgId, source, orderId);
           if (order) {
-            const r = await collection.sendChargeRequest(req.orgId, order, { io });
+            const r = await collection.sendChargeRequest(req.orgId, order, { io, automatic: true });
             autoCharge = { attempted: true, ...r };
           } else {
             autoCharge = { attempted: false, reason: 'pedido_no_por_cobrar' };
