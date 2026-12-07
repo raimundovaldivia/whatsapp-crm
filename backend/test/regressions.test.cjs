@@ -627,7 +627,7 @@ test('driver route shows cash balance, persists load checklist and keeps order h
     const incompleteStart=response();
     await handler(router,'patch','/routes/1/start')({orgId:1,userId:10,role:'repartidor',params:{id:'1'},body:{}},incompleteStart);
     assert.equal(incompleteStart.code,409);
-    assert.deepEqual(incompleteStart.body.missingItems, [{name:'Huevos XL',quantity:2}]);
+    assert.deepEqual(JSON.parse(JSON.stringify(incompleteStart.body.missingItems)), [{name:'Huevos XL',quantity:2}]);
 
     const checkRes=response();
     await handler(router,'patch','/routes/1/load-checklist')({orgId:1,userId:10,role:'repartidor',params:{id:'1'},body:{itemName:'Huevos XL',checked:true}},checkRes);

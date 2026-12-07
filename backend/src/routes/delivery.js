@@ -249,7 +249,8 @@ async function notifyConsolidatedRouteCustomers(orgId, route) {
 // Las rutas antiguas también recuperan de la orden sus productos y el pago vigente.
 function markRouteLoadItems(items) {
   return items.map(item => {
-    const name = productIdentity.fold(item?.raw_name || item?.name || item?.title || item?.product_name);
+    const name = String(item?.raw_name || item?.name || item?.title || item?.product_name || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
     return /^(?:(?:cargo|costo|tarifa|servicio) de )?(?:despacho|envio)(?: a domicilio)?$/.test(name) && item.loadItem !== false
       ? { ...item, loadItem: false }
       : item;
