@@ -302,14 +302,20 @@ async function registerChargeSent(source, orderId, orgId, messageId, pool = getP
   }
 }
 
-async function getCustomerReviewableProofs(orgId, pool = getPool(), normalizePhone = db.normalizePhone) {
+async function getCustomerReviewableProofs(orgId, pool = getPool(), normalizePhone = db.normalizePhone, orders = []) {
+  const orderDates = orders.map(order => order.created_at ? new Date(order.created_at).getTime() : NaN);
+  const scoped = orderDates.length > 0 && orderDates.every(Number.isFinite);
+  const orderIds = orders.filter(order => order.source === 'bot').map(order => order.id);
   const { rows } = await pool.query(
     `SELECT pp.id, pp.customer_phone, c.phone_number AS conversation_phone, o.customer_phone AS order_phone
        FROM payment_proofs pp
        LEFT JOIN conversations c ON c.id = pp.conversation_id AND c.organization_id = pp.organization_id
        LEFT JOIN orders o ON o.id = pp.order_id AND o.organization_id = pp.organization_id
       WHERE pp.organization_id = $1 AND pp.status IN ('pending', 'pre_verified')
-      ORDER BY pp.created_at DESC, pp.id DESC`, [orgId]
+      ${scoped ? `AND (pp.order_id IS NULL OR pp.order_id = ANY($3::int[]) OR pp.created_at IS NULL
+        OR pp.created_at >= ($2::timestamptz AT TIME ZONE 'UTC'))` : ''}
+      ORDER BY pp.created_at DESC, pp.id DESC`,
+    scoped ? [orgId, new Date(Math.min(...orderDates)).toISOString(), orderIds] : [orgId]
   );
   const byPhone = new Map();
   for (const proof of rows) {
@@ -424,7 +430,7 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
   const useNotices = await orderNotices.enabled(orgId);
   if (useNotices || dailyDay || opts.automatic) {
     const phone = db.normalizePhone(order.customer_phone);
-    const proofs = await getCustomerReviewableProofs(orgId);
+    const proofs = await getCustomerReviewableProofs(orgId, undefined, undefined, dailyDay ? [] : trackingOrders);
     const proofId = proofs.get(phone);
     if (proofId) return { ok: false, reason: 'voucher_por_revisar', proofId };
     if ((dailyDay || opts.automatic) && await hasUnreviewedReceiptAttachment(orgId, phone, trackingOrders)) {
