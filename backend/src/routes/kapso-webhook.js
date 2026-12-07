@@ -699,7 +699,7 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
     // Evolution conserva el control humano de su conversación y registra el adjunto.
     const managedByHuman = channelId && conversation.agent_mode && conversation.agent_mode !== 'ai'
         && !await resumeDivaOnInbound(conversation, db);
-    if (managedByHuman && !collection) {
+    if (managedByHuman && !payments) {
       const message = await db.saveMessage({ conversationId: conversation.id, whatsappMessageId: parsed.messageId,
         direction: 'inbound', content: parsed.text || '📷 [Imagen]', type: 'image', sentBy: 'client', mediaId: parsed.mediaId });
       if (!message) return;
@@ -751,7 +751,7 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
         conversationId:    conversation.id,
         whatsappMessageId: parsed.messageId,
         direction:         'inbound',
-        content:           '📷 [Imagen]',
+        content:           parsed.text || '📷 [Imagen]',
         type:              'image',
         sentBy:            'client',
         mediaId:           mediaRef,
