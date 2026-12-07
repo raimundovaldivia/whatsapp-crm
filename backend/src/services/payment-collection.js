@@ -420,16 +420,19 @@ async function sendChargeRequestLocked(orgId, order, opts = {}) {
     }
   }
 
-  const phone = db.normalizePhone(order.customer_phone);
-  const proofs = await getCustomerReviewableProofs(orgId);
-  const proofId = proofs.get(phone);
-  if (proofId) return { ok: false, reason: 'voucher_por_revisar', proofId };
-  if ((dailyDay || opts.automatic) && await hasUnreviewedReceiptAttachment(orgId, phone, trackingOrders)) {
-    return { ok: false, reason: 'adjunto_de_pago_por_revisar' };
+  const orderNotices = require('./order-notices');
+  const useNotices = await orderNotices.enabled(orgId);
+  if (useNotices || dailyDay || opts.automatic) {
+    const phone = db.normalizePhone(order.customer_phone);
+    const proofs = await getCustomerReviewableProofs(orgId);
+    const proofId = proofs.get(phone);
+    if (proofId) return { ok: false, reason: 'voucher_por_revisar', proofId };
+    if ((dailyDay || opts.automatic) && await hasUnreviewedReceiptAttachment(orgId, phone, trackingOrders)) {
+      return { ok: false, reason: 'adjunto_de_pago_por_revisar' };
+    }
   }
 
-  const orderNotices = require('./order-notices');
-  if (await orderNotices.enabled(orgId)) {
+  if (useNotices) {
     const staged = aiOnly && mode === 'charge';
     const groups = new Map();
     if (staged) {
