@@ -15,7 +15,7 @@ import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
 import { Truck, Package, RotateCcw, Send, Check, X, MapPin, ChevronDown, ChevronRight, Phone, Download } from 'lucide-react';
 import { alertOrderEditNotification } from '../utils/order-edit-notification.js';
-import { buildRouteManifest, summarizeRouteLoad } from '../utils/route-load-summary.js';
+import { buildManifestDetails, buildRouteManifest, summarizeRouteLoad } from '../utils/route-load-summary.js';
 
 function uniqueOrders(list) {
   const seen = new Set();
@@ -367,26 +367,6 @@ function RouteManifest({ stops, colors, title, accent, showVehicleNote, style })
       )}
     </section>
   );
-}
-
-// Explica de dónde sale cada total de carga. Mantiene el nombre exacto porque
-// ese mismo valor identifica el ítem persistido en el checklist de la ruta.
-function buildManifestDetails(stops) {
-  const details = new Map();
-  for (const [stopIndex, st] of (stops || []).entries()) {
-    const customer = st.customerName || st.customer_name || `Parada ${stopIndex + 1}`;
-    for (const it of (st.items || [])) {
-      if (it?.loadItem === false) continue;
-      const name = String(it.name || it.title || it.product_name || 'Sin nombre').trim() || 'Sin nombre';
-      const qty = Number(it.quantity) || 0;
-      if (qty <= 0) continue;
-      if (!details.has(name)) details.set(name, { name, quantity: 0, stops: [] });
-      const row = details.get(name);
-      row.quantity += qty;
-      row.stops.push({ customer, quantity: qty, stopNumber: st.stopNumber || stopIndex + 1 });
-    }
-  }
-  return [...details.values()].sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name, 'es'));
 }
 
 // ─── Componente principal ────────────────────────────────────────────────────

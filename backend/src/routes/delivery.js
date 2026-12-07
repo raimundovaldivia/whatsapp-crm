@@ -247,6 +247,16 @@ async function notifyConsolidatedRouteCustomers(orgId, route) {
 }
 
 // Las rutas antiguas también recuperan de la orden sus productos y el pago vigente.
+function markRouteLoadItems(items) {
+  return items.map(item => {
+    const name = String(item?.raw_name || item?.name || item?.title || item?.product_name || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    return /^(?:(?:cargo|costo|tarifa|servicio) de )?(?:despacho|envio)(?: a domicilio)?$/.test(name) && item.loadItem !== false
+      ? { ...item, loadItem: false }
+      : item;
+  });
+}
+
 async function hydrateRouteItems(pool, route, orgId) {
   if (!route) return route;
   const orders = jsonList(route.orders);
@@ -302,9 +312,8 @@ async function hydrateRouteItems(pool, route, orgId) {
       phone: stop?.phone || customer.phone || null,
       customerName: stop?.customerName || customer.customerName || 'Cliente',
     };
-    if (Array.isArray(stop?.items) && stop.items.length) return base;
-    const items = itemMap.get(orderKey(stop));
-    return items?.length ? { ...base, items } : base;
+    const items = Array.isArray(stop?.items) && stop.items.length ? stop.items : itemMap.get(key);
+    return items?.length ? { ...base, items: markRouteLoadItems(items) } : base;
   };
   return {
     ...route,

@@ -590,7 +590,7 @@ test('mobile item editor enforces module flag and route membership',async()=>{
 test('driver route shows cash balance, persists load checklist and keeps order history details',async()=>{
   const f=await fixture();
   try {
-    const orderItems=[{name:'Huevos XL',quantity:2}];
+    const orderItems=[{name:'Huevos XL',quantity:2},{name:'Despacho',quantity:1,price:15}];
     // Reproduce una ruta ya creada cuya parada perdió la copia de productos.
     const stop={source:'bot',id:1,stopNumber:1,customerName:'Cliente prueba',orderName:'#1',totalPrice:100};
     await f.query('UPDATE orders SET items=$1,total_price=100 WHERE id=1',[JSON.stringify(orderItems)]);
@@ -612,7 +612,9 @@ test('driver route shows cash balance, persists load checklist and keeps order h
     const getRes=response();
     await handler(router,'get','/routes/1')({orgId:1,userId:10,role:'repartidor',params:{id:'1'}},getRes);
     assert.equal(getRes.code,200);
-    assert.deepEqual(JSON.parse(JSON.stringify(getRes.body.route.optimized_route[0].items)),orderItems);
+    const routeItems = [orderItems[0], { ...orderItems[1], loadItem: false }];
+    assert.deepEqual(JSON.parse(JSON.stringify(getRes.body.route.optimized_route[0].items)),routeItems);
+    assert.deepEqual((await f.query('SELECT items::jsonb AS items FROM orders WHERE id=1')).rows[0].items, orderItems);
     assert.deepEqual(JSON.parse(JSON.stringify(getRes.body.route.financial_summary)),{
       routeValue:100,deliveredValue:100,cashCollected:100,transferCollected:0,
       otherCollected:0,expenseCount:1,expensesTotal:30,netCash:70,
@@ -625,7 +627,7 @@ test('driver route shows cash balance, persists load checklist and keeps order h
     const incompleteStart=response();
     await handler(router,'patch','/routes/1/start')({orgId:1,userId:10,role:'repartidor',params:{id:'1'},body:{}},incompleteStart);
     assert.equal(incompleteStart.code,409);
-    assert.equal(incompleteStart.body.missingItems[0].name,'Huevos XL');
+    assert.deepEqual(JSON.parse(JSON.stringify(incompleteStart.body.missingItems)), [{name:'Huevos XL',quantity:2}]);
 
     const checkRes=response();
     await handler(router,'patch','/routes/1/load-checklist')({orgId:1,userId:10,role:'repartidor',params:{id:'1'},body:{itemName:'Huevos XL',checked:true}},checkRes);
