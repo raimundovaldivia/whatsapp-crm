@@ -23,6 +23,8 @@ import { navigationDestination, routeStops as stopsOf } from '../utils/routeMap'
 import { stopLabel, loadStopLabelMode, saveStopLabelMode } from '../utils/stopLabel';
 import { enqueueExpense, flushExpenses, pendingCount, onQueueChange, legacyExpenses, recoverLegacyExpenses } from '../utils/expenseQueue';
 import { C, R, shadowSoft } from '../theme';
+import RouteLoadSummary, { loadCount } from '../components/RouteLoadSummary';
+import { buildRouteManifest } from '../utils/routeLoad.mjs';
 
 const CLP = n => `$${Math.round(Number(n) || 0).toLocaleString('es-CL')}`;
 const EXPENSE_CATS = ['Combustible', 'Peaje', 'Comida', 'Mantención', 'Otro'];
@@ -55,19 +57,18 @@ const retryDetail = stop => {
 
 // Orden de despacho: suma cantidad por producto de las paradas de la ruta.
 // Devuelve [[nombre, cantidad], ...] de mayor a menor.
-function buildManifest(stops, statuses = {}) {
-  const totals = {};
-  for (const st of (stops || [])) {
-    if ((statuses[stopKeyOf(st)] || 'pending') !== 'pending') continue;
+function buildChecklist(stops) {
+  const totals = new Map();
+  for (const st of stops) {
     for (const it of (st.items || [])) {
       if (it?.loadItem === false) continue;
-      const name = (it.name || it.title || it.product_name || 'Sin nombre').toString().trim() || 'Sin nombre';
-      const qty  = Number(it.quantity) || 0;
-      if (!qty) continue;
-      totals[name] = (totals[name] || 0) + qty;
+      const name = String(it?.name || it?.title || it?.product_name || '').trim();
+      const quantity = Number(it?.quantity);
+      if (!name || !Number.isFinite(quantity) || quantity <= 0) continue;
+      totals.set(name, (totals.get(name) || 0) + quantity);
     }
   }
-  return Object.entries(totals).sort((a, b) => b[1] - a[1]);
+  return [...totals].sort((a, b) => b[1] - a[1]);
 }
 
 export default function RouteScreen({ route: navRoute, navigation }) {
@@ -187,8 +188,9 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const priorityCount = stops.filter(isPriorityRetry).length;
   const coverageReviewStops = stops.filter(stop => ['outside', 'unlocated'].includes(stop?.coverage?.status));
   const statuses   = route?.stop_statuses && typeof route.stop_statuses === 'object' ? route.stop_statuses : {};
-  const manifest   = buildManifest(stops, statuses);
-  const manifestUnits = manifest.reduce((acc, [, q]) => acc + q, 0);
+  const pendingStops = stops.filter(stop => (statuses[stopKeyOf(stop)] || 'pending') === 'pending');
+  const manifest = buildChecklist(pendingStops);
+  const routeLoad = buildRouteManifest(pendingStops);
   const payments   = route?.stop_payments && typeof route.stop_payments === 'object' ? route.stop_payments : {};
   const loadChecklist = route?.load_checklist && typeof route.load_checklist === 'object' ? route.load_checklist : {};
   const loadChecklistInvalidated = loadChecklist.__invalidated === true;
@@ -266,7 +268,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
     if (!loadComplete || checkBusy || startBusy) return;
     Alert.alert(
       '¿Carga completa?',
-      `Confirmas que llevas ${manifestUnits} unidades para ${stops.length} paradas. Al continuar, los pedidos quedarán en camino.`,
+      `Confirmas que llevas ${loadCount(routeLoad.totalPackages)} bultos o piezas para ${stops.length} paradas. Al continuar, los pedidos quedarán en camino.`,
       [
         { text: 'Seguir revisando', style: 'cancel' },
         { text: 'Iniciar reparto', onPress: async () => {
@@ -302,7 +304,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
 
           <View style={s.preStartStats}>
             <View style={s.preStartStat}><Text style={s.preStartStatValue}>{stops.length}</Text><Text style={s.preStartStatLabel}>Paradas</Text></View>
-            <View style={s.preStartStat}><Text style={s.preStartStatValue}>{manifestUnits}</Text><Text style={s.preStartStatLabel}>Unidades</Text></View>
+            <View style={s.preStartStat}><Text style={s.preStartStatValue}>{loadCount(routeLoad.totalPackages)}</Text><Text style={s.preStartStatLabel}>Bultos/piezas</Text></View>
             <View style={s.preStartStat}><Text style={[s.preStartStatValue, loadComplete && { color: C.green }]}>{checkedLoad}/{manifest.length}</Text><Text style={s.preStartStatLabel}>Revisados</Text></View>
           </View>
 
@@ -325,6 +327,8 @@ export default function RouteScreen({ route: navRoute, navigation }) {
               ))}
             </View>
           )}
+
+          <RouteLoadSummary load={routeLoad} />
 
           <View style={[s.manifestCard, { marginHorizontal: 0 }]}>
             <View style={s.manifestHead}>
@@ -433,13 +437,14 @@ export default function RouteScreen({ route: navRoute, navigation }) {
                   <TouchableOpacity style={s.manifestHead} onPress={() => setShowManifest(v => !v)} activeOpacity={0.7}>
                     <View>
                       <Text style={s.manifestTitle}>{loadChecklistInvalidated ? '⚠️ Checklist de carga desactivado' : `📦 Control de carga · ${checkedLoad}/${manifest.length}`}</Text>
-                      <Text style={s.manifestProgress}>{manifestUnits} unidades en total{!loadChecklistInvalidated && checkedLoad === manifest.length ? ' · carga completa ✅' : ''}</Text>
+                      <Text style={s.manifestProgress}>{loadCount(routeLoad.totalPackages)} bultos/piezas pendientes{!loadChecklistInvalidated && checkedLoad === manifest.length ? ' · carga completa ✅' : ''}</Text>
                     </View>
                     <Text style={s.manifestToggle}>{showManifest ? 'Ocultar' : 'Ver carga'}</Text>
                   </TouchableOpacity>
                   {loadChecklistInvalidated && (
                     <Text style={[s.manifestProgress, { paddingHorizontal: 14, paddingBottom: 10, color: C.orange }]}>Se agregó una parada después de iniciar. Esta lista muestra la carga actual, pero ya no certifica el control inicial.</Text>
                   )}
+                  {showManifest && <RouteLoadSummary load={routeLoad} embedded />}
                   {showManifest && manifest.map(([name, qty]) => {
                     const checked = !!loadChecklist[name];
                     return (
