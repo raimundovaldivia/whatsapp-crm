@@ -141,6 +141,13 @@ async function runFollowUp(io = null, now = new Date(), options = {}) {
           continue;
         }
 
+        // Si hubo actividad mientras se redactaba, la conversación ya no está abandonada.
+        const latestHistory = await db.getLastMessages(conv.id, 8);
+        if (latestHistory.at(-1)?.id !== history.at(-1)?.id || shouldSkipAutomatedFollowUp(latestHistory)) {
+          skipped++;
+          continue;
+        }
+
         // Enviar el mensaje
         const providerResult = await whatsappProvider.sendTextMessage(conv.phone_number, message, whatsappConfig);
 
