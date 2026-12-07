@@ -66,3 +66,24 @@ test('existing production databases can read both order lists after an upgrade a
     await engine.close();
   }
 });
+
+test('the repurchase column can be added to an existing database without running full setup', async () => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const { load } = require('./helpers.cjs');
+  const engine = new PGlite();
+  try {
+    const { ensureRepurchaseIntervalColumn } = load('src/db/setup.js', { pg: {} });
+    await engine.exec("CREATE TABLE contacts (id integer PRIMARY KEY); INSERT INTO contacts VALUES (1)");
+    const upgrade = () => ensureRepurchaseIntervalColumn({ query: sql => engine.exec(sql) });
+    const read = () => engine.query('SELECT repurchase_interval_days FROM contacts WHERE id = 1');
+    await assert.rejects(read, /column .*repurchase_interval_days.* does not exist/);
+    await upgrade();
+    assert.equal((await read()).rows[0].repurchase_interval_days, null);
+    await engine.exec('UPDATE contacts SET repurchase_interval_days = 14 WHERE id = 1');
+    await upgrade();
+    assert.equal((await read()).rows[0].repurchase_interval_days, 14);
+    await assert.rejects(() => engine.exec('UPDATE contacts SET repurchase_interval_days = 181'), /check constraint/);
+  } finally {
+    await engine.close();
+  }
+});
