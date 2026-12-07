@@ -27,7 +27,7 @@ function eggPackage(item, name) {
   const quantityInName = text.match(/\b(?:bandeja|caja|maple)\s+(?:(?:jumbo|xl|l|m|s|extra)\s+)?(?:de\s+)?([1-9]\d*)\b/)
     || text.match(/\b([1-9]\d*)\s+(?:huevos?|unidades?)\b/);
   // Formato histórico anterior a la estandarización del catálogo.
-  const legacyUnits = text === 'bandeja huevo xl mixta' ? 30 : null;
+  const legacyUnits = ['bandeja huevo xl mixta', 'bandeja huevo xl cafe'].includes(text) ? 30 : null;
   // A promotion can contain more than one pack, so a number in its name is ambiguous.
   const composite = /\b(combo|pack|promo|promocion)\b/.test(text);
   const units = Number.isSafeInteger(contentUnits) && contentUnits > 0 ? contentUnits

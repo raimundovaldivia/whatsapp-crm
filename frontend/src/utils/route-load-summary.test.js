@@ -88,3 +88,20 @@ test('counts the route total after the missing XL pack size is confirmed', () =>
   assert.equal(unknownEggPackages, 0);
   assert.equal(eggs.find(row => row.size === 'XL' && row.units === 30).color, null);
 });
+
+test('merges the legacy XL café tray with current 30-egg trays', () => {
+  const items = [
+    { name: 'BANDEJA HUEVO XL CAFE', quantity: 15 },
+    { name: 'Huevos XL cafés · Bandeja de 30', quantity: 8 },
+    { name: 'Huevos XL cafés · Bandeja de 20', quantity: 1 },
+    { name: 'Huevos XL cafés', quantity: 1 },
+  ];
+  const { eggs, totalEggs, unknownEggPackages } = buildRouteManifest([{ items }]);
+  assert.deepEqual(eggs.map(row => [row.color, row.pack, row.units, row.quantity]), [
+    ['cafe', 'bandeja', 20, 1],
+    ['cafe', 'bandeja', 30, 23],
+    ['cafe', null, null, 1],
+  ]);
+  assert.equal(totalEggs, 710);
+  assert.equal(unknownEggPackages, 1);
+});
