@@ -42,7 +42,6 @@ function normalizeText(value = '') {
 const CUSTOMER_PAUSED_PATTERNS = [
   /^(?:no|nop|nope)[, .!]*(?:muchas )?gracias\b/,
   /^no (?:voy a querer|agendare nada|necesito por ahora)\b/,
-  /^(?:yo|te|les?) aviso\b/,
   /\bpor ahora[, ]+(gracias|no|nada|estoy|tengo)\b/,
   /\bpor el momento\b/,
   /\bcuando pueda\b/,
@@ -58,8 +57,8 @@ const CUSTOMER_PAUSED_PATTERNS = [
 ];
 
 const RENEWED_PURCHASE_PATTERNS = [
-  /\bahora si\b/,
-  /\b(si quiero|quiero comprar|quiero pedir|deme|dame|mandame|env(i|í)ame|anotame|agregame)\b/,
+  /\bahora si\b(?![ ,.!]*(?:te|les?)?\s*aviso\b)/,
+  /\b(?:si quiero|quiero comprar|quiero pedir|quiero (?:una?|dos|tres|\d+)\s+(?:bandejas?|cajas?|docenas?)|deme|dame|mandame|enviame|anotame|agregame)\b/,
   /\b(encargo|pedido)\b.{0,30}\b(hoy|ahora)\b/,
 ];
 
@@ -70,23 +69,55 @@ const STORE_CLOSED_PATTERNS = [
   /\bque todo te vaya bien\b/,
 ];
 
+function isCustomerDeferredPurchase(value) {
+  const text = normalizeText(value).replace(/[’']/g, '');
+  if (/\b(?:te|le|les|yo) (?:aviso|avisare)\b(?!\s+(?:que (?!cuando\b)|si ya pague\b))/.test(text)) return true;
+  return /\b(?:vere|voy a ver|veo) si (?:puedo|alcanzo|me alcanza)\b/.test(text);
+}
+
+function isOrderConfusion(value) {
+  const text = normalizeText(value);
+  return /^(?:[¿¡?!.,\s]*)(?:que pedido|(?:yo )?no (?:he pedido(?: nada)?|pedi(?: nada)?|hice (?:ningun|un) pedido))[?!.…\s]*$/.test(text)
+    || /^(?:(?:ja){2,}\s*[.,]*\s*)?(?:(?:no s[e]|nose)[,.\s]+)?(?:creo|cr4o) que (?:te equivocaste|se equivoco)[?!.…\s]*$/.test(text);
+}
+
+function customerPausedFollowUp(history = []) {
+  let paused = false;
+  for (const message of history) {
+    if (message.direction !== 'inbound') continue;
+    const text = normalizeText(message.content);
+    if (isCustomerDeferredPurchase(text) || isOrderConfusion(text) ||
+        CUSTOMER_PAUSED_PATTERNS.some(pattern => pattern.test(text))) {
+      paused = true;
+    } else if (RENEWED_PURCHASE_PATTERNS.some(pattern => pattern.test(text))) {
+      paused = false;
+    }
+  }
+  return paused;
+}
+
+function pausedSalesReply(value, alreadyPaused) {
+  if (isOrderConfusion(value)) return 'Me adelanté. Solo habíamos conversado sobre las opciones y no hay un pedido en curso.';
+  if (isCustomerDeferredPurchase(value)) return 'Entendido 😊 Quedo pendiente de tu mensaje.';
+  if (!alreadyPaused) return null;
+
+  const text = normalizeText(value).replace(/^[¿¡?!.…,\s]+|[¿¡?!.…,\s]+$/g, '');
+  if (/^(?:usas? respuestas con ia|eres (?:una? )?(?:ia|bot|asistente virtual))$/.test(text)) {
+    return 'Sí, soy el asistente virtual de Diez Ríos 😊';
+  }
+  if (/^(?:como|que onda|que hondis|que ondis)$/.test(text)) {
+    return 'Solo quería aclarar el mensaje anterior 😊';
+  }
+  if (/^(?:ok|bueno|dale|perfecto|(?:muchas )?gracias)$/.test(text)) return '';
+  return null;
+}
+
 /**
- * Evita insistir si el cliente postergó la compra o si Diva ya cerró el hilo.
- * Un nuevo mensaje de compra posterior al cierre permite que el flujo normal
- * vuelva a activarse; esta regla solo decide si corresponde un follow-up.
+ * Un nuevo mensaje con intención de compra permite volver a ofrecer seguimiento.
  */
 function shouldSkipAutomatedFollowUp(history = []) {
   const recent = history.slice(-10);
-  let customerPaused = false;
-  for (const message of recent) {
-    if (message.direction !== 'inbound') continue;
-    const text = normalizeText(message.content);
-    if (CUSTOMER_PAUSED_PATTERNS.some(pattern => pattern.test(text))) customerPaused = true;
-    if (customerPaused && RENEWED_PURCHASE_PATTERNS.some(pattern => pattern.test(text))
-        && !/\bcuando pueda\b/.test(text)) customerPaused = false;
-  }
-
-  if (customerPaused) return true;
+  if (customerPausedFollowUp(recent)) return true;
 
   const lastMessage = recent.at(-1);
   if (lastMessage?.direction === 'outbound') {
@@ -106,4 +137,6 @@ module.exports = {
   isCustomerMessagingHour,
   isChatMessagingHour,
   shouldSkipAutomatedFollowUp,
+  customerPausedFollowUp,
+  pausedSalesReply,
 };

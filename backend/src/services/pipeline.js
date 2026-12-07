@@ -24,6 +24,7 @@ const keywordOffers = require('./instagram-keyword-offers');
 const campaignOffersStore = require('./campaign-offers-store');
 const { isFutureOrderIntent, isSoftFutureIntent, extractScheduledOrderData, formatDateEs } = require('./scheduled-orders');
 const inboundPolicy = require('./inbound-message-policy');
+const { customerPausedFollowUp, pausedSalesReply } = require('./outbound-policy');
 const { recordMarketingOptOut } = require('./marketing-opt-out');
 const outboundPolicy = require('./outbound-text-policy');
 const orderInputPolicy = require('./order-input-policy');
@@ -997,6 +998,16 @@ Reglas estrictas:
       agentType: 'orchestrator',
       newState: currentState,
     };
+  }
+
+  if (!activeOrder && !chargeOrder && !['scheduled', 'confirmed', 'awaiting_payment', 'opted_out'].includes(currentState)) {
+    const paused = currentState === 'future_interest' || customerPausedFollowUp(history);
+    const reply = pausedSalesReply(userMessage, paused);
+    if (reply !== null) {
+      await db.updatePipelineState(conversationId, 'future_interest', {});
+      L.step('customer_paused_sales', 'El cliente dejó pendiente la consulta');
+      return { response: reply || null, agentType: 'orchestrator', newState: 'future_interest' };
+    }
   }
 
   // ── Fecha de entrega confirmada después de crear el pedido ──────────────
@@ -3454,6 +3465,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
 
   // Si la IA dijo ORDEN_CONFIRMADA pero faltan datos, pedirlos amablemente
   if ((confirmed || claimed || agentResponse.includes('ORDEN_CONFIRMADA')) && !ordersAgent.hasRequiredData(updatedDraft)) {
+    if (!updatedDraft.items?.length) {
+      return { response: '¿Qué producto y cantidad te gustaría pedir?', agentType: 'orders', newState: 'collecting_order' };
+    }
     const missing = ordersAgent.missingFields(updatedDraft);
     const missingMsg = `Casi listo 😊 Solo me falta: ${missing.join(', ')}. ¿Me lo puedes confirmar?`;
     return { response: missingMsg, agentType: 'orders', newState: 'collecting_order' };
