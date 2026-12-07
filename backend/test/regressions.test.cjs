@@ -614,7 +614,7 @@ test('driver route shows cash balance, persists load checklist and keeps order h
     assert.equal(getRes.code,200);
     const routeItems = [orderItems[0], { ...orderItems[1], loadItem: false }];
     assert.deepEqual(JSON.parse(JSON.stringify(getRes.body.route.optimized_route[0].items)),routeItems);
-    assert.deepEqual((await f.query('SELECT items FROM orders WHERE id=1')).rows[0].items, orderItems);
+    assert.deepEqual((await f.query('SELECT items::jsonb AS items FROM orders WHERE id=1')).rows[0].items, orderItems);
     assert.deepEqual(JSON.parse(JSON.stringify(getRes.body.route.financial_summary)),{
       routeValue:100,deliveredValue:100,cashCollected:100,transferCollected:0,
       otherCollected:0,expenseCount:1,expensesTotal:30,netCash:70,
