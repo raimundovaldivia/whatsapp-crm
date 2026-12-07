@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarizeRouteLoad } from './route-load-summary.js';
+import { buildRouteManifest, summarizeRouteLoad } from './route-load-summary.js';
 
 test('counts eggs from the route checklist, including legacy trays and boxes', () => {
   const items = [
@@ -40,4 +40,51 @@ test('uses recorded package sizes and reports egg products with an unknown forma
     totalEggs: 360,
     unknownEggPackages: 3,
   });
+});
+
+test('separates egg colors and formats even when the backend supplies the same product key', () => {
+  const common = { product_key: 'huevos:xl:30', product_label: 'Huevos XL · 30 unidades', content_units: 30 };
+  const items = [
+    { ...common, name: 'Huevos XL blancos · Bandeja de 30', quantity: 2 },
+    { ...common, name: 'Huevos XL cafés · Bandeja de 30', quantity: 1 },
+    { ...common, name: 'Huevos XL blancos · Caja de 30', quantity: 1 },
+    { name: 'BANDEJA HUEVO XL MIXTA', quantity: 3 },
+    { ...common, name: 'Huevos XL mixtos · Bandeja de 30', quantity: 1 },
+    { name: 'Huevos XL', quantity: 16 },
+    { name: 'Despacho', quantity: 1, price: 2000 },
+    { name: 'Costo de envío a domicilio', quantity: 1 },
+    { name: 'Queso fresco', quantity: 6 },
+    { name: 'Huevos XL · Bandeja de 30', quantity: 5, loadItem: false },
+  ];
+  const manifest = buildRouteManifest([{ items }]);
+  assert.deepEqual(manifest.eggs.map(({ color, pack, units, quantity }) => [color, pack, units, quantity]), [
+    ['blancos', 'bandeja', 30, 2],
+    ['blancos', 'caja', 30, 1],
+    ['cafe', 'bandeja', 30, 1],
+    ['mixtos', 'bandeja', 30, 4],
+    [null, null, null, 16],
+  ]);
+  assert.deepEqual(manifest.other.map(row => [row.name, row.quantity]), [['Queso fresco', 6]]);
+  assert.equal(manifest.totalEggs, 240);
+  assert.equal(manifest.totalPackages, 30);
+  assert.equal(manifest.unknownEggPackages, 16);
+});
+
+test('counts the route total after the missing XL pack size is confirmed', () => {
+  const items = [
+    { name: 'Huevos XL', content_units: 30, quantity: 16 },
+    { name: 'Huevos L · 30 unidades', quantity: 14 },
+    { name: 'Huevos XL · 30 unidades', quantity: 9 },
+    { name: 'Queso fresco', quantity: 6 },
+    { name: 'Huevos M · 30 unidades', quantity: 4 },
+    { name: 'Huevos Jumbo · 20 unidades', quantity: 2 },
+    { name: 'Despacho', quantity: 1 },
+    { name: 'Huevos M · 180 unidades', quantity: 1 },
+    { name: 'Huevos XL · 20 unidades', quantity: 1 },
+  ];
+  const { eggs, totalEggs, totalPackages, unknownEggPackages } = buildRouteManifest([{ items }]);
+  assert.equal(totalEggs, 1530);
+  assert.equal(totalPackages, 53);
+  assert.equal(unknownEggPackages, 0);
+  assert.equal(eggs.find(row => row.size === 'XL' && row.units === 30).color, null);
 });

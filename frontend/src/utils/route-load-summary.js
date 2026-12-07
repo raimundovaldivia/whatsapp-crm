@@ -1,35 +1,93 @@
-function eggsPerPackage(item) {
-  const name = String(item.name || item.title || item.product_name || '')
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-  const isEggProduct = item.product_family === 'eggs' || item.pack_unit === 'huevos'
-    || /\bhuevos?\b/.test(name)
-    || /^caja\s+(?:jumbo|xl|l|m|s|extra)\b/.test(name);
-  if (!isEggProduct) return 0;
+import { eggColor } from '../components/egg-products.js';
 
-  const units = Number(item.content_units);
-  if (Number.isSafeInteger(units) && units > 0) return units;
+const fold = value => String(value || '').normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
-  // Nombre del producto anterior a la estandarización del catálogo.
-  if (name === 'bandeja huevo xl mixta') return 30;
+const itemName = item => String(item.raw_name || item.name || item.title || item.product_name || '').trim() || 'Sin nombre';
 
-  const size = name.match(/\b(?:bandeja|caja)\s+(?:(?:jumbo|xl|l|m|s|extra)\s+)?(?:de\s+)?([1-9]\d*)\b/)
-    || name.match(/\b([1-9]\d*)\s+huevos?\b/);
-  return size ? Number(size[1]) : null;
+function loadQuantity(item) {
+  const quantity = Number(item?.quantity);
+  if (!Number.isFinite(quantity) || quantity <= 0 || item.loadItem === false) return 0;
+  const name = fold(itemName(item));
+  if (/^(?:(?:cargo|costo|tarifa|servicio) de )?(?:despacho|envio)(?: a domicilio)?$/.test(name)) return 0;
+  return quantity;
+}
+
+function eggPackage(item, name) {
+  const text = fold(name);
+  const isEgg = item.product_family === 'eggs' || item.pack_unit === 'huevos'
+    || /\bhuevos?\b/.test(text) || /^caja\s+(?:jumbo|xl|l|m|s|extra)\b/.test(text);
+  if (!isEgg) return null;
+
+  const size = text.match(/\b(jumbo|xl|l|m|s|extra)\b/)?.[1]
+    || fold(item.product_variant).match(/^(jumbo|xl|l|m|s|extra)$/)?.[1];
+  const color = eggColor({ ...item, title: name });
+  const pack = text.match(/\b(bandeja|caja|maple)s?\b/)?.[1] || null;
+  const contentUnits = Number(item.content_units ?? (item.pack_unit === 'huevos' ? item.pack_size : null));
+  const quantityInName = text.match(/\b(?:bandeja|caja|maple)\s+(?:(?:jumbo|xl|l|m|s|extra)\s+)?(?:de\s+)?([1-9]\d*)\b/)
+    || text.match(/\b([1-9]\d*)\s+(?:huevos?|unidades?)\b/);
+  // Formato histórico anterior a la estandarización del catálogo.
+  const legacyUnits = text === 'bandeja huevo xl mixta' ? 30 : null;
+  // A promotion can contain more than one pack, so a number in its name is ambiguous.
+  const composite = /\b(combo|pack|promo|promocion)\b/.test(text);
+  const units = Number.isSafeInteger(contentUnits) && contentUnits > 0 ? contentUnits
+    : (composite ? null : Number(quantityInName?.[1]) || legacyUnits);
+  return {
+    size: size === 'jumbo' ? 'Jumbo' : size === 'extra' ? 'Extra' : size?.toUpperCase() || null,
+    color,
+    pack,
+    units,
+  };
+}
+
+export function buildRouteManifest(stops) {
+  const eggs = new Map();
+  const other = new Map();
+  let totalEggs = 0;
+  let unknownEggPackages = 0;
+  let totalPackages = 0;
+
+  for (const stop of stops || []) {
+    for (const item of stop.items || []) {
+      const quantity = loadQuantity(item);
+      if (!quantity) continue;
+      totalPackages += quantity;
+
+      const name = itemName(item);
+      const egg = eggPackage(item, name);
+      if (!egg) {
+        const key = item.product_key || fold(name);
+        const row = other.get(key) || { key, name: item.product_label || name, quantity: 0 };
+        row.quantity += quantity;
+        other.set(key, row);
+        continue;
+      }
+
+      const key = JSON.stringify([egg.color, egg.size, egg.pack, egg.units,
+        egg.units ? null : fold(name)]);
+      const row = eggs.get(key) || { key, ...egg, name, quantity: 0 };
+      row.quantity += quantity;
+      eggs.set(key, row);
+      if (egg.units === null) unknownEggPackages += quantity;
+      else totalEggs += egg.units * quantity;
+    }
+  }
+
+  return {
+    eggs: [...eggs.values()].sort((a, b) =>
+      (a.color || 'zz').localeCompare(b.color || 'zz', 'es')
+      || (a.size || 'zz').localeCompare(b.size || 'zz', 'es')
+      || (a.units || Infinity) - (b.units || Infinity)
+      || a.name.localeCompare(b.name, 'es')),
+    other: [...other.values()].sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name, 'es')),
+    totalPackages,
+    totalEggs,
+    unknownEggPackages,
+  };
 }
 
 export function summarizeRouteLoad(stops) {
-  let totalAmount = 0;
-  let totalEggs = 0;
-  let unknownEggPackages = 0;
-  for (const stop of stops) {
-    totalAmount += Number(stop.totalPrice) || 0;
-    for (const item of stop.items || []) {
-      const quantity = Number(item?.quantity);
-      if (item?.loadItem === false || !Number.isFinite(quantity) || quantity <= 0) continue;
-      const units = eggsPerPackage(item);
-      if (units === null) unknownEggPackages += quantity;
-      else totalEggs += units * quantity;
-    }
-  }
+  const totalAmount = (stops || []).reduce((sum, stop) => sum + (Number(stop.totalPrice) || 0), 0);
+  const { totalEggs, unknownEggPackages } = buildRouteManifest(stops);
   return { totalAmount, totalEggs, unknownEggPackages };
 }
