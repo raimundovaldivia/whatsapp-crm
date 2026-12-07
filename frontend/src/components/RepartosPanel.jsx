@@ -15,7 +15,7 @@ import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
 import { Truck, Package, RotateCcw, Send, Check, X, MapPin, ChevronDown, ChevronRight, Phone, Download } from 'lucide-react';
 import { alertOrderEditNotification } from '../utils/order-edit-notification.js';
-import { summarizeRouteLoad } from '../utils/route-load-summary.js';
+import { buildRouteManifest, summarizeRouteLoad } from '../utils/route-load-summary.js';
 
 function uniqueOrders(list) {
   const seen = new Set();
@@ -280,29 +280,94 @@ function WarehouseEditor({ colors, warehouse, onSaved }) {
 const VEHICLE_COLORS = ['#22c55e', '#38bdf8', '#f59e0b', '#a78bfa', '#f87171', '#2dd4bf', '#fb923c', '#e879f9'];
 const vehicleColor = (i) => VEHICLE_COLORS[i % VEHICLE_COLORS.length];
 
-// Orden de despacho: agrupa por identidad operacional, no por el texto histórico.
-// Devuelve [[etiqueta, bultos, detalle], ...] ordenado de mayor a menor.
-function buildManifest(stops) {
-  const totals = new Map();
-  for (const st of (stops || [])) {
-    for (const it of (st.items || [])) {
-      if (it?.loadItem === false) continue;
-      const name = (it.name || it.title || it.product_name || 'Sin nombre').trim() || 'Sin nombre';
-      const key = it.product_key || `raw:${name.toLocaleLowerCase('es')}`;
-      const label = it.product_label || name;
-      const qty  = Number(it.quantity) || 0;
-      if (!qty) continue;
-      const row = totals.get(key) || { label, quantity: 0, contentUnits: 0, contentUnit: it.pack_unit || null };
-      row.quantity += qty;
-      if (Number(it.content_units) > 0) row.contentUnits += Number(it.content_units) * qty;
-      totals.set(key, row);
-    }
-  }
-  return [...totals.entries()]
-    .map(([key, row]) => [row.label, row.quantity, { key, contentUnits: row.contentUnits, contentUnit: row.contentUnit }])
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'es'));
+const LOAD_EGG_COLORS = {
+  blancos: { label: 'Blancos', swatch: '#fffdf6' },
+  cafe: { label: 'Cafés', swatch: '#b97b50' },
+  mixtos: { label: 'Mixtos', swatch: 'linear-gradient(90deg, #fffdf6 50%, #b97b50 50%)' },
+};
+const LOAD_PACK_LABELS = { bandeja: 'Bandeja', caja: 'Caja', maple: 'Maple' };
+const loadNumber = number => number.toLocaleString('es-CL');
+
+function RouteManifest({ stops, colors, title, accent, showVehicleNote, style }) {
+  const { eggs, other, totalPackages, totalEggs, unknownEggPackages } = buildRouteManifest(stops);
+  if (!totalPackages) return null;
+
+  const cell = { padding: '8px 10px', borderBottom: `1px solid ${colors.border}` };
+  const numberCell = { ...cell, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
+  return (
+    <section aria-label={title} style={{ padding: '14px', backgroundColor: colors.bgCard, ...style }}>
+      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 8px', marginBottom: '10px' }}>
+        <Package size={16} color={accent} aria-hidden="true" />
+        <strong style={{ color: colors.textPrimary, fontSize: '14px' }}>{title}</strong>
+        <span style={{ marginLeft: 'auto', color: colors.textSecondary, fontSize: '12px' }}>{loadNumber(totalPackages)} bultos/piezas</span>
+      </div>
+      {eggs.length > 0 && (
+        <>
+          <div style={{ marginBottom: '8px', color: colors.textPrimary, fontWeight: 800, fontSize: '16px' }}>
+            {loadNumber(totalEggs)} huevos {unknownEggPackages ? 'contabilizados' : 'en total'}
+          </div>
+          {unknownEggPackages > 0 && (
+            <div style={{ marginBottom: '8px', color: colors.textSecondary, fontSize: '12px' }}>
+              Falta confirmar cuántos huevos trae cada envase en {loadNumber(unknownEggPackages)} de los bultos.
+            </div>
+          )}
+          <div style={{ overflowX: 'auto' }}>
+            <table aria-label="Huevos por color, calibre y formato" style={{ width: '100%', minWidth: '450px', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px', color: colors.textPrimary }}>
+              <thead style={{ color: colors.textSecondary }}>
+                <tr>
+                  <th scope="col" style={cell}>Color</th>
+                  <th scope="col" style={cell}>Calibre</th>
+                  <th scope="col" style={cell}>Formato</th>
+                  <th scope="col" style={numberCell}>Bultos</th>
+                  <th scope="col" style={numberCell}>Huevos</th>
+                </tr>
+              </thead>
+              <tbody>
+                {eggs.map(row => {
+                  const color = LOAD_EGG_COLORS[row.color];
+                  const pack = LOAD_PACK_LABELS[row.pack];
+                  const format = row.units ? (pack ? `${pack} de ${row.units}` : `${row.units} por envase`)
+                    : (pack ? `${pack} sin cantidad` : 'Sin especificar');
+                  return (
+                    <tr key={row.key}>
+                      <td style={cell}>
+                        <span style={{ display: 'inline-flex', gap: '6px', alignItems: 'center' }}>
+                          {color && <span aria-hidden="true" style={{ width: '10px', height: '10px', borderRadius: '50%', border: `1px solid ${colors.border}`, background: color.swatch }} />}
+                          {color?.label || 'Sin indicar'}
+                        </span>
+                      </td>
+                      <td style={cell}>{row.size || 'Sin indicar'}</td>
+                      <td style={cell}>
+                        {format}
+                        {!row.units && <small style={{ display: 'block', color: colors.textSecondary }}>{row.name}</small>}
+                      </td>
+                      <td style={numberCell}><strong>{loadNumber(row.quantity)}</strong></td>
+                      <td style={numberCell}>{row.units ? loadNumber(row.units * row.quantity) : 'Por confirmar'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+      {other.length > 0 && (
+        <div style={{ marginTop: eggs.length ? '12px' : '0', fontSize: '13px' }}>
+          <strong style={{ color: colors.textPrimary }}>Otros productos</strong>
+          {other.map(row => (
+            <div key={row.key} style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', padding: '6px 0', color: colors.textSecondary }}>
+              <span>{row.name}</span>
+              <strong style={{ color: colors.textPrimary }}>{loadNumber(row.quantity)}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      {showVehicleNote && (
+        <p style={{ margin: '10px 0 0', fontSize: '12px', color: colors.textSecondary }}>Cada ruta muestra su propia lista de carga más abajo.</p>
+      )}
+    </section>
+  );
 }
-const manifestUnits = (manifest) => manifest.reduce((s, [, q]) => s + q, 0);
 
 // Explica de dónde sale cada total de carga. Mantiene el nombre exacto porque
 // ese mismo valor identifica el ítem persistido en el checklist de la ruta.
@@ -905,31 +970,14 @@ function NuevoReparto({ colors }) {
               </div>
             )}
 
-            {/* Orden de despacho total: qué preparar en bodega */}
-            {(() => {
-              const manifest = buildManifest(optRoutes.flatMap(rt => rt.stops || []));
-              if (!manifest.length) return null;
-              return (
-                <div style={{ border: `1px solid ${colors.border}`, borderRadius: '12px', padding: '14px', marginBottom: '20px', backgroundColor: colors.bgCard }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
-                    <Package size={16} color={colors.green} />
-                    <span style={{ color: colors.textPrimary, fontWeight: 800, fontSize: '14px' }}>Orden de despacho</span>
-                    <span style={{ marginLeft: 'auto', color: colors.textMuted, fontSize: '12px' }}>{manifestUnits(manifest)} bultos/piezas</span>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                    {manifest.map(([name, qty, detail]) => (
-                      <div key={detail.key} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', fontSize: '13px', paddingBottom: '5px', borderBottom: `1px solid ${colors.border}` }}>
-                        <span style={{ color: colors.textSecondary }}>{name}{detail.contentUnits > 0 && detail.contentUnit === 'huevos' ? <small style={{ color: colors.textMuted, marginLeft: '8px' }}>({detail.contentUnits} huevos)</small> : null}</span>
-                        <span style={{ color: colors.textPrimary, fontWeight: 700, flexShrink: 0 }}>{qty}</span>
-                      </div>
-                    ))}
-                  </div>
-                  {optRoutes.length > 1 && (
-                    <p style={{ margin: '10px 0 0', fontSize: '11px', color: colors.textMuted }}>Abajo, el detalle de qué cargar en cada vehículo.</p>
-                  )}
-                </div>
-              );
-            })()}
+            <RouteManifest
+              stops={optRoutes.flatMap(rt => rt.stops || [])}
+              colors={colors}
+              title="Carga para preparar"
+              accent={colors.green}
+              showVehicleNote={optRoutes.length > 1}
+              style={{ border: `1px solid ${colors.border}`, borderRadius: '12px', marginBottom: '20px' }}
+            />
 
             {/* Mapa general con todas las rutas (una por color) */}
             {optRoutes.some(rt => (rt.stops || []).some(s => typeof s.lat === 'number')) && (
@@ -965,27 +1013,9 @@ function NuevoReparto({ colors }) {
                     </span>
                   </div>
 
-                  {/* Orden de despacho: qué cargar en este vehículo */}
-                  {optRoutes.length > 1 && (() => {
-                    const manifest = buildManifest(rt.stops);
-                    if (!manifest.length) return null;
-                    return (
-                      <div style={{ padding: '10px 14px', borderTop: `1px solid ${colors.border}`, backgroundColor: `${color}0d` }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
-                          <Package size={14} color={color} />
-                          <span style={{ color: colors.textPrimary, fontWeight: 700, fontSize: '12px' }}>Cargar en este vehículo · {manifestUnits(manifest)} bultos/piezas</span>
-                        </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                          {manifest.map(([name, qty, detail]) => (
-                            <div key={detail.key} style={{ display: 'flex', justifyContent: 'space-between', gap: '10px', fontSize: '13px' }}>
-                              <span style={{ color: colors.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
-                              <span style={{ color: colors.textPrimary, fontWeight: 700, flexShrink: 0 }}>{qty}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })()}
+                  {optRoutes.length > 1 && (
+                    <RouteManifest stops={rt.stops} colors={colors} title="Carga de este vehículo" accent={color} />
+                  )}
 
                   {/* Selector de repartidor de esta ruta */}
                   {drivers.length > 0 && (
