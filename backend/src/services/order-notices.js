@@ -40,8 +40,18 @@ async function enabled(orgId) {
 }
 
 async function channel(orgId, includeDisconnected = false) {
-  const config = await db.getEvolutionWhatsappChannel(orgId);
-  return config?.provider === 'evolution' && (config.status === 'connected' || (includeDisconnected && config.status === 'disconnected')) && !config.assigned_user_id ? config : null;
+  const preferred = await db.getEvolutionWhatsappChannel(orgId);
+  if (preferred?.provider === 'evolution' && preferred.status === 'connected' && !preferred.assigned_user_id) return preferred;
+
+  const { refreshChannel } = require('./evolution-connection');
+  const candidates = (await db.listWhatsappChannels(orgId)).filter(item => item.provider === 'evolution');
+  let disconnected = preferred?.status === 'disconnected' ? preferred : null;
+  for (const candidate of candidates) {
+    const checked = await refreshChannel(orgId, candidate.id).catch(() => null);
+    if (checked?.state === 'connected') return checked.channel;
+    if (!disconnected && checked?.state === 'disconnected') disconnected = checked.channel;
+  }
+  return includeDisconnected ? disconnected : null;
 }
 
 function wording(text) {
