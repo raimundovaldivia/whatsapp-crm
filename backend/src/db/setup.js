@@ -32,6 +32,21 @@ async function ensureCollectionHoldColumns(client) {
   `);
 }
 
+async function ensureRepurchaseIntervalColumn(client) {
+  await client.query(`
+    DO $$ BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_attribute WHERE attrelid = 'contacts'::regclass
+          AND attname = 'repurchase_interval_days' AND NOT attisdropped
+      ) THEN
+        ALTER TABLE contacts
+          ADD COLUMN IF NOT EXISTS repurchase_interval_days INTEGER
+          CHECK (repurchase_interval_days BETWEEN 1 AND 180);
+      END IF;
+    END $$;
+  `);
+}
+
 async function ensureDispatchAddressColumns(client) {
   await client.query(`
     DO $$ BEGIN
@@ -1187,7 +1202,6 @@ async function setupDatabase() {
       ALTER TABLE contacts ADD COLUMN IF NOT EXISTS currency          TEXT DEFAULT 'CLP';
       ALTER TABLE contacts ADD COLUMN IF NOT EXISTS shopify_note      TEXT;
       ALTER TABLE contacts ADD COLUMN IF NOT EXISTS shopify_synced_at TIMESTAMP;
-      ALTER TABLE contacts ADD COLUMN IF NOT EXISTS repurchase_interval_days INTEGER CHECK (repurchase_interval_days BETWEEN 1 AND 180);
 
       -- Backfill: crear contacts para todas las conversaciones que no tienen contact aún.
       -- Normaliza el phone (9XXXXXXXX → 56XXXXXXXXX, quita +).
@@ -2017,6 +2031,7 @@ async function setupDatabase() {
     await ensureWebOrderNoticeWordings(client);
     await ensureOrderNoticeLanes(client);
     await ensureCollectionHoldColumns(client);
+    await ensureRepurchaseIntervalColumn(client);
     console.log('✅ DB PostgreSQL multi-tenant configurada');
   } finally {
     client.release();
@@ -2024,4 +2039,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns };
+module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn };
