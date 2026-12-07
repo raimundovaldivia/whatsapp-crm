@@ -145,11 +145,11 @@ async function staleReason(pool, orgId, message, now) {
   }
   if (ref.charges) {
     const collection = require('./payment-collection');
-    const proofs = await collection.getCustomerReviewableProofs(orgId, pool);
-    if (proofs.has(phone)) return 'El cliente tiene un comprobante pendiente de revisión';
     let pending = await collection.getPendingCharges(orgId, {}, { includeFuturePromises: !!ref.dailyDay });
     if (ref.dailyDay) {
       if (process.env.RESEL_DAILY_COLLECTION_MODE !== 'send') return 'Cobranza diaria desactivada';
+      const proofs = await collection.getCustomerReviewableProofs(orgId, pool);
+      if (proofs.has(phone)) return 'El cliente tiene un comprobante pendiente de revisión';
       const { groupEligibleCollections } = require('./daily-collection-policy');
       const { groups } = groupEligibleCollections(pending.filter(order => db.normalizePhone(order.customer_phone) === phone),
         proofs, db.normalizePhone, now);
@@ -165,6 +165,10 @@ async function staleReason(pool, orgId, message, now) {
         return 'Se registró otro recordatorio después de poner este aviso en cola';
       }
       current.push(order);
+    }
+    if (!ref.dailyDay) {
+      const proofs = await collection.getCustomerReviewableProofs(orgId, pool, db.normalizePhone, current);
+      if (proofs.has(phone)) return 'El cliente tiene un comprobante pendiente de revisión';
     }
     if ((ref.dailyDay || ref.automatic) && await collection.hasUnreviewedReceiptAttachment(orgId, phone, current, pool)) {
       return 'El cliente envió un adjunto que requiere revisión antes de cobrar';
