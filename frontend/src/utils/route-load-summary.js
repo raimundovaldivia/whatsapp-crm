@@ -91,3 +91,22 @@ export function summarizeRouteLoad(stops) {
   const { totalEggs, unknownEggPackages } = buildRouteManifest(stops);
   return { totalAmount, totalEggs, unknownEggPackages };
 }
+
+// Explica de dónde sale cada total de carga. Mantiene el nombre exacto porque
+// ese mismo valor identifica el ítem persistido en el checklist de la ruta.
+export function buildManifestDetails(stops) {
+  const details = new Map();
+  for (const [stopIndex, st] of (stops || []).entries()) {
+    const customer = st.customerName || st.customer_name || `Parada ${stopIndex + 1}`;
+    for (const it of (st.items || [])) {
+      const qty = loadQuantity(it);
+      if (!qty) continue;
+      const name = String(it.name || it.title || it.product_name || 'Sin nombre').trim() || 'Sin nombre';
+      if (!details.has(name)) details.set(name, { name, quantity: 0, stops: [] });
+      const row = details.get(name);
+      row.quantity += qty;
+      row.stops.push({ customer, quantity: qty, stopNumber: st.stopNumber || stopIndex + 1 });
+    }
+  }
+  return [...details.values()].sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name, 'es'));
+}

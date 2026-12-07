@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRouteManifest, summarizeRouteLoad } from './route-load-summary.js';
+import { buildManifestDetails, buildRouteManifest, summarizeRouteLoad } from './route-load-summary.js';
 
 test('counts eggs from the route checklist, including legacy trays and boxes', () => {
   const items = [
@@ -104,4 +104,18 @@ test('merges the legacy XL café tray with current 30-egg trays', () => {
   ]);
   assert.equal(totalEggs, 710);
   assert.equal(unknownEggPackages, 1);
+});
+
+test('excludes delivery fees from saved-route loading and preserves the order total', () => {
+  const stops = [{ customerName: 'Cliente', totalPrice: 13500, items: [
+    { name: 'Huevos XL cafés · Bandeja de 30', quantity: 2 },
+    { name: 'Despacho', quantity: 1, price: 1500 },
+    { name: 'Servicio de envío a domicilio', quantity: 1 },
+    { name: 'Retirar envase', quantity: 1, loadItem: false },
+  ] }];
+  assert.deepEqual(buildManifestDetails(stops), [{
+    name: 'Huevos XL cafés · Bandeja de 30', quantity: 2,
+    stops: [{ customer: 'Cliente', quantity: 2, stopNumber: 1 }],
+  }]);
+  assert.equal(summarizeRouteLoad(stops).totalAmount, 13500);
 });
