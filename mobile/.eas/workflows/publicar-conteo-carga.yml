@@ -1,0 +1,22 @@
+name: Publicar conteo de carga en Despachos
+jobs:
+  publish_production:
+    name: Publicar en producción
+    type: update
+    environment: production
+    env:
+      EXPO_PUBLIC_API_URL: https://whatsapp-crm-api-production-f804.up.railway.app
+    params:
+      platform: all
+      channel: production
+      message: 'Despachos: conteo de huevos por color, calibre y formato'
+  publish_preview:
+    name: Actualizar instalaciones de distribución interna
+    type: update
+    environment: preview
+    env:
+      EXPO_PUBLIC_API_URL: https://whatsapp-crm-api-production-f804.up.railway.app
+    params:
+      platform: all
+      channel: preview
+      message: 'Despachos: conteo de huevos por color, calibre y formato'
