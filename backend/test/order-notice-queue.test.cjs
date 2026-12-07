@@ -77,6 +77,39 @@ test('un comprobante del cliente recibido después de encolar bloquea el WhatsAp
   assert.equal(f.sent.length, 0);
 });
 
+test('la cobranza automática detiene un adjunto del otro canal sin voucher registrado', async t => {
+  const order = { source: 'bot', id: 321, customer_phone: '56911111111', total_price: 10000,
+    created_at: new Date('2099-02-04T13:00:00Z') };
+  const collection = {
+    getCustomerReviewableProofs: async () => new Map(),
+    getPendingCharges: async () => [order],
+    registerChargeSent: () => assert.fail('No debe enviarse ni contar el aviso'),
+  };
+  const f = await fixture(t, collection);
+  const { hasUnreviewedReceiptAttachment } = load('src/services/payment-collection.js', {
+    '../db/database': { getPool: () => f.pool },
+  });
+  collection.hasUnreviewedReceiptAttachment = hasUnreviewedReceiptAttachment;
+  await f.pool.query(`ALTER TABLE messages ADD COLUMN media_id TEXT`);
+  await f.pool.query(`CREATE TABLE payment_proofs(organization_id INT, conversation_id INT, media_id TEXT)`);
+  await f.pool.query(`INSERT INTO conversations VALUES(13,1,'911111111',6,'exploring'),(14,2,'56911111111',6,'exploring')`);
+  const insert = (conversation, content, media, created) => f.pool.query(
+    `INSERT INTO messages(conversation_id,direction,type,content,media_id,created_at)
+     VALUES($1,'inbound','image',$2,$3,$4)`, [conversation, content, media, created]
+  );
+  await insert(14, '[Comprobante de pago]', 'otra-organizacion', '2099-02-04 14:00');
+  await insert(13, '[Imagen]', 'foto-anterior', '2099-02-04 12:00');
+  await insert(13, '[Comprobante de pago]', 'ya-revisado', '2099-02-04 14:00');
+  await f.pool.query(`INSERT INTO payment_proofs VALUES(1,13,'ya-revisado')`);
+  assert.equal(await hasUnreviewedReceiptAttachment(1, '56911111111', [order], f.pool), false);
+  await f.enqueue(0, 'charge', { automatic: true, charges: [{ source: 'bot', id: '321', total: 10000 }] });
+  await insert(13, '📷 [Imagen]', 'foto-sin-revisar', '2099-02-04 14:30');
+  const result = await f.service.tick(1, f.options);
+  assert.equal(result.outbound_queue.state, 'cancelled');
+  assert.match(result.outbound_queue.reason, /adjunto que requiere revisión/);
+  assert.deepEqual(f.sent, []);
+});
+
 test('la cobranza queda activa solo al registrar el aviso aceptado por Evolution', async t => {
   const accepted = [];
   const f = await fixture(t, {
