@@ -1,3 +1,4 @@
+const { transferBalanceSQL } = require('./order-installments');
 /**
  * payment-collection.js — Cobranza de pedidos pagados por transferencia
  *
@@ -696,7 +697,7 @@ async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), coll
             CASE WHEN COALESCE(customer_contact.client_type, 'personal') = 'empresa'
                  THEN 'factura' ELSE 'boleta' END AS tax_document_type,
             'not_issued'                  AS tax_document_status,
-            (CASE WHEN o.payment_method = 'mixto' THEN o.payment_transfer_amount ELSE o.total_price::numeric END)::text AS total_price,
+            ${transferBalanceSQL('o', 'bot')}::text AS total_price,
             CONCAT('#DR-', o.id::text)   AS order_label,
             o.status                     AS order_status,
             o.created_at                 AS created_at,
@@ -773,7 +774,7 @@ async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), coll
         AND (NOT $5::boolean OR o.collection_phone IS NOT NULL)
         AND ($4::text IS NULL OR o.collection_phone = $4)
         AND o.payment_method IN ('transferencia', 'mixto')
-        AND (o.payment_method <> 'mixto' OR o.payment_transfer_amount > 0)
+        AND ${transferBalanceSQL('o', 'bot')} > 0
         AND o.status = 'entregado'
         AND COALESCE(NULLIF(o.total_price::text, ''), '0')::numeric > 0
         AND ($5::boolean OR (COALESCE(o.notes, '') !~* '(no[[:space:]]*cobrar|pagad[oa]|sin[[:space:]]*cobro)'
@@ -818,7 +819,7 @@ async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), coll
             CASE WHEN COALESCE(customer_contact.client_type, 'personal') = 'empresa'
                  THEN 'factura' ELSE 'boleta' END AS tax_document_type,
             'not_issued'                  AS tax_document_status,
-            (CASE WHEN s.payment_method = 'mixto' THEN s.payment_transfer_amount ELSE s.total_price::numeric END)::text AS total_price,
+            ${transferBalanceSQL('s', 'shopify')}::text AS total_price,
             COALESCE(NULLIF(s.shopify_name, ''), CONCAT('#', s.shopify_order_id)) AS order_label,
             s.crm_status                 AS order_status,
             s.shopify_created_at         AS created_at,
@@ -851,7 +852,7 @@ async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), coll
         AND (NOT $5::boolean OR s.collection_phone IS NOT NULL)
         AND ($4::text IS NULL OR s.collection_phone = $4)
         AND s.payment_method IN ('transferencia', 'mixto')
-        AND (s.payment_method <> 'mixto' OR s.payment_transfer_amount > 0)
+        AND ${transferBalanceSQL('s', 'shopify')} > 0
         AND s.crm_status = 'entregado'
         AND LOWER(COALESCE(s.financial_status, '')) NOT IN ('paid', 'voided', 'refunded')
         AND COALESCE(NULLIF(s.total_price::text, ''), '0')::numeric > 0

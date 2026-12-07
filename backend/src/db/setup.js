@@ -23,6 +23,23 @@ async function ensureOrderNoticeLanes(client) {
   )`);
 }
 
+async function ensureOrderInstallments(client) {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS order_installments (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      organization_id integer NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      source text NOT NULL CHECK (source IN ('bot','shopify')),
+      order_id text NOT NULL,
+      request_id uuid NOT NULL,
+      amount integer NOT NULL CHECK (amount > 0),
+      method text NOT NULL CHECK (method IN ('efectivo','transferencia')),
+      created_by integer,
+      created_at timestamptz NOT NULL DEFAULT NOW(),
+      UNIQUE (organization_id, source, order_id, request_id)
+    )
+  `);
+}
+
 async function ensureCollectionHoldColumns(client) {
   await client.query(`
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS collection_phone TEXT;
@@ -2031,6 +2048,7 @@ async function setupDatabase() {
     await ensureWebOrderNoticeWordings(client);
     await ensureOrderNoticeLanes(client);
     await ensureCollectionHoldColumns(client);
+    await ensureOrderInstallments(client);
     await ensureRepurchaseIntervalColumn(client);
     console.log('✅ DB PostgreSQL multi-tenant configurada');
   } finally {
@@ -2039,4 +2057,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn };
+module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments };

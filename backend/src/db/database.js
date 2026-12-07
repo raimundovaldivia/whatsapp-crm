@@ -1,3 +1,4 @@
+const { installmentTotal, transferAmount } = require('../services/order-installments');
 const { Pool } = require('pg');
 const { withAttentionState } = require('../services/conversation-attention');
 const salesClosing = require('../services/sales-closing');
@@ -2535,6 +2536,14 @@ async function updatePaymentProof(id, { status, notes }, orgId) {
         WHERE id = $3 AND organization_id = $4 RETURNING *`,
       [status, notes || null, id, orgId]);
     if (proof && status === 'verified' && proof.order_id) {
+      const { rows: [order] } = await client.query(
+        'SELECT * FROM orders WHERE id=$1 AND organization_id=$2 FOR UPDATE', [proof.order_id, orgId]
+      );
+      if (!order) throw new Error('Pedido del comprobante no encontrado');
+      const installments = await installmentTotal(client, orgId, 'bot', proof.order_id);
+      if (installments && order.status !== 'paid' && Number(proof.extracted_amount) !== transferAmount(order) - installments) {
+        throw Object.assign(new Error('El comprobante debe cubrir el saldo pendiente. Registra los pagos parciales desde Pagos.'), { status: 409 });
+      }
       const result = await client.query("UPDATE orders SET status = 'paid', payment_method = COALESCE(payment_method, 'transferencia'), payment_marked_at = COALESCE(payment_marked_at, NOW()), updated_at = NOW() WHERE id = $1 AND organization_id = $2 RETURNING id", [proof.order_id, orgId]);
       if (!result.rowCount) throw new Error('Pedido del comprobante no encontrado');
     }

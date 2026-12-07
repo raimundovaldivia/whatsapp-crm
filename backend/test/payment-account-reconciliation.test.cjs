@@ -324,3 +324,64 @@ test('the account returns the count for each order and a grouped message is coun
   }
   assert.deepEqual(await counter(), { bot: 1, shopify: 2 });
 });
+
+test('manual installments reduce the monthly balance and collection, and the last one settles the order', async t => {
+  const { engine, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(
+    "INSERT INTO organizations(id,name,slug) VALUES (1,'A','a'),(2,'B','b');" +
+    "INSERT INTO orders(id,organization_id,customer_phone,items,total_price,status,payment_method,created_at,delivered_at,collection_phone) " +
+    "VALUES (942,1,'56911223344','[]',90000,'entregado','transferencia','2026-11-22','2026-11-22','56911223344');" +
+    "INSERT INTO shopify_orders(organization_id,shopify_order_id,total_price,crm_status,financial_status,payment_method,shopify_created_at,delivered_at) " +
+    "VALUES (1,'942',15000,'entregado','pending','mixto','2026-12-02','2026-12-02');" +
+    "UPDATE shopify_orders SET payment_cash_amount=5000,payment_transfer_amount=10000 WHERE organization_id=1;"
+  );
+  const { recordInstallment } = require('../src/services/order-installments');
+  const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
+  const collection = load('src/services/payment-collection.js', { '../db/database': db });
+  const pool = db.getPool();
+  const first = { source: 'bot', id: '942', amount: 30000, method: 'transferencia', requestId: 'a72193d4-4206-4d02-a0d0-cea000000001' };
+  await assert.rejects(recordInstallment(pool, 2, null, first), { status: 404 });
+  await assert.rejects(recordInstallment(pool, 1, null, { ...first, amount: 5.5 }), { status: 400 });
+  assert.deepEqual(await recordInstallment(pool, 1, null, first), { balance: 60000, paid: false });
+  assert.deepEqual(await recordInstallment(pool, 1, null, first), { alreadyRecorded: true });
+  await assert.rejects(recordInstallment(pool, 1, null, { ...first, amount: 2 }), { status: 409 });
+  const second = { ...first, requestId: 'a72193d4-4206-4d02-a0d0-cea000000002', method: 'efectivo' };
+  await assert.rejects(recordInstallment(pool, 1, null, { ...second, amount: 60001 }), { status: 409 });
+  await engine.exec("UPDATE order_installments SET created_at='2026-11-25T12:00:00Z'");
+  assert.equal((await db.getCollectionState(1, '56911223344')).orders[0].total_price, 60000);
+  const november = await getAccounts(1, '2026-11');
+  assert.equal(november.summary.payments, 30000);
+  assert.equal(november.summary.receivable, 60000);
+
+  assert.deepEqual(await recordInstallment(pool, 1, null, { ...second, amount: 60000 }), { balance: 0, paid: true });
+  await engine.exec("UPDATE order_installments SET created_at='2026-12-07T12:00:00Z' WHERE method='efectivo'");
+  assert.equal(await db.getCollectionState(1, '56911223344'), null);
+  const december = await getAccounts(1, '2026-12');
+  const order = december.accounts.flatMap(account => account.orders).find(order => order.source === 'bot');
+  assert.equal(order.status, 'paid');
+  assert.equal(order.balance, 0);
+  assert.equal(order.paid_amount, 90000);
+  assert.equal(order.payment_parts.length, 2);
+  assert.equal(december.summary.cash_payments, 65000);
+  assert.equal(december.summary.transfer_payments, 0);
+  assert.equal(december.summary.receivable, 10000);
+  assert.equal((await collection.getPendingCharges(1)).find(order => order.source === 'shopify').total_price, 10000);
+  await assert.rejects(recordInstallment(pool, 1, null, { ...first, source: 'shopify', amount: 15000 }), { status: 409 });
+  assert.equal((await recordInstallment(pool, 1, null, { ...first, source: 'shopify', amount: 4000 })).balance, 6000);
+  assert.equal((await collection.getPendingCharges(1)).find(order => order.source === 'shopify').total_price, 6000);
+  assert.equal((await getAccounts(1, '2026-11')).summary.receivable, 60000);
+
+  const reconciliation = load('src/services/reconciliation.js', { '../db/database': db });
+  await engine.exec(
+    "INSERT INTO bank_statements(id,organization_id,filename,account) VALUES (32,1,'test.pdf','123');" +
+    "INSERT INTO bank_movements(id,organization_id,statement_id,movement_key,date,kind,amount,payer,status) " +
+    "VALUES (32,1,32,'wrong','2026-12-07','abono',10000,'Test','pending'),(33,1,32,'remaining','2026-12-07','abono',6000,'Test','pending');"
+  );
+  const selected = [{ source: 'shopify', id: '942' }];
+  await assert.rejects(reconciliation.confirm(1, 32, selected, null), { status: 409 });
+  await assert.rejects(reconciliation.confirm(1, 33, selected, null, null, { automatic: true }), { status: 409 });
+  assert.equal((await collection.getPendingCharges(1))[0].total_price, 6000);
+  assert.equal((await reconciliation.confirm(1, 33, selected, null)).ok, true);
+  assert.equal((await collection.getPendingCharges(1)).length, 0);
+});
