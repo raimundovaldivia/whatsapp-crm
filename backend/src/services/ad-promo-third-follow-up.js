@@ -41,21 +41,21 @@ async function enqueue(pool) {
     `INSERT INTO ad_promo_third_follow_ups (organization_id, phone, second_message_id, due_at)
      SELECT DISTINCT ON (c.organization_id, right(c.phone_number, 9))
             c.organization_id, right(c.phone_number, 9), m.id,
-            GREATEST(
-              (((m.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date + 1)
-                + time '08:00') AT TIME ZONE 'America/Santiago',
-              launch.value::timestamptz
-            )
+            (((m.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date + 1)
+              + time '08:00') AT TIME ZONE 'America/Santiago'
        FROM settings cfg
        JOIN conversations c ON c.organization_id = cfg.organization_id
        JOIN messages m ON m.conversation_id = c.id
-       LEFT JOIN settings launch ON launch.organization_id = c.organization_id AND launch.key = 'ad_promo_third_follow_up_go_live'
       WHERE cfg.key = $1 AND NULLIF(cfg.value, '') IS NOT NULL
         AND c.source_channel = 'whatsapp' AND c.phone_number ~ '^(56)?9[0-9]{8}$'
         AND m.created_at >= (NULLIF(cfg.value, '')::timestamptz AT TIME ZONE 'UTC')
         AND m.direction = 'outbound' AND m.sent_by = 'ai' AND m.agent_type = 'ad_quote_follow_up'
         AND m.type = 'text' AND m.status IN ('sent', 'delivered', 'read')
         AND m.content ILIKE '%las dos bandejas de primera por $%'
+        AND EXISTS (
+          SELECT 1 FROM messages incoming WHERE incoming.conversation_id = c.id AND incoming.direction = 'inbound'
+            AND incoming.created_at BETWEEN (NULLIF(cfg.value, '')::timestamptz AT TIME ZONE 'UTC') AND m.created_at
+        )
         AND NOT EXISTS (
           SELECT 1 FROM ad_promo_third_follow_ups f
            WHERE f.organization_id = c.organization_id AND f.phone = right(c.phone_number, 9)

@@ -32,16 +32,8 @@ CREATE INDEX IF NOT EXISTS ad_promo_third_source
   WHERE direction = 'outbound' AND sent_by = 'ai' AND agent_type = 'ad_quote_follow_up';
 
 
--- Diez Ríos: recover the unfinished ad conversations from the week of Nov 30.
+-- Diez Ríos: include pending ad conversations from December 6 onward.
 INSERT INTO settings (organization_id, key, value)
-SELECT id, 'ad_promo_third_follow_up_since', '2026-11-30T00:00:00-03:00'
-FROM organizations WHERE slug = 'diez-rios-mrs96z69'
-ON CONFLICT (organization_id, key) DO NOTHING;
-
-INSERT INTO settings (organization_id, key, value)
-SELECT id, 'ad_promo_third_follow_up_go_live',
-       (((now() AT TIME ZONE 'America/Santiago')::date
-          + CASE WHEN (now() AT TIME ZONE 'America/Santiago')::time >= time '08:00' THEN 1 ELSE 0 END)
-          + time '08:00') AT TIME ZONE 'America/Santiago'
+SELECT id, 'ad_promo_third_follow_up_since', '2026-12-06T00:00:00-03:00'
 FROM organizations WHERE slug = 'diez-rios-mrs96z69'
 ON CONFLICT (organization_id, key) DO NOTHING;
