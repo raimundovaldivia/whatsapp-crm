@@ -5,7 +5,9 @@ const { REVIEW_REMINDER } = require('./order-checkout');
 
 const AGENT_TYPE = 'ad_quote_follow_up';
 const PREFIX = 'ad_quote_follow_up:v1:';
+const PROMO_QUANTITY_QUESTION = '¿Te acomodan las dos bandejas de la promo o prefieres que te cotice una sola de 30 huevos?';
 const fieldGuidance = {
+  promo_quantity: 'Distingue si el cliente quiere una bandeja o las dos de la oferta. Si pide una, usa el precio vigente de una bandeja. Si solo pregunta por el despacho, revisa cobertura y cupo sin dar el pedido por confirmado.',
   format: 'Aclara la presentación que el cliente quiere antes de continuar.',
   quantity: 'Aclara cuántas bandejas quiere antes de continuar.',
   color: 'Aplica el color al calibre y cantidad que ya están en el borrador. Si sigue ambiguo, pregunta por el color.',
@@ -16,6 +18,7 @@ const normalize = value => String(value || '').normalize('NFD').replace(/[\u0300
 const quoteOnly = value => /\b(?:solo (?:queria|estaba) (?:cotizando|cotizar|consultando|consultar|preguntando|preguntar)|solo cotizo|estoy comparando|cotizo no mas)\b/.test(normalize(value));
 
 function expectedAnswer(content) {
+  if (String(content || '').endsWith(PROMO_QUANTITY_QUESTION)) return 'promo_quantity';
   if (content === REVIEW_REMINDER) return 'confirmation';
   const text = normalize(content);
   if (/^¿en que sector estas\?/.test(text)) return 'sector';
@@ -43,6 +46,7 @@ function respond(context, message, { sector, deliveryReply } = {}) {
   const asksToCheck = /^(?:(?:si+|dale|ok|claro)[, ]+)?(?:revis(?:a|ame|emos|alo)|veamos)(?: (?:por favor|porfa|el despacho|el reparto))?[.!]*$/.test(text);
   if (!isBareAffirmative(message) && !isApprovalFragment(message) &&
       !(asksToCheck && ['sector', 'delivery'].includes(context.expected))) return null;
+  if (context.expected === 'promo_quantity') return { response: PROMO_QUANTITY_QUESTION };
   if (context.expected === 'format' || context.expected === 'quantity') return { response: context.reminder };
   if (context.expected === 'color') {
     return /\s+o\s+/.test(context.reminder) ? { response: context.reminder } : null;
@@ -57,4 +61,4 @@ function guidance(context) {
     ' Una respuesta breve solo se refiere a esa pregunta. Si el cliente cambia explícitamente el producto, la cantidad o la fecha, atiende primero ese cambio. Pide solo un dato pendiente.';
 }
 
-module.exports = { AGENT_TYPE, PREFIX, expectedAnswer, quoteOnly, replyContext, respond, guidance };
+module.exports = { AGENT_TYPE, PREFIX, PROMO_QUANTITY_QUESTION, expectedAnswer, quoteOnly, replyContext, respond, guidance };

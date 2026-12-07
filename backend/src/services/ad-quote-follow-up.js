@@ -206,12 +206,19 @@ async function run(io) {
   }
 }
 
+const thirdFollowUp = require('./ad-promo-third-follow-up');
 let timer;
 let work;
+let thirdWork;
 function start(io) {
   if (timer) return;
   const tick = () => {
     if (!work) work = run(io).catch(error => console.error('[AdQuoteFollowUp]', error.message)).finally(() => { work = null; });
+    if (!thirdWork) {
+      thirdWork = thirdFollowUp.run(io)
+        .catch(error => console.error('[AdPromoThirdFollowUp]', error.message))
+        .finally(() => { thirdWork = null; });
+    }
   };
   timer = setInterval(tick, 20_000);
   timer.unref();
@@ -221,7 +228,7 @@ function start(io) {
 async function stop() {
   clearInterval(timer);
   timer = null;
-  await work;
+  await Promise.all([work, thirdWork]);
 }
 
 module.exports = { start, stop, buildMessage, findCandidates, claim };
