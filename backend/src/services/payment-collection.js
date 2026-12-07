@@ -337,7 +337,7 @@ async function hasUnreviewedReceiptAttachment(orgId, phone, orders, pool = getPo
        AND m.direction = 'inbound'
        AND m.type IN ('image', 'document')
        AND NULLIF(m.media_id, '') IS NOT NULL
-       AND m.created_at >= ($4::timestamptz AT TIME ZONE 'UTC')
+       AND m.created_at >= ($4::text::timestamptz AT TIME ZONE 'UTC')
        AND (m.content ~* '(comprobante|voucher|recibo de (pago|transferencia))'
             OR (m.type = 'image' AND m.content ~* '^[^[:alnum:]]*imagen[^[:alnum:]]*$'))
        AND NOT EXISTS (
@@ -346,7 +346,7 @@ async function hasUnreviewedReceiptAttachment(orgId, phone, orders, pool = getPo
             AND pp.conversation_id = c.id AND pp.media_id = m.media_id
        )
      LIMIT 1`,
-    [orgId, phone, localPhone, since]
+    [orgId, phone, localPhone, since.toISOString()]
   );
   return rows.length > 0;
 }
