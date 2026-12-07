@@ -1,0 +1,93 @@
+const fold = value => String(value || '').normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+function eggColor(value) {
+  const text = fold(value);
+  if (text.includes('blanc')) return 'blancos';
+  if (text.includes('cafe')) return 'cafe';
+  if (text.includes('mixt')) return 'mixtos';
+  return null;
+}
+
+const itemName = item => String(item.raw_name || item.name || item.title || item.product_name || '').trim() || 'Sin nombre';
+
+function loadQuantity(item) {
+  const quantity = Number(item?.quantity);
+  if (!Number.isFinite(quantity) || quantity <= 0 || item.loadItem === false) return 0;
+  const name = fold(itemName(item));
+  if (/^(?:(?:cargo|costo|tarifa|servicio) de )?(?:despacho|envio)(?: a domicilio)?$/.test(name)) return 0;
+  return quantity;
+}
+
+function eggPackage(item, name) {
+  const text = fold(name);
+  const isEgg = item.product_family === 'eggs' || item.pack_unit === 'huevos'
+    || /\bhuevos?\b/.test(text) || /^caja\s+(?:jumbo|xl|l|m|s|extra)\b/.test(text);
+  if (!isEgg) return null;
+
+  const size = text.match(/\b(jumbo|xl|l|m|s|extra)\b/)?.[1]
+    || fold(item.product_variant).match(/^(jumbo|xl|l|m|s|extra)$/)?.[1];
+  const color = eggColor(item.egg_color) || eggColor(name);
+  const pack = text.match(/\b(bandeja|caja|maple)s?\b/)?.[1] || null;
+  const contentUnits = Number(item.content_units ?? (item.pack_unit === 'huevos' ? item.pack_size : null));
+  const quantityInName = text.match(/\b(?:bandeja|caja|maple)\s+(?:(?:jumbo|xl|l|m|s|extra)\s+)?(?:de\s+)?([1-9]\d*)\b/)
+    || text.match(/\b([1-9]\d*)\s+(?:huevos?|unidades?)\b/);
+  // Formato histórico anterior a la estandarización del catálogo.
+  const legacyUnits = ['bandeja huevo xl mixta', 'bandeja huevo xl cafe'].includes(text) ? 30 : null;
+  // El nombre de una promoción puede mencionar el tamaño de un solo envase.
+  const composite = /\b(combo|pack|promo|promocion)\b/.test(text);
+  const units = Number.isSafeInteger(contentUnits) && contentUnits > 0 ? contentUnits
+    : (composite ? null : Number(quantityInName?.[1]) || legacyUnits);
+  return {
+    size: size === 'jumbo' ? 'Jumbo' : size === 'extra' ? 'Extra' : size?.toUpperCase() || null,
+    color,
+    pack,
+    units,
+  };
+}
+
+export function buildRouteManifest(stops) {
+  const eggs = new Map();
+  const other = new Map();
+  let totalEggs = 0;
+  let unknownEggPackages = 0;
+  let totalPackages = 0;
+
+  for (const stop of stops || []) {
+    for (const item of stop.items || []) {
+      const quantity = loadQuantity(item);
+      if (!quantity) continue;
+      totalPackages += quantity;
+
+      const name = itemName(item);
+      const egg = eggPackage(item, name);
+      if (!egg) {
+        const key = item.product_key || fold(name);
+        const row = other.get(key) || { key, name: item.product_label || name, quantity: 0 };
+        row.quantity += quantity;
+        other.set(key, row);
+        continue;
+      }
+
+      const key = JSON.stringify([egg.color, egg.size, egg.pack, egg.units,
+        egg.units ? null : fold(name)]);
+      const row = eggs.get(key) || { key, ...egg, name, quantity: 0 };
+      row.quantity += quantity;
+      eggs.set(key, row);
+      if (egg.units === null) unknownEggPackages += quantity;
+      else totalEggs += egg.units * quantity;
+    }
+  }
+
+  return {
+    eggs: [...eggs.values()].sort((a, b) =>
+      (a.color || 'zz').localeCompare(b.color || 'zz', 'es')
+      || (a.size || 'zz').localeCompare(b.size || 'zz', 'es')
+      || (a.units || Infinity) - (b.units || Infinity)
+      || a.name.localeCompare(b.name, 'es')),
+    other: [...other.values()].sort((a, b) => b.quantity - a.quantity || a.name.localeCompare(b.name, 'es')),
+    totalPackages,
+    totalEggs,
+    unknownEggPackages,
+  };
+}
