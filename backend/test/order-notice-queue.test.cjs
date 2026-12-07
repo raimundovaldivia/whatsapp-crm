@@ -95,7 +95,7 @@ test('la cobranza automática detiene un adjunto del otro canal sin voucher regi
   await f.pool.query(`INSERT INTO conversations VALUES(13,1,'911111111',6,'exploring'),(14,2,'56911111111',6,'exploring')`);
   const insert = (conversation, content, media, created) => f.pool.query(
     `INSERT INTO messages(conversation_id,direction,type,content,media_id,created_at)
-     VALUES($1,'inbound','image',$2,$3,$4::text::timestamp)`, [conversation, content, media, created]
+     VALUES($1,'inbound','image',$2,$3,$4)`, [conversation, content, media, new Date(created.replace(' ', 'T') + ':00Z')]
   );
   await insert(14, '[Comprobante de pago]', 'otra-organizacion', '2099-02-04 14:00');
   await insert(13, '[Imagen]', 'foto-anterior', '2099-02-04 12:00');
