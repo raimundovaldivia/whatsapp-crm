@@ -1294,7 +1294,7 @@ function FixedTextPreviewEditor({ number, value, onChange, colors }) {
   );
 }
 
-export function BroadcastPanel({ colors, testPhone, parentTemplates = [], frequencyAudience = null, onBack = null }) {
+export function BroadcastPanel({ colors, testPhone, parentTemplates = [], frequencyAudience = null, repurchase = false, onBack = null }) {
   const [contacts,       setContacts]       = useState([]);
   const [sources,        setSources]        = useState(null);
   const [loading,        setLoading]        = useState(true);
@@ -1336,7 +1336,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     try { return scheduledFor ? formatChile(fromChileInput(scheduledFor)) : ''; }
     catch { return 'Fecha u hora inválida'; }
   })();
-  const [directMode, setDirectMode] = useState(frequencyAudience ? 'frequency' : 'instruction');
+  const [directMode, setDirectMode] = useState(frequencyAudience && !repurchase ? 'frequency' : 'instruction');
   const [manualReplies, setManualReplies] = useState(false);
   const [directInstruction, setDirectInstruction] = useState(frequencyAudience ? 'Redacta un seguimiento breve y cercano para consultar si necesita reponer su pedido. Usa su historial sin afirmar que ya se le acabó el producto ni inventar precios, descuentos, disponibilidad o fechas de entrega.' : '');
   const [drafting, setDrafting] = useState(false);
@@ -1963,11 +1963,14 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       setAudienceError('');
       setContacts([]);
       setSelected(new Set());
-      api.get('/clientes/all', { params: { view: 'frequency' }, signal: controller.signal, timeout: 60000 })
+      api.get(repurchase ? '/dashboard/repurchase' : '/clientes/all', { params: repurchase ? undefined : { view: 'frequency' }, signal: controller.signal, timeout: 60000 })
         .then(({ data }) => {
           if (controller.signal.aborted) return;
-          if (!data.success || !Array.isArray(data.customers)) throw new Error('Respuesta inválida');
-          const list = frequencyBroadcastContacts(data.customers, frequencyAudience);
+          const chosen = new Set(frequencyAudience);
+          const list = repurchase
+            ? data.data.queue.filter(row => !row.holdReason && chosen.has(row.phone)).map(row => ({ ...row, contact_type: 'customer', opt_out: false, total_orders: row.orders, last_order_at: row.deliveryAt, source: 'recompra' }))
+            : frequencyBroadcastContacts(data.customers, frequencyAudience);
+          if (!repurchase && (!data.success || !Array.isArray(data.customers))) throw new Error('Respuesta invalida');
           setContacts(list);
           setSelected(new Set(list.map(contact => contact.phone)));
         })
@@ -2018,7 +2021,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       }).finally(() => setTplLoading(false));
     }
     // si ya vienen del padre, tplLoading ya es false
-  }, [frequencyAudience, audienceRefresh]);
+  }, [frequencyAudience, repurchase, audienceRefresh]);
 
   // Producto favorito por cliente (para rellenar variables de template)
   useEffect(() => {
@@ -2211,7 +2214,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       for (let i = 0; i < chosen.length; i += batchSize) {
         const phones = chosen.slice(i, i + batchSize).map(contact => contact.phone);
         const { data } = await api.post('/reengagement/generate', isFrequency ? frequencyDraftRequest(phones) : {
-          instruction, phones, audienceType,
+          instruction, phones, audienceType, ...(repurchase ? { contextSource: 'repurchase_ai' } : {}),
         }, { timeout: 180000 });
         if (run !== draftRunRef.current) return;
         drafts.push(...validateDraftBatch(data.drafts, phones));
@@ -2225,14 +2228,15 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         return { contact, reason: draft.reason, evidence: draft.evidence, previewText: draft.message,
           offerChecks: (draft.offers || []).map((o, k) => ({ ok: o.ok, missing: o.missing, errors: o.errors, warnings: o.warnings, key: offerKey(offerList[k]) })),
           item: { phone: testMode ? TEST_PHONE : contact.phone, originalPhone: contact.phone,
-            contactName: contact.name, message: draft.message, previewText: draft.message, offers: offerList } };
+            contactName: contact.name, message: draft.message, previewText: draft.message, offers: offerList,
+            ...(repurchase ? { repurchaseDeliveryAt: draft.repurchaseDeliveryAt } : {}) } };
       });
       setDraftReport({ excluded, total: chosen.length, prepared: entries.length });
       if (!entries.length) { showToast('No hay mensajes listos. Revisa los motivos de exclusión antes de continuar.', 'error'); return; }
       setReviewIdx(0);
       setGuidedReview(true);
       setReviewedItems(new Set());
-      setReviewPlan({ templateName: isFrequency ? 'Seguimiento por frecuencia · Evolution' : 'Redacción individual · Evolution', entries,
+      setReviewPlan({ templateName: repurchase ? 'Recompra · Evolution' : isFrequency ? 'Seguimiento por frecuencia · Evolution' : 'Redacción individual · Evolution', entries,
         generationMode: 'instruction', instruction, excluded,
         sendingProvider: selectedMethod.provider, sendingChannelId: selectedMethod.channelId,
         sendingLabel: selectedMethod.label, audienceLabel: frequencyAudience ? 'Clientes seleccionados por frecuencia de compra' : purchaseAgeLabel(purchaseDays),
@@ -2403,6 +2407,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         pacingSettings: { intervalSeconds: Number(reviewPlan.intervalSeconds), batchSize: Number(reviewPlan.batchSize), batchPauseSeconds: Number(reviewPlan.batchPauseSeconds) },
         ...(scheduledAt ? { scheduledFor: scheduledAt } : {}),
         ...(approval ? { generationMode: 'instruction', instruction: reviewPlan.instruction, manualReplies } : {}),
+        ...(repurchase ? { purpose: 'repurchase' } : {}),
       });
       campaignId = created.data.campaign.id;
       if (serverManaged) {
@@ -2964,14 +2969,14 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </button>}
 
         {/* Test mode */}
-        <button onClick={() => setTestMode(t => !t)} style={{
+        {!repurchase && <button onClick={() => setTestMode(t => !t)} style={{
           padding: '6px 10px', borderRadius: '7px', border: `1px solid ${testMode ? colors.yellow + '66' : colors.border}`,
           backgroundColor: testMode ? colors.yellow + '22' : 'transparent',
           color: testMode ? colors.yellow : colors.textMuted,
           fontSize: '12px', fontWeight: 600, cursor: 'pointer',
         }}>
           🧪 Prueba
-        </button>
+        </button>}
 
         {/* Enviar */}
         <button onClick={prepareReview} disabled={sending || drafting || loading || !!audienceError || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
@@ -3226,20 +3231,20 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         <label style={{ color: colors.textPrimary, fontSize: 14, fontWeight: 800 }}>Redacción para Evolution
           <select aria-label="Cómo redactar los mensajes" value={directMode} disabled={sending || drafting || !!reviewPlan}
             onChange={event => setDirectMode(event.target.value)} style={{ marginLeft: 12, padding: 6, background: colors.bgCard, color: colors.textPrimary }}>
-            {frequencyAudience && <option value="frequency">Automático según última compra y frecuencia</option>}
-            <option value="instruction">Dar una instrucción a la IA</option>
+            {frequencyAudience && !repurchase && <option value="frequency">Automático según última compra y frecuencia</option>}
+            <option value="instruction">{repurchase ? 'Redacción individual con IA' : 'Dar una instrucción a la IA'}</option>
           </select>
         </label>
           {isFrequency ? <p style={{ fontSize: 13, color: colors.textSecondary, lineHeight: 1.6 }}>Prepara mensajes breves y conversacionales, con saludos y cierres variados para cada cliente. Conserva los productos, presentaciones y cantidades de la última compra. La frecuencia solo adapta la pregunta, sin suponer gustos, consumo ni necesidad de reponer. Si faltan datos, se excluye el borrador para revisión. No necesitas escribir una instrucción.</p> : <>
-          <p style={{ fontSize: 12, color: colors.textSecondary }}>Explica qué quieres lograr, las ofertas y a quiénes excluir. La IA revisará las compras y conversaciones para redactar un borrador por cliente. Tú revisas y autorizas los mensajes antes de enviarlos.</p>
-          <textarea id="evolution-instruction" aria-label="Instrucción para redactar mensajes" value={directInstruction} maxLength={6000}
+          <p style={{ fontSize: 12, color: colors.textSecondary }}>{repurchase ? 'La IA prepara un mensaje por cliente usando su última entrega de huevos y su conversación. Revisa los borradores antes de autorizar.' : 'Explica qué quieres lograr, las ofertas y a quiénes excluir. La IA revisará las compras y conversaciones para redactar un borrador por cliente. Tú revisas y autorizas los mensajes antes de enviarlos.'}</p>
+          <textarea id="evolution-instruction" aria-label="Instrucción para redactar mensajes" value={directInstruction} readOnly={repurchase} maxLength={6000}
             disabled={sending || drafting || !!reviewPlan} onChange={event => setDirectInstruction(event.target.value)} rows={5}
             placeholder="Ofrece reposición para mañana a particulares según cuándo y cuánto compran. Incluye aceitunas y trata de otra forma a quienes compraron una sola vez. Indica aquí los precios, cantidades disponibles y exclusiones."
             style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: 12, borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, font: 'inherit', fontSize: 13, lineHeight: 1.5 }} />
           </>}
           <label style={{ display: 'block', marginTop: 10 }}><input type="checkbox" checked={manualReplies} disabled={sending || drafting || !!reviewPlan} onChange={event => setManualReplies(event.target.checked)} /> Contestar personalmente hasta reactivar la IA en cada chat</label>
           <div style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}>Preparar borradores no envía mensajes. Se evalúa solamente el público seleccionado. Los precios y compromisos deben revisarse antes de autorizar.</div>
-          {!isFrequency && <details style={{ marginTop: 12, color: colors.textSecondary, fontSize: 12 }}>
+          {!isFrequency && !repurchase && <details style={{ marginTop: 12, color: colors.textSecondary, fontSize: 12 }}>
             <summary>Recuperar borradores de promoción guardados</summary>
             <p>Carga los textos guardados de los contactos seleccionados. Conserva su orden, pero exige completar las ofertas y revisar todo de nuevo. No recupera autorizaciones ni envía mensajes.</p>
             <input type="file" accept=".json,application/json" aria-label="Archivo de borradores de promoción" disabled={sending || drafting || !!reviewPlan || testMode} onChange={restorePromotionDrafts} />

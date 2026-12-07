@@ -48,7 +48,7 @@ async function loadOrderLedger(pool, orgId, phones = null, includeDetails = fals
   const [shopify, local] = await Promise.all([
     pool.query(`SELECT shopify_order_id AS id, customer_phone AS phone, shopify_created_at AT TIME ZONE 'UTC' AS date, items,
         ${includeDetails ? `customer_name AS name, total_price AS total, crm_status AS dispatch,
-          delivery_date::text AS delivery_day, delivered_at, financial_status AS payment,
+          delivery_date::text AS delivery_day, delivered_at AT TIME ZONE 'UTC' AS delivered_at, financial_status AS payment,
           fulfillment_status AS fulfillment,
           (delivered_at IS NULL AND NOT ${importedShopifyClosed}
             AND COALESCE(crm_status, 'nuevo') NOT IN ('entregado','cancelled','draft','failed')
@@ -65,7 +65,7 @@ async function loadOrderLedger(pool, orgId, phones = null, includeDetails = fals
     pool.query(`SELECT o.id, o.shopify_order_id, COALESCE(NULLIF(o.customer_phone, ''), c.phone_number) AS phone,
         o.created_at AT TIME ZONE 'UTC' AS date, o.items, o.status
         ${includeDetails ? `, o.customer_name AS name, o.total_price AS total, o.status AS dispatch,
-          o.delivery_date::text AS delivery_day, o.delivered_at, o.payment_marked_at,
+          o.delivery_date::text AS delivery_day, o.delivered_at AT TIME ZONE 'UTC' AS delivered_at, o.payment_marked_at,
           (o.delivered_at IS NULL AND (
             o.status IN ('draft','nuevo','sent','payment_received','por_despachar','asignado_ruta','en_camino','no_entregado')
             OR (o.status = 'paid' AND o.delivery_date IS NOT NULL)

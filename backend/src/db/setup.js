@@ -1187,6 +1187,7 @@ async function setupDatabase() {
       ALTER TABLE contacts ADD COLUMN IF NOT EXISTS currency          TEXT DEFAULT 'CLP';
       ALTER TABLE contacts ADD COLUMN IF NOT EXISTS shopify_note      TEXT;
       ALTER TABLE contacts ADD COLUMN IF NOT EXISTS shopify_synced_at TIMESTAMP;
+      ALTER TABLE contacts ADD COLUMN IF NOT EXISTS repurchase_interval_days INTEGER CHECK (repurchase_interval_days BETWEEN 1 AND 180);
 
       -- Backfill: crear contacts para todas las conversaciones que no tienen contact aún.
       -- Normaliza el phone (9XXXXXXXX → 56XXXXXXXXX, quita +).

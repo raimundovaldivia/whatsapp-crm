@@ -666,7 +666,9 @@ export default function App() {
       {/* Vista Estadísticas */}
       {view === 'stats' && <StatsPanel />}
       {view === 'marketing' && allowedViews.has('marketing') && (
-        <MarketingFunnelPanel key={org?.id} initialPeriod={org?.slug === 'diez-rios-mrs96z69' ? 'week' : undefined} />
+        <MarketingFunnelPanel key={org?.id} initialPeriod={org?.slug === 'diez-rios-mrs96z69' ? 'week' : undefined}
+          showRepurchase={org?.slug === 'diez-rios-mrs96z69'}
+          canSendFollowup={allowedViews.has('mensajeria') && Boolean(modules) && modules.mensajeria !== false} />
       )}
 
       {/* Vista Comprobantes de pago */}

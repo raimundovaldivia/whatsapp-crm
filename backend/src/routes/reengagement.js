@@ -1961,6 +1961,12 @@ router.post('/campaigns', async (req, res) => {
       pacing.generationMode = 'instruction';
       pacing.instruction = req.body.instruction.trim();
     }
+    if (req.body.purpose === 'repurchase') {
+      if (!pacing || testMode || !await require('../services/egg-repurchase').readForStore(getPool(), req.orgId)) {
+        return res.status(400).json({ error: 'Selecciona un envio por Evolution para la cola de recompra.' });
+      }
+      pacing.purpose = 'repurchase';
+    }
     const totalCount = Number(total);
     let scheduledFor = null;
     if (req.body.scheduledFor) {
@@ -2011,6 +2017,7 @@ router.post('/campaigns/:id/start', async (req, res) => {
     const offerStore = require('../services/campaign-offers-store');
     const campaignOffers = require('../services/campaign-offers');
     let offerCatalog = null;
+    const repurchaseCampaign = campaign.pacing_settings?.purpose === 'repurchase';
     const prepared = [];
     for (const item of items) {
       const phone = db.normalizePhone(item.phone);
@@ -2030,6 +2037,13 @@ router.post('/campaigns/:id/start', async (req, res) => {
         row.previewText = message;
       }
       const offerList = campaignOffers.offerListFrom(item);
+      if (repurchaseCampaign) {
+        if (offerList.length || typeof item.repurchaseDeliveryAt !== 'string' ||
+            !Number.isFinite(Date.parse(item.repurchaseDeliveryAt))) {
+          throw Object.assign(new Error('Vuelve a preparar los borradores de recompra.'), { status: 400 });
+        }
+        row.repurchaseDeliveryAt = new Date(item.repurchaseDeliveryAt).toISOString();
+      }
       if (offerList.length) {
         // Validación al iniciar: si una oferta no está completa o se repite un producto, no se aprueba ni se envía el lote.
         if (new Set(offerList.map(o => String(o.product_id))).size !== offerList.length) {
@@ -2727,6 +2741,16 @@ async function sendBulk(req, res) {
     let acceptedByProvider = false;
     let acceptedMessageId = null;
     try {
+      if (pacing.purpose === 'repurchase') {
+        const report = await require('../services/egg-repurchase').readForStore(getPool(), req.orgId, { refresh: true });
+        const customer = report?.dashboard.queue.find(row => row.phone === item.phone);
+        if (!customer || (customer.holdReason && customer.holdReason !== 'queued') || customer.deliveryAt !== item.repurchaseDeliveryAt) {
+          const reason = 'El cliente ya no cumple las condiciones del borrador de recompra';
+          await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });
+          results.push({ phone: item.phone, success: false, skipped: true, error: reason });
+          continue;
+        }
+      }
       if (excludeOrdersThisWeek && await require('../services/broadcast-resume').hasOrderThisWeek(getPool(), req.orgId, item.phone)) {
         const reason = 'Hizo un pedido esta semana (hora de Chile)';
         await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });

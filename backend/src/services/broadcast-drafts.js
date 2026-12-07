@@ -23,7 +23,7 @@ function validateRequest(body) {
   });
   if (new Set(phones).size !== phones.length) throw fail('Hay clientes repetidos en la selección.');
   if (!['all', 'natural', 'empresa'].includes(body.audienceType || 'all')) throw fail('Público inválido.');
-  if (body.contextSource !== undefined && body.contextSource !== 'purchase_frequency') throw fail('Origen del seguimiento inválido.');
+  if (body.contextSource !== undefined && !['purchase_frequency', 'repurchase_ai'].includes(body.contextSource)) throw fail('Origen del seguimiento inválido.');
   return { instruction: body.instruction.trim(), phones, audienceType: body.audienceType || 'all', contextSource: body.contextSource };
 }
 
@@ -293,18 +293,21 @@ async function generateDrafts(orgId, body, aiClient) {
   const request = validateRequest(body);
   const today = todayISOChile();
   const frequencyMode = request.contextSource === 'purchase_frequency';
-  const [store, organization, outreachSetting, products, frequencyReport] = await Promise.all([
+  const repurchaseMode = request.contextSource === 'repurchase_ai';
+  const [store, organization, outreachSetting, products, frequencyReport, repurchaseReport] = await Promise.all([
     frequencyMode ? null : db.getSetting(orgId, 'store_context'),
     frequencyMode ? null : db.getOrgById(orgId),
     db.getSetting(orgId, 'campaign_recent_outreach_days'),
-    frequencyMode ? [] : db.getProducts(orgId, true),
+    frequencyMode || repurchaseMode ? [] : db.getProducts(orgId, true),
     frequencyMode ? require('./purchase-frequency').getPurchaseFrequency(db.getPool(), orgId, today, request.phones) : null,
+    repurchaseMode ? require('./egg-repurchase').readForStore(db.getPool(), orgId, { refresh: true }) : null,
   ]);
   const frequencyCustomers = frequencyMode ? new Map(frequencyReport.customers.map(customer => [customer.phone, customer])) : null;
+  const dueCustomers = new Map((repurchaseReport?.dashboard.queue || []).filter(row => !row.holdReason).map(row => [row.phone, row]));
   const outreachDays = recentOutreachDays(outreachSetting);
   const salesClosing = require('./sales-closing');
   const sameDayOpen = salesClosing.sameDayPolicy({ cutoffTime: '13:00' }).orderOpen;
-  const deliveryGuidance = organization?.slug === require('./xl-welcome-pricing').STORE_SLUG
+  const deliveryGuidance = !repurchaseMode && organization?.slug === require('./xl-welcome-pricing').STORE_SLUG
     ? `Cuando ofrezcas bandejas de huevos, incluye despacho gratis automáticamente desde una bandeja, dentro de la cobertura en La Serena y Coquimbo. ${sameDayOpen ? 'Si ofreces despacho para hoy, indica que se debe confirmar hasta las 13:00 hora de Chile y está sujeto a cupo.' : 'El despacho para hoy está cerrado. Ofrece coordinar el próximo reparto disponible sin prometer una fecha.'}`
     : '';
   const catalog = products.map(p => ({
@@ -317,9 +320,12 @@ async function generateDrafts(orgId, body, aiClient) {
     if (frequencyMode && !frequencyCustomers.has(phone)) {
       return { phone, decision: 'skip', reasonCode: 'unavailable', reason: 'El cliente ya no aparece en la frecuencia de compra de esta empresa.' };
     }
-    const customer = await customerContext(orgId, phone, request.audienceType, today, outreachDays, frequencyCustomers?.get(phone));
+    const repurchase = dueCustomers.get(phone);
+    if (repurchaseMode && !repurchase) return { phone, decision: 'skip', reasonCode: 'repurchase_unavailable', reason: 'El cliente ya no esta disponible en la cola de recompra.' };
+    const customer = await customerContext(orgId, phone, request.audienceType, today, outreachDays, frequencyCustomers?.get(phone) || repurchase);
     if (customer.decision === 'skip') return customer;
     if (frequencyMode) return frequencyDraft(customer);
+    if (repurchase) customer.context.ultimaEntregaDeHuevos = { fecha: repurchase.lastDelivery, productos: repurchase.product };
     const response = await aiClient.messages.create({
       model: modelFor('smart'), max_tokens: 900,
       system: `Redactas borradores de WhatsApp para revisión humana. Nunca envías ni autorizas mensajes.
@@ -336,7 +342,7 @@ Ofertas: si la instrucción define ofertas concretas, llena "offers" con una ent
 ${deliveryGuidance}
 La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa fecha. No reveles cálculos de frecuencia, notas internas ni datos de terceros al cliente.`,
       messages: [{ role: 'user', content: JSON.stringify({
-        instruccion: request.instruction, negocio: text(organization?.name, 100),
+        instruccion: repurchaseMode ? 'Escribe un WhatsApp breve y cordial para consultar si quiere volver a pedir. Usa ultimaEntregaDeHuevos como la unica fuente de producto y cantidad. Si mencionas la compra anterior, conserva presentacion y cantidades exactas. No menciones precios, ofertas, cupos ni fechas de despacho. No presupongas consumo ni necesidad. Devuelve offers [].' : request.instruction, negocio: text(organization?.name, 100),
         catalogoDisponible: text(store, 10000), catalogoProductos: availableProducts, cliente: customer.context,
       }) }],
       tools: [{ name: 'customer_draft', description: 'Propuesta para revisión; no efectúa envíos.', input_schema: {
@@ -352,7 +358,9 @@ La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa f
       tool_choice: { type: 'tool', name: 'customer_draft' },
     });
     const raw = response.content?.find(part => part.type === 'tool_use' && part.name === 'customer_draft')?.input;
-    return reviewDraftAgainstInstruction(validateDraft(raw, customer, { catalog, now: new Date() }), request.instruction);
+    if (repurchaseMode && raw?.offers?.length) throw fail('La IA propuso una oferta fuera del seguimiento de recompra.', 502);
+    const draft = reviewDraftAgainstInstruction(validateDraft(raw, customer, { catalog, now: new Date() }), request.instruction);
+    return repurchase && draft.decision === 'draft' ? { ...draft, repurchaseDeliveryAt: repurchase.deliveryAt } : draft;
   }
   const drafts = new Array(request.phones.length);
   let nextIndex = 0;
