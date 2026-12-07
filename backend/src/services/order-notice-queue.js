@@ -156,6 +156,7 @@ async function staleReason(pool, orgId, message, now) {
       pending = groups.flat();
     }
     const byOrder = new Map(pending.map(order => [`${order.source}:${order.id}`, order]));
+    const current = [];
     for (const item of ref.charges) {
       const order = byOrder.get(`${item.source}:${item.id}`);
       if (!order || Number(order.total_price) !== item.total || db.normalizePhone(order.customer_phone) !== phone
@@ -163,6 +164,10 @@ async function staleReason(pool, orgId, message, now) {
       if (item.count != null && (Number(order.charge_request_count) || 0) !== item.count) {
         return 'Se registró otro recordatorio después de poner este aviso en cola';
       }
+      current.push(order);
+    }
+    if ((ref.dailyDay || ref.automatic) && await collection.hasUnreviewedReceiptAttachment(orgId, phone, current, pool)) {
+      return 'El cliente envió un adjunto que requiere revisión antes de cobrar';
     }
   }
   if (ref.feedbackId) {
