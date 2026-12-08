@@ -8,7 +8,17 @@ const PREVIOUS_REMINDER = 'El resumen sigue igual y el pedido aún no está crea
 const REVIEW_REMINDER = 'Tu pedido sigue pendiente. ¿Confirmas el pedido tal como aparece en el resumen? Si necesitas cambiar algo, dime qué cambiamos.';
 const TRANSFER_UNAVAILABLE_REPLY = 'Todavía no puedo confirmarte si la tienda acepta transferencias. Si prefieres consultar el pago con el equipo, dímelo. ¿Confirmas el pedido del resumen anterior?';
 const PAYMENT_REVIEW_REPLY = 'Sí, la tienda tiene habilitada la transferencia. Primero confirmemos el pedido; después puedes solicitar los datos de pago por este chat. ¿Confirmas el pedido del resumen anterior?';
-const isReviewFollowup = text => [PREVIOUS_REMINDER, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY].includes(String(text || ''));
+const TOTAL_REPLY_PREFIX = 'El total del pedido es ';
+const TOTAL_REPLY_SUFFIX = '. ¿Confirmas el pedido del resumen anterior?';
+function totalReply(priced) {
+  return TOTAL_REPLY_PREFIX + '$' + Number(priced.total).toLocaleString('es-CL') + TOTAL_REPLY_SUFFIX;
+}
+const isReviewFollowup = text => {
+  const value = String(text || '');
+  return [PREVIOUS_REMINDER, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY].includes(value)
+    || (value.startsWith(TOTAL_REPLY_PREFIX + '$') && value.endsWith(TOTAL_REPLY_SUFFIX)
+      && /^\d+(?:\.\d{3})*$/.test(value.slice(TOTAL_REPLY_PREFIX.length + 1, -TOTAL_REPLY_SUFFIX.length)));
+};
 
 function streetAddress(address, city) {
   if (typeof address !== 'string' || !key(city)) return address;
@@ -104,4 +114,4 @@ function reviewReply(draft, priced) {
 }
 
 module.exports = { catalogIssue, signature, matchesReview, reviewReply, normalizeDraft, formatAddress,
-  REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup };
+  REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup, totalReply };
