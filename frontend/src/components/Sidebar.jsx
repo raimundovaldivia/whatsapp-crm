@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useSyncExternalStore } from 'react';
-import { MessageSquare, Search, RefreshCw, Plus, X, Send, Flame, Loader, Stethoscope, GitMerge, RotateCcw } from 'lucide-react';
+import { MessageSquare, Search, RefreshCw, Plus, X, Send, Flame, Loader, Stethoscope, GitMerge, RotateCcw, Upload } from 'lucide-react';
+import WhatsAppHistoryImport from './WhatsAppHistoryImport.jsx';
 import ConversationItem from './ConversationItem.jsx';
 import { conversationsAPI, api } from '../utils/api.js';
 import { useTheme } from '../theme.js';
@@ -19,8 +20,9 @@ const recoveryReasons = {
   duplicate: 'El bot detectó un turno repetido',
 };
 
-export default function Sidebar({ conversations, drafts, selectedId, onSelect, loading, onRefresh, isMobile, inboundRange, setInboundRange }) {
+export default function Sidebar({ conversations, drafts, selectedId, onSelect, loading, onRefresh, isMobile, inboundRange, setInboundRange, canImportHistory }) {
   const { colors } = useTheme();
+  const [showHistoryImport, setShowHistoryImport] = useState(false);
   const draftOrder = useSyncExternalStore(drafts.subscribeOrder, drafts.getOrder);
   const [dateFields, setDateFields] = useState(inboundRange || { from: '', to: '' });
   const [rangeResult, setRangeResult] = useState(null);
@@ -627,6 +629,12 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
             onMouseEnter={e => { e.currentTarget.style.background = colors.bgHover; e.currentTarget.style.color = colors.textPrimary; }}
             onMouseLeave={e => { e.currentTarget.style.background = 'none'; e.currentTarget.style.color = colors.textSecondary; }}
             title="Diagnosticar número (chats perdidos)"><Stethoscope size={16} /></button>
+          {canImportHistory && <button type="button" onClick={() => setShowHistoryImport(true)}
+            aria-label="Importar historial de WhatsApp" title="Importar historial de WhatsApp"
+            style={{ background: 'none', color: colors.textSecondary, padding: '6px', border: 'none', cursor: 'pointer', display: 'flex' }}>
+            <Upload size={16} />
+          </button>}
+          {showHistoryImport && <WhatsAppHistoryImport onClose={() => setShowHistoryImport(false)} onImported={onRefresh} />}
           <button type="button" onClick={() => openRecovery()}
             aria-label="Recuperar respuestas del bot" title="Recuperar respuestas del bot"
             style={{ background: 'none', color: colors.textSecondary, padding: '6px', border: 'none', cursor: 'pointer', display: 'flex' }}>
