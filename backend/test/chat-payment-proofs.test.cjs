@@ -62,5 +62,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   async function rejectDuplicate() {
     await apply(2, 1, 'link');
     await assert.rejects(apply(2, 1, 'verify', 10000, 'op1234'), { status: 409 });
+    assert.equal((await apply(2, 1, 'reject')).status, 'rejected');
+    await assert.rejects(apply(1, 1, 'reject'), { status: 409 });
   }
 });
