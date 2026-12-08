@@ -12,6 +12,7 @@ import { ordersAPI, api, conversationsAPI } from '../utils/api.js';
 import ConciliacionPanel from './ConciliacionPanel.jsx';
 import PaymentProofsPanel from './PaymentProofsPanel.jsx';
 import PaymentAccountsPanel from './PaymentAccountsPanel.jsx';
+import OrderChatImage from './OrderChatImage.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
 import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
@@ -1436,9 +1437,11 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
             ) : drawerMsgs.map((msg, i) => {
               const isOut = msg.direction === 'outbound';
               return (
-                <div key={i} style={{ display: 'flex', justifyContent: isOut ? 'flex-end' : 'flex-start' }}>
+                <div key={msg.id ?? i} style={{ display: 'flex', justifyContent: isOut ? 'flex-end' : 'flex-start' }}>
                   <div style={{ maxWidth: '80%', backgroundColor: isOut ? colors.green + '22' : colors.bgSub, border: `1px solid ${isOut ? colors.green + '44' : colors.border}`, borderRadius: isOut ? '12px 12px 2px 12px' : '12px 12px 12px 2px', padding: '8px 12px' }}>
-                    <div style={{ color: colors.textPrimary, fontSize: '13px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{msg.content}</div>
+                    <div style={{ color: colors.textPrimary, fontSize: '13px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                      {msg.type === 'image' ? <OrderChatImage key={msg.media_id} message={msg} /> : msg.content}
+                    </div>
                     <div style={{ color: colors.textSecondary, fontSize: '10px', marginTop: '4px', textAlign: isOut ? 'right' : 'left' }}>
                       {formatDateTime(msg.created_at)}
                     </div>

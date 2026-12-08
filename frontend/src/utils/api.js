@@ -35,6 +35,14 @@ export const conversationsAPI = {
     timeout: 30000,
     params: preview ? { preview: 1 } : undefined,
   }).then(r => r.data.data),
+  getMedia: (mediaId, { signal } = {}) => {
+    const bytes = new TextEncoder().encode(mediaId);
+    const encoded = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''))
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return api.get(`/conversations/media/${encoded}`, {
+      responseType: 'blob', timeout: 30000, signal,
+    }).then(r => r.data);
+  },
   sendMessage: (id, text) => api.post(`/conversations/${id}/messages`, { text }).then(r => r.data.data),
   sendQueuedReply: (id, messageId) => api.post(`/conversations/${id}/messages/${messageId}/send-now`).then(r => r.data.data),
   cancelQueuedMessage: (id, messageId) => api.delete(`/conversations/${id}/messages/${messageId}/queue`).then(r => r.data.data),
