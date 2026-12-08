@@ -121,7 +121,7 @@ async function verify(client, orgId, userId, order, proof, input) {
 
 async function updateFromChat(pool, orgId, userId, messageId, input) {
   const { orderId, action } = input || {};
-  if (!Number.isInteger(orderId) || orderId < 1 || orderId > 2147483647 || !['link', 'verify'].includes(action)) {
+  if (!Number.isInteger(orderId) || orderId < 1 || orderId > 2147483647 || !['link', 'verify', 'reject'].includes(action)) {
     throw failure(400, 'Selecciona un pedido válido.');
   }
   const client = await pool.connect();
@@ -132,7 +132,16 @@ async function updateFromChat(pool, orgId, userId, messageId, input) {
     const [order] = await getOrders(client, orgId, image, orderId);
     if (!order) throw failure(404, 'Pedido del cliente no encontrado.');
     let proof = await getProof(client, orgId, image, true);
-    if (proof?.status === 'verified' || proof?.bank_movement_id) {
+    if (action === 'reject') {
+      if (!proof || proof.order_id !== order.id || proof.status === 'verified' || proof.bank_movement_id) {
+        throw failure(409, 'Solo puedes descartar un voucher pendiente vinculado a este pedido.');
+      }
+      proof = (await client.query(
+        "UPDATE payment_proofs SET status='rejected' WHERE organization_id=$1 AND id=$2 " +
+        "RETURNING id, order_id, status, verification_method",
+        [orgId, proof.id]
+      )).rows[0];
+    } else if (proof?.status === 'verified' || proof?.bank_movement_id) {
       if (proof.order_id !== order.id) throw failure(409, 'El comprobante ya se verificó en otro pedido.');
     } else if (action === 'verify') {
       if (!proof || proof.status === 'rejected') throw failure(409, 'Vincula un comprobante pendiente antes de verificarlo.');
