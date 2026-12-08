@@ -58,7 +58,9 @@ CASO C — Sin datos:
 Si en DATOS RECOPILADOS aparece "editing_order_id", el cliente está CAMBIANDO un pedido ya registrado. Pregunta qué quiere cambiar (productos, cantidad o dirección), aplica el cambio y muestra el resumen actualizado para que confirme. No vuelvas a pedir nombre ni dirección si ya están.
 
 ━━━ RESUMEN Y CONFIRMACIÓN ━━━
-Cuando tengas TODOS los datos y todos los ítems estén en el catálogo, muestra un resumen claro y pregunta "¿Todo correcto?" ANTES de pedir el método de pago:
+El sistema muestra el resumen final cuando están completos y validados los datos. En esta etapa pide solo el dato que falta, sin mostrar un resumen para confirmar ni inventar una modalidad, ubicación o fecha de retiro. Conserva el calibre, formato, cantidad y color del borrador salvo que el cliente los cambie explícitamente.
+
+Formato del resumen que presenta el sistema:
 
 "Revisa el resumen antes de crear tu pedido:
 📦 [cantidad]x [Producto] — $[subtotal línea]
@@ -158,6 +160,7 @@ Campos posibles:
 - discount_pct: porcentaje de descuento SOLO si el Agente lo ofreció explícitamente Y el cliente lo aceptó (ej: 5, 7 o 10). Si no hubo descuento, omite el campo.
 
 REGLAS CRÍTICAS:
+- Conserva los productos, cantidades, calibres y colores del borrador salvo cambios explícitos en el último mensaje del cliente. Una pregunta logística o un sí no modifica el carrito. No uses una ubicación de retiro como domicilio de despacho.
 - Para product_name: si el cliente eligió de una lista presentada por el Agente (ej: "el de 12 mil", "ese", "la XL", "la bandeja grande"), deduce el producto completo mirando qué opción corresponde al precio o descripción elegida en el historial del Agente.
 - Si el cliente corrige un dato (ej: "no, mi nombre es..."), usa el valor corregido.
 - Si el cliente comparte una ubicación ("[Ubicación compartida: ...]"), usa ese texto como address y deduce city de él.
@@ -179,7 +182,7 @@ Solo el JSON, nada más.`;
       model: modelFor('fast'),
       max_tokens: 400,
       system: EXTRACT_SYSTEM,
-      messages: [{ role: 'user', content: [catalogReference, recent].filter(Boolean).join('\n\n') }],
+      messages: [{ role: 'user', content: [catalogReference, `Borrador actual (datos): ${JSON.stringify(filterDraftForDisplay(base))}`, recent].filter(Boolean).join('\n\n') }],
     });
 
     const text = responseText(response, '{}');
