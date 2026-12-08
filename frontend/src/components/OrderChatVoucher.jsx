@@ -41,14 +41,13 @@ export default function OrderChatVoucher({ messageId, onUpdated }) {
     }
   }
 
-  async function save(event) {
-    event.preventDefault();
+  async function save(action) {
     setBusy(true);
     setError('');
     try {
       const updated = await paymentProofsAPI.updateChatVoucher(messageId, {
-        action: linked ? 'verify' : 'link', orderId: selected.id,
-        ...(linked && { amount: Number(amount), reference }),
+        action, orderId: selected.id,
+        ...(action === 'verify' && { amount: Number(amount), reference }),
       });
       setContext(current => ({ ...current, proof: updated }));
       onUpdated();
@@ -78,7 +77,8 @@ export default function OrderChatVoucher({ messageId, onUpdated }) {
         </span>
       )}
       {context && !locked && (
-        <form onSubmit={save} style={{ display: 'grid', gap: 6 }}>
+        <form onSubmit={event => { event.preventDefault(); save(linked ? 'verify' : 'link'); }}
+          style={{ display: 'grid', gap: 6 }}>
           <label>
             Pedido
             <select value={orderId} disabled={busy} onChange={e => setOrderId(e.target.value)} style={{ width: '100%' }}>
@@ -118,6 +118,7 @@ export default function OrderChatVoucher({ messageId, onUpdated }) {
           <button type="submit" disabled={busy || !selected}>
             {linked ? (selected.paid ? 'Verificar respaldo' : 'Verificar pago') : 'Vincular a pedido'}
           </button>
+          {linked && <button type="button" disabled={busy} onClick={() => save('reject')}>Descartar voucher</button>}
         </form>
       )}
     </div>
