@@ -102,6 +102,11 @@ function isReviewedAffirmative(value = '', draft = {}) {
 }
 
 // Solo consultas de pago completas: una corrección añadida debe ir al extractor.
+function isCheckoutTotalQuestion(value = '') {
+  const text = normalize(value).replace(/^[¿?¡!]+|[?.!]+$/g, '').trim();
+  return /^(?:(?:y |entonces )?(?:cuanto(?: (?:seria|es|queda|sale|da|tengo que pagar))? (?:el total|en total|todo)|cual (?:es|seria) el total)|(?:me (?:dices|confirmas) )?el total(?: del pedido)?)$/.test(text);
+}
+
 function isCheckoutPaymentQuestion(value = '') {
   const text = normalize(value).replace(/[¿?¡!.,;:]+/gu, ' ').replace(/\s+/g, ' ').trim();
   return /^(?:(?:puedo|se puede) (?:transferir|pagar (?:por|con) transferencia)|(?:como|donde) (?:pago|transfiero)|(?:me (?:das|envias|mandas) (?:los )?)?datos (?:para transferir|bancarios))(?: por favor| gracias| porfa)?$/u.test(text);
@@ -171,6 +176,7 @@ module.exports = {
   isReviewedAffirmative,
   isApprovalFragment,
   isCheckoutPaymentQuestion,
+  isCheckoutTotalQuestion,
   isRepeatedSummaryComplaint,
   unexpectedItemsFromBareAffirmative,
   isWholesaleInquiry,

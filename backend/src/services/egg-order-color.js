@@ -54,7 +54,7 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
   const text = normalize(message);
   const pending = previous._egg_color_pending;
   const isColorReply = /^\s*(?:(?:las?|los|ambas|todos|solo|las dos|una|1|dos|2)\s+)*(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/.test(text)
-    || /\b(?:bandejas?|huevos?|prefiero|quiero|dejame|anotame|de cada)\b/.test(text);
+    || /\b(?:bandejas?|huevos?|prefiero|quiero|deseo|dejame|anotame|de cada)\b/.test(text);
   const requested = isColorReply ? requestedColors(text) : [];
   const indifferent = /\b(?:me da (?:lo )?mismo|cualquiera|la que tengan|lo que tengan)\b/.test(text);
   const namedGrades = new Set(text.match(/\b(?:jumbo|xl|l|m|s|primera)\b/g));
