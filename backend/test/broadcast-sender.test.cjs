@@ -14,7 +14,9 @@ test('direct pacing serializes concurrent tabs, pauses each batch and survives r
     await pool.exec(migration);
     await pool.exec(migration);
     const deps = { '../db/database': { getPool: () => pool } };
-    let sender = load('src/services/broadcast-sender.js', deps);
+    let random = 0.999;
+    const globals = { Math: Object.assign(Object.create(Math), { random: () => random }) };
+    let sender = load('src/services/broadcast-sender.js', deps, globals);
     const concurrent = await Promise.all([sender.claimDirectSlot(1, 3), sender.claimDirectSlot(1, 3)]);
     assert.equal(concurrent.filter(r => r.allowed).length, 1);
     assert.equal(concurrent.find(r => !r.allowed).retryAfterSeconds, 60);
@@ -28,13 +30,27 @@ test('direct pacing serializes concurrent tabs, pauses each batch and survives r
       await pool.exec(`UPDATE broadcast_channel_pacing SET next_send_at = NOW() - INTERVAL '1 second' WHERE organization_id=1 AND channel_id=3`);
       assert.equal((await sender.claimDirectSlot(1, 3)).allowed, true);
     }
-    sender = load('src/services/broadcast-sender.js', deps);
+    sender = load('src/services/broadcast-sender.js', deps, globals);
     const pause = await sender.claimDirectSlot(1, 3);
     assert.equal(pause.allowed, false);
     assert.ok(pause.retryAfterSeconds >= 299);
     await pool.exec(`UPDATE broadcast_channel_pacing SET next_send_at = NOW() - INTERVAL '1 second' WHERE organization_id=1 AND channel_id=3`);
     assert.equal((await sender.claimDirectSlot(1, 3)).allowed, true);
     assert.equal((await pool.query('SELECT batch_count FROM broadcast_channel_pacing WHERE organization_id=1 AND channel_id=3')).rows[0].batch_count, 1);
+
+    const settings = { intervalSeconds: 60, batchSize: 60, batchPauseSeconds: 300 };
+    const expireWait = () => pool.exec(`UPDATE broadcast_channel_pacing
+      SET next_send_at = NOW() - INTERVAL '1 second' WHERE organization_id=1 AND channel_id=5`);
+    random = 0.5;
+    assert.equal((await sender.claimDirectSlot(1, 5, settings, 100)).nextSendDelaySeconds, 31);
+    assert.equal((await sender.claimDirectSlot(1, 5, settings, 101)).allowed, false);
+    await expireWait();
+    random = 0.01;
+    assert.equal((await sender.claimDirectSlot(1, 5, settings, 100)).nextSendDelaySeconds, 4);
+    assert.equal((await pool.query('SELECT batch_count FROM broadcast_channel_pacing WHERE organization_id=1 AND channel_id=5')).rows[0].batch_count, 0);
+    await expireWait();
+    random = 0.5;
+    assert.equal((await sender.claimDirectSlot(1, 5, { ...settings, batchSize: 1, batchPauseSeconds: 0 }, 101)).nextSendDelaySeconds, 31);
   } finally { await pool.close(); }
 });
 
