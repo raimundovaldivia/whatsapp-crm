@@ -2057,7 +2057,8 @@ REGLAS ABSOLUTAS:
   // Durante la toma del pedido, una pregunta nueva sobre día u horario debe
   // responderse antes de volver a solicitar dirección. Guardamos la fecha como
   // pendiente para que un "sí" posterior confirme mañana, no todo el pedido.
-  if (currentState === 'collecting_order' && require('./order-input-policy').isPickupRequest(userMessage)) {
+  if (currentState === 'collecting_order' && (orderInputPolicy.isPickupRequest(userMessage)
+    || (orderDraft?.items?.length && orderInputPolicy.isCheckoutPriceQuestion(userMessage)))) {
     return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto, orderCtx);
   }
 
@@ -3141,8 +3142,10 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   if (colorQuestion) {
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
     const lastOutbound = [...history].reverse().find(message => message.direction === 'outbound');
-    if (lastOutbound?.content === colorQuestion) return handoffCheckout();
-    return { response: colorQuestion, agentType: 'orders', newState: 'collecting_order' };
+    const clarification = `Me falta saber qué color prefieres. ${colorQuestion}`;
+    if (lastOutbound?.content === clarification) return handoffCheckout();
+    const response = lastOutbound?.content === colorQuestion ? clarification : colorQuestion;
+    return { response, agentType: 'orders', newState: 'collecting_order' };
   }
 
   // 1a. Valorizar el carrito contra el catálogo. Las promociones generales y
