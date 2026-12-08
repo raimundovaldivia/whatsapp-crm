@@ -2389,12 +2389,14 @@ async function getOrdersAwaitingPayment(conversationId, { acrossChannels = false
           AND COALESCE(o.delivered_at, o.updated_at, o.created_at) > NOW() - INTERVAL '60 days'
           AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
                            WHERE pp.organization_id = o.organization_id AND pp.order_id = o.id
-                             AND pp.status IN ('verified','pre_verified'))
+                             AND pp.status IN ('verified','pre_verified')
+                             AND pp.verification_method IS DISTINCT FROM 'chat_installment')
         ))
         AND (
           ((o.status IN ('entregado', 'paid') OR o.delivered_at IS NOT NULL) AND o.payment_method IN ('transferencia', 'mixto')
              AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
-                              WHERE pp.order_id = o.id AND pp.status IN ('verified','pre_verified'))
+                              WHERE pp.order_id = o.id AND pp.status IN ('verified','pre_verified')
+                             AND pp.verification_method IS DISTINCT FROM 'chat_installment')
              AND COALESCE(o.payment_marked_at, o.updated_at, o.created_at) > NOW() - INTERVAL '60 days')
           OR o.status IN ('sent','draft','payment_received','nuevo','por_despachar','en_camino')
           OR ($2::boolean AND o.status = 'asignado_ruta')
@@ -2549,6 +2551,12 @@ async function updatePaymentProof(id, { status, notes }, orgId) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const { rows: [current] } = await client.query(
+      "SELECT verification_method FROM payment_proofs WHERE id=$1 AND organization_id=$2 FOR UPDATE", [id, orgId]
+    );
+    if (current?.verification_method?.startsWith('chat_')) {
+      throw Object.assign(new Error('Revisa este comprobante desde el chat de Pagos.'), { status: 409 });
+    }
     const { rows: [proof] } = await client.query(
       `UPDATE payment_proofs
           SET status = $1, notes = $2,

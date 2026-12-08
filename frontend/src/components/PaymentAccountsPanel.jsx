@@ -69,6 +69,7 @@ function evidenceLabel(order) {
   }
   if (evidence?.bank_movement_id && evidence?.voucher_id) return { text:'Voucher + cartola', color:'#22c55e' };
   if (evidence?.bank_movement_id) return { text:'Verificado en cartola', color:'#38bdf8' };
+  if (evidence?.voucher_status === 'installment') return { text:'Abono verificado', color:'#22c55e' };
   if (evidence?.voucher_status === 'verified') return { text:'Voucher verificado', color:'#22c55e' };
   if (evidence?.voucher_status === 'pre_verified') return { text:'Voucher por revisar', color:'#60a5fa' };
   if (evidence?.voucher_status === 'pending') return { text:'Voucher pendiente', color:'#f59e0b' };
@@ -76,7 +77,7 @@ function evidenceLabel(order) {
   return { text:'Sin respaldo de pago', color:'#94a3b8' };
 }
 
-export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
+export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } = {}) {
   const { colors } = useTheme();
   const [month, setMonth] = useState(todayMonth());
   const [data, setData] = useState(null);
@@ -172,7 +173,7 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
       if (requestId === accountsRequestRef.current) setLoading(false);
     }
   }, [month]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, refreshKey]);
 
   const markPaid = async selected => {
     if (paymentRequestRef.current || loading || selected.length === 0) return;

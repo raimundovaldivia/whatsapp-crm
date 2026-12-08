@@ -234,7 +234,9 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {proofs.map(proof => {
-              const { label, color, Icon } = STATUS_LABELS[proof.status] || STATUS_LABELS.pending;
+              const { label, color, Icon } = proof.verification_method === 'chat_installment'
+                ? { label: 'Abono verificado', color: '#22c55e', Icon: CheckCircle }
+                : STATUS_LABELS[proof.status] || STATUS_LABELS.pending;
               const orderReference = linkedOrderReference(proof);
               return (
                 <div key={proof.id}
@@ -487,7 +489,9 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
             />
 
             {/* Acciones */}
-            <div style={{ display: 'flex', gap: '10px' }}>
+            {selected.verification_method?.startsWith('chat_') ? (
+              <p>Comprobante gestionado desde el chat de Pagos.</p>
+            ) : <div style={{ display: 'flex', gap: '10px' }}>
               <button
                 onClick={() => updateStatus('verified')}
                 disabled={saving || imageLoading || !imageUrl}
@@ -527,7 +531,7 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
                   <ExternalLink size={16} />
                 </button>
               )}
-            </div>
+            </div>}
           </div>
         </div>
       )}

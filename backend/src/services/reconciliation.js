@@ -368,10 +368,23 @@ async function confirm(orgId, movementId, orders, userId, note = null, options =
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('chat-payment-proofs'), $1::integer)", [orgId]);
     const { rows: [mov] } = await client.query(
       `SELECT * FROM bank_movements WHERE id = $1 AND organization_id = $2 FOR UPDATE`, [movementId, orgId]);
     if (!mov) throw Object.assign(new Error('Movimiento no encontrado'), { status: 404 });
     if (mov.status === 'matched') throw Object.assign(new Error('Este abono ya está conciliado'), { status: 409 });
+    const reference = String(mov.doc_number || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (reference.length >= 4) {
+      const { rows: [registered] } = await client.query(
+        "SELECT order_id FROM payment_proofs WHERE organization_id=$1 AND status='verified' " +
+        "AND verification_method IN ('chat_installment','chat_payment') AND extracted_amount=$2 " +
+        "AND regexp_replace(upper(extracted_reference),'[^A-Z0-9]','','g')=$3 LIMIT 1",
+        [orgId, mov.amount, reference]
+      );
+      if (registered) {
+        throw Object.assign(new Error('Este movimiento ya se registró desde el chat del pedido #DR-' + registered.order_id), { status: 409 });
+      }
+    }
 
     const matched = [];
     const contacts = [];

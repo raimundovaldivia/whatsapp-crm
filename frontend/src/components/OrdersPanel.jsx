@@ -13,6 +13,7 @@ import ConciliacionPanel from './ConciliacionPanel.jsx';
 import PaymentProofsPanel from './PaymentProofsPanel.jsx';
 import PaymentAccountsPanel from './PaymentAccountsPanel.jsx';
 import OrderChatImage from './OrderChatImage.jsx';
+import OrderChatVoucher from './OrderChatVoucher.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
 import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
@@ -200,6 +201,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const [drawerLoading,  setDrawerLoading]  = useState(false);
   const [drawerError,    setDrawerError]    = useState(false);
   const drawerRequestRef = useRef(0);
+  const [accountsRefresh, setAccountsRefresh] = useState(0);
   const drawerEndRef = useRef(null);
 
   const closeConvDrawer = useCallback(() => {
@@ -712,7 +714,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       </div>
 
       {activeTab === 'proofs' && <PaymentProofsPanel onOpenConversation={onSelectConversation} onProofUpdated={loadCharges} />}
-      {activeTab === 'accounts' && <PaymentAccountsPanel onOpenConversation={openConvDrawer} />}
+      {activeTab === 'accounts' && <PaymentAccountsPanel onOpenConversation={openConvDrawer} refreshKey={accountsRefresh} />}
 
       {/* ── Vista Agendados ── */}
       {activeTab === 'recon' && <ConciliacionPanel colors={colors} />}
@@ -1441,6 +1443,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                   <div style={{ maxWidth: '80%', backgroundColor: isOut ? colors.green + '22' : colors.bgSub, border: `1px solid ${isOut ? colors.green + '44' : colors.border}`, borderRadius: isOut ? '12px 12px 2px 12px' : '12px 12px 12px 2px', padding: '8px 12px' }}>
                     <div style={{ color: colors.textPrimary, fontSize: '13px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                       {msg.type === 'image' ? <OrderChatImage key={msg.media_id} message={msg} /> : msg.content}
+                      {paymentsMode && !isOut && msg.type === 'image' && msg.id && msg.media_id && (
+                        <OrderChatVoucher messageId={msg.id} onUpdated={() => setAccountsRefresh(value => value + 1)} />
+                      )}
                     </div>
                     <div style={{ color: colors.textSecondary, fontSize: '10px', marginTop: '4px', textAlign: isOut ? 'right' : 'left' }}>
                       {formatDateTime(msg.created_at)}

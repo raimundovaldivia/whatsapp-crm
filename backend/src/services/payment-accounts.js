@@ -121,7 +121,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       `SELECT id, order_id, status, created_at, bank_verified_at, bank_movement_id,
               reconciliation_score, reconciliation_confidence, verification_method, amount_matches
          FROM payment_proofs WHERE organization_id=$1
-        ORDER BY CASE status WHEN 'verified' THEN 0 WHEN 'pre_verified' THEN 1 WHEN 'pending' THEN 2 ELSE 3 END,
+        ORDER BY CASE WHEN verification_method='chat_installment' THEN 3 WHEN verification_method='chat_evidence' THEN 1
+                      WHEN status='verified' THEN 0 WHEN status='pre_verified' THEN 1 WHEN status='pending' THEN 2 ELSE 4 END,
                  bank_movement_id DESC NULLS LAST, created_at DESC`, [orgId]
     ),
     pool.query(
@@ -190,10 +191,10 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
     const proof = row.source === 'bot' ? proofByOrder.get(String(row.id)) : null;
     const bank = bankByOrder.get(`${row.source}:${row.id}`) || (proof?.bank_movement_id ? movementsResult.rows.find(m => Number(m.id) === Number(proof.bank_movement_id)) : null);
     const transferPaid = row.source === 'bot'
-      ? String(row.status).toLowerCase() === 'paid' || proof?.status === 'verified' || !!bank
+      ? String(row.status).toLowerCase() === 'paid' || (proof?.status === 'verified' && proof.verification_method !== 'chat_installment') || !!bank
       : String(row.status).toUpperCase() === 'PAID' || !!bank;
     const transferPaymentDate = transferPaid
-      ? (asDate(bank?.matched_at) || asDate(proof?.bank_verified_at) || asDate(row.payment_date) || asDate(proof?.created_at) || chargeDate)
+      ? (asDate(bank?.matched_at) || asDate(proof?.bank_verified_at) || asDate(row.payment_date) || (proof?.verification_method !== 'chat_evidence' ? asDate(proof?.created_at) : null) || chargeDate)
       : null;
     const cashPaymentDate = Number(row.cash_amount) > 0 ? (asDate(row.payment_date) || chargeDate) : null;
     const amount = Math.round(Number(row.total) || 0);
@@ -234,7 +235,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       cash_payment_date: cashPaymentDate, transfer_payment_date: transferPaymentDate,
       payment_date: transferPaymentDate || cashPaymentDate, paid: balance === 0,
       evidence: {
-        voucher_id: proof?.id || null, voucher_status: proof?.status || null,
+        voucher_id: proof?.id || null, voucher_status: proof?.verification_method === 'chat_installment' ? 'installment' : proof?.status || null,
         bank_movement_id: bank?.id || null, bank_payer: bank?.payer || null,
         bank_date: bank?.date || null, bank_reference: bank?.doc_number || null,
         verification_method: proof?.verification_method || bank?.match_method || null,
