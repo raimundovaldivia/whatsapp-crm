@@ -1474,6 +1474,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
   const [expanded,   setExpanded]   = useState(false);
   const [editMode,   setEditMode]   = useState(false);
   const [editItems,  setEditItems]  = useState([]);
+  const [paidEdit, setPaidEdit] = useState(null);
   const [products,   setProducts]   = useState([]);
   const [productsLoading, setProductsLoading] = useState(false);
   const [saving,     setSaving]     = useState(false);
@@ -1488,6 +1489,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
   const status = getBotStatusStyle(order.status, colors);
   const items  = Array.isArray(order.items) ? order.items : [];
   const addr   = order.shipping_address || {};
+  const isPaid = ['paid', 'payment_received'].includes(order.status);
 
   useEffect(() => {
     if (!editMode) return undefined;
@@ -1533,7 +1535,15 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
 
   const startEdit = (e) => {
     e.stopPropagation();
-    setEditItems(items.map(i => ({ name: i.name || i.title || i.product_name || '', quantity: Number(i.quantity) || 1, price: Number(i.price) || 0 })));
+    setEditItems(items.map(i => ({ ...(isPaid ? i : {}), name: i.name || i.title || i.product_name || '', quantity: Number(i.quantity) || 1, price: Number(i.price) || 0 })));
+    const total = Number(order.total_price);
+    const itemsTotal = items.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0);
+    setPaidEdit(isPaid ? {
+      updatedAt: order.updated_at ?? null,
+      total,
+      adjustment: total - itemsTotal,
+      cash: order.payment_method === 'efectivo' ? String(order.payment_cash_amount ?? total) : null,
+    } : null);
     setEditErr('');
     setEditMode(true);
   };
@@ -1548,17 +1558,22 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
   const addItem = () => setEditItems(prev => [...prev, { name: '', quantity: 1, price: 0 }]);
 
   const selectProduct = (idx, productId) => {
-    if (!productId) { setItemField(idx, 'name', ''); setItemField(idx, 'price', 0); return; }
+    if (!productId) return;
     const p = products.find(p => String(p.id) === productId);
-    if (p) setEditItems(prev => prev.map((it, i) => i === idx ? { ...it, name: p.title, price: Number(p.price) || 0 } : it));
+    if (p) setEditItems(prev => prev.map((it, i) => i === idx ? { quantity: it.quantity, name: p.title, price: Number(p.price) || 0 } : it));
   };
 
   const saveItems = async () => {
     if (editItems.some(i => !i.name.trim())) { setEditErr('Completa el nombre de todos los items'); return; }
     setSaving(true); setEditErr('');
     try {
-      const { data } = await api.patch(`/orders/${order.id}/items`, { items: editItems });
-      alertOrderEditNotification(data.notification);
+      const payload = { items: editItems };
+      if (paidEdit) payload.paidEdit = {
+        updatedAt: paidEdit.updatedAt,
+        cash: paidEdit.cash === null ? null : Number(paidEdit.cash),
+      };
+      const { data } = await api.patch(`/orders/${order.id}/items`, payload);
+      if (!paidEdit) alertOrderEditNotification(data.notification);
       setEditMode(false);
       onItemsUpdated?.();
     } catch (err) {
@@ -1566,7 +1581,10 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
     } finally { setSaving(false); }
   };
 
-  const editTotal = editItems.reduce((s, i) => s + (Number(i.price) * Number(i.quantity)), 0);
+  const editTotal = editItems.reduce((s, i) => s + (Number(i.price) * Number(i.quantity)), 0) + (paidEdit?.adjustment ?? 0);
+  const paidAmount = paidEdit?.cash ?? paidEdit?.total;
+  const balance = paidEdit ? editTotal - Number(paidAmount) : 0;
+  const canSave = !paidEdit || (editTotal > 0 && paidAmount !== '' && balance === 0);
 
   return (
     <div style={{ backgroundColor: colors.bgPanel, borderRadius: '12px', border: `2px solid ${selected ? colors.green : colors.border}`, overflow: 'hidden', transition: 'border-color .15s' }}
@@ -1638,9 +1656,9 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
             <div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
                 <div style={{ color: colors.textSecondary, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Productos</div>
-                {!editMode && !['cancelled','paid'].includes(order.status) && (
+                {!editMode && !['cancelled', 'failed'].includes(order.status) && (
                   <button onClick={startEdit} style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'none', border: `1px solid ${colors.border}`, color: colors.textSecondary, borderRadius: '6px', padding: '2px 8px', fontSize: '11px', cursor: 'pointer' }}>
-                    ✏️ Editar
+                    {isPaid ? 'Editar pedido pagado' : '✏️ Editar'}
                   </button>
                 )}
               </div>
@@ -1690,11 +1708,25 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                     Total: ${editTotal.toLocaleString('es-CL')}
                   </div>
 
-                  {editErr && <div style={{ color: colors.red, fontSize: '12px' }}>{editErr}</div>}
+                  {paidEdit && (
+                    <div style={{ display: 'grid', gap: '6px', color: colors.textPrimary, fontSize: '12px' }}>
+                      {paidEdit.cash !== null ? (
+                        <label>
+                          Efectivo recibido{' '}
+                          <input type="number" min="0" step="1" value={paidEdit.cash}
+                            onChange={event => setPaidEdit({ ...paidEdit, cash: event.target.value })}
+                            style={{ width: '100px', backgroundColor: colors.bgPanel, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: '6px', padding: '4px 6px' }} />
+                        </label>
+                      ) : <span>Pago registrado: ${Number(paidAmount).toLocaleString('es-CL')}</span>}
+                      <span aria-live="polite">Diferencia entre total y pago: ${balance.toLocaleString('es-CL')}</span>
+                      {!canSave && <span>El total y el pago deben coincidir para conservar el estado pagado.</span>}
+                    </div>
+                  )}
+                  {editErr && <div role="alert" style={{ color: colors.red, fontSize: '12px' }}>{editErr}</div>}
 
                   {/* Botones guardar/cancelar */}
                   <div style={{ display: 'flex', gap: '8px' }}>
-                    <button onClick={saveItems} disabled={saving} style={{ flex: 1, padding: '7px', borderRadius: '8px', border: 'none', backgroundColor: colors.green, color: '#000', fontSize: '12px', fontWeight: 600, cursor: saving ? 'not-allowed' : 'pointer', opacity: saving ? 0.7 : 1 }}>
+                    <button onClick={saveItems} disabled={saving || !canSave} style={{ flex: 1, padding: '7px', borderRadius: '8px', border: 'none', backgroundColor: colors.green, color: '#000', fontSize: '12px', fontWeight: 600, cursor: saving ? 'not-allowed' : 'pointer', opacity: saving ? 0.7 : 1 }}>
                       {saving ? 'Guardando...' : '✓ Guardar cambios'}
                     </button>
                     <button onClick={cancelEdit} style={{ padding: '7px 12px', borderRadius: '8px', border: `1px solid ${colors.border}`, backgroundColor: 'transparent', color: colors.textSecondary, fontSize: '12px', cursor: 'pointer' }}>
