@@ -4,6 +4,7 @@ import WhatsAppHistoryImport from './WhatsAppHistoryImport.jsx';
 import ConversationItem from './ConversationItem.jsx';
 import { conversationsAPI, api } from '../utils/api.js';
 import { useTheme } from '../theme.js';
+import { comparablePhone } from '../utils/chat-channels.js';
 
 const recoveryReasons = {
   conversation_changed: 'El chat cambió durante la revisión',
@@ -20,7 +21,11 @@ const recoveryReasons = {
   duplicate: 'El bot detectó un turno repetido',
 };
 
-export default function Sidebar({ conversations, drafts, selectedId, onSelect, loading, onRefresh, isMobile, inboundRange, setInboundRange, canImportHistory }) {
+export default function Sidebar({
+  conversations, drafts, selectedId, onSelect, loading, onRefresh, isMobile,
+  inboundRange, setInboundRange, canImportHistory,
+  providerFilter = 'all', setProviderFilter, evolutionPhone = '', setEvolutionPhone,
+}) {
   const { colors } = useTheme();
   const [showHistoryImport, setShowHistoryImport] = useState(false);
   const draftOrder = useSyncExternalStore(drafts.subscribeOrder, drafts.getOrder);
@@ -50,7 +55,7 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
   const [msgLoading, setMsgLoading]   = useState(false);
   const msgTimerRef                   = useRef(null);
   const [activeTab, setActiveTab]     = useState('all');
-  const [providerFilter, setProviderFilter] = useState('all');
+  const lineFilter = providerFilter === 'evolution' ? evolutionPhone : '';
   const [clockNow, setClockNow] = useState(Date.now());
   const [showModal, setShowModal] = useState(false);
   const [phone, setPhone]         = useState('');
@@ -146,7 +151,7 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
     msgTimerRef.current = setTimeout(async () => {
       try {
         const res = await api.get('/conversations/search-messages', {
-          params: { q: search.trim(), ...inboundRange },
+          params: { q: search.trim(), ...inboundRange, ...(lineFilter && { evolutionPhone: lineFilter }) },
           signal: controller.signal,
         });
         if (!controller.signal.aborted) setMsgResults(res.data.data || []);
@@ -157,7 +162,7 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
       }
     }, 450);
     return () => { clearTimeout(msgTimerRef.current); controller.abort(); };
-  }, [search, inboundRange]);
+  }, [search, inboundRange, lineFilter]);
 
   const HOT_TEMPERATURES = ['hot', 'very_hot'];
   const HOT_STATES = ['interested', 'collecting_order'];
@@ -187,14 +192,24 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
   const stalledCount = conversations.filter(isStalled).length;
   const isEvolution = c => c?.whatsapp_provider === 'evolution';
   const isMeta = c => c?.whatsapp_provider === 'meta' || c?.whatsapp_provider === 'kapso';
-  const matchesProvider = c => providerFilter === 'all'
-    || (providerFilter === 'evolution' && isEvolution(c))
+  const matchesChannel = c => providerFilter === 'all'
+    || (providerFilter === 'evolution' && isEvolution(c)
+      && (!lineFilter || comparablePhone(c.whatsapp_channel_phone) === lineFilter))
     || (providerFilter === 'meta' && isMeta(c));
+  const evolutionLines = new Map();
+  for (const conversation of conversations) {
+    if (!isEvolution(conversation)) continue;
+    const phone = comparablePhone(conversation.whatsapp_channel_phone);
+    if (/^[1-9]\d{7,14}$/.test(phone)) {
+      evolutionLines.set(phone, conversation.whatsapp_channel_name);
+    }
+  }
+  if (lineFilter && !evolutionLines.has(lineFilter)) evolutionLines.set(lineFilter, '');
   const metaCount = conversations.filter(isMeta).length;
   const evolutionCount = conversations.filter(isEvolution).length;
 
   const matchesFilters = c => {
-    if (!matchesProvider(c) || (inboundRange && !inboundIds?.has(String(c.id)))) return false;
+    if (!matchesChannel(c) || (inboundRange && !inboundIds?.has(String(c.id)))) return false;
     if (activeTab === 'ai'     && c.agent_mode !== 'ai')    return false;
     if (activeTab === 'coordinating' && (c.agent_mode !== 'coordinating' || c.attention_state !== 'requires_human')) return false;
     if (activeTab === 'human'  && c.agent_mode !== 'human') return false;
@@ -235,7 +250,9 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
   const matchingById = new Map(matchingConversations.map(c => [String(c.id), c]));
   const visibleMessageResults = inboundRange
     ? msgResults.filter(r => matchingById.has(String(r.id)))
-    : msgResults;
+    : msgResults.filter(r => matchesChannel(conversations.find(c => String(c.id) === String(r.id)) || r));
+  const filteredIds = new Set(filtered.map(c => String(c.id)));
+  const additionalMessageResults = visibleMessageResults.filter(r => !filteredIds.has(String(r.id)));
   const visibleRangeConversations = inboundRange
     ? [...filtered, ...visibleMessageResults.map(r => matchingById.get(String(r.id)))]
     : [];
@@ -731,6 +748,30 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
         })}
       </div>
 
+      {providerFilter === 'evolution' && (
+        <div style={{ padding: '4px 12px', backgroundColor: colors.bgSub }}>
+          <select
+            aria-label="Número de WhatsApp de Evolution"
+            value={evolutionPhone}
+            onChange={event => {
+              setEvolutionPhone(event.target.value);
+              setCopyStatus('');
+            }}
+            style={{
+              width: '100%', padding: '4px 8px', borderRadius: '8px',
+              border: `1px solid ${colors.border}`, backgroundColor: colors.bgPanel,
+              color: colors.textSecondary, fontSize: '12px',
+            }}
+          >
+            <option value="">Todos los números de Evolution</option>
+            {[...evolutionLines.keys()].sort().map(phone => {
+              const name = evolutionLines.get(phone);
+              return <option key={phone} value={phone}>+{phone}{name ? ` · ${name}` : ''}</option>;
+            })}
+          </select>
+        </div>
+      )}
+
       {/* Chips de filtro — scrollable horizontal, estilo WhatsApp */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: '6px',
@@ -803,7 +844,7 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
         ) : filtered.length === 0 && visibleMessageResults.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>
             <MessageSquare size={40} color={colors.textMuted} style={{ marginBottom: '12px' }} />
-            <div style={{ fontSize: '14px' }}>{rangeResult?.error && inboundRange ? 'Consulta no disponible' : search || inboundRange ? 'Sin resultados' : 'Sin conversaciones aún'}</div>
+            <div style={{ fontSize: '14px' }}>{rangeResult?.error && inboundRange ? 'Consulta no disponible' : search || inboundRange || lineFilter ? 'Sin resultados' : 'Sin conversaciones aún'}</div>
           </div>
         ) : (
           <>
@@ -815,10 +856,7 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
             {search.trim().length >= 2 && (
               <>
                 {/* Separador solo si hay resultados de conversaciones arriba */}
-                {filtered.length > 0 && visibleMessageResults.filter(r => {
-                  const conversation = conversations.find(c => c.id === r.id) || r;
-                  return matchesProvider(conversation) && !filtered.find(f => f.id === r.id);
-                }).length > 0 && (
+                {filtered.length > 0 && additionalMessageResults.length > 0 && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 14px 4px' }}>
                     <div style={{ flex: 1, height: '1px', backgroundColor: colors.border }} />
                     <span style={{ fontSize: '10px', color: colors.textMuted, fontWeight: 600, textTransform: 'uppercase', whiteSpace: 'nowrap' }}>Mensajes</span>
@@ -826,12 +864,7 @@ export default function Sidebar({ conversations, drafts, selectedId, onSelect, l
                   </div>
                 )}
                 {/* Mostrar resultados de mensajes que no aparecen ya en la lista normal */}
-                {visibleMessageResults
-                  .filter(r => {
-                    const conversation = conversations.find(c => c.id === r.id) || r;
-                    return matchesProvider(conversation) && !filtered.find(f => f.id === r.id);
-                  })
-                  .map(r => {
+                {additionalMessageResults.map(r => {
                     const q = search.trim().toLowerCase();
                     const content = r.matched_content || '';
                     const idx = content.toLowerCase().indexOf(q);
