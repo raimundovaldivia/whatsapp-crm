@@ -60,6 +60,8 @@ export default function App() {
   // CRM state
   const [conversations, setConversations] = useState([]);
   const [inboundRange, setInboundRange] = useState(null);
+  const [providerFilter, setProviderFilter] = useState('all');
+  const [evolutionPhone, setEvolutionPhone] = useState('');
   const [selectedId, setSelectedId]       = useState(null);
   const [messages, setMessages]           = useState({});
   const [loadingConvs, setLoadingConvs]   = useState(false);
@@ -559,6 +561,10 @@ export default function App() {
             <Sidebar
               drafts={drafts}
               conversations={visibleConversations}
+              providerFilter={providerFilter}
+              setProviderFilter={setProviderFilter}
+              evolutionPhone={evolutionPhone}
+              setEvolutionPhone={setEvolutionPhone}
               inboundRange={inboundRange}
               setInboundRange={setInboundRange}
               selectedId={selectedId}
