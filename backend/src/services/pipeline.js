@@ -1406,6 +1406,10 @@ REGLAS ABSOLUTAS:
   }
 
   const adOpening = activeOrder || currentState === 'collecting_order' ? null : boxCampaign.openingReply(userMessage, boxOffer);
+  if (orderDraft?.items?.length && (currentState === 'collecting_order' || orderDraft._reviewed_order)
+      && orderInputPolicy.isCheckoutTotalQuestion(userMessage)) {
+    return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto, orderCtx);
+  }
   const adPriceReply = boxCampaign.directPriceReply(userMessage, customerPrices);
   if (triggeredKeyword) {
     const salesOpen = (await db.getSetting(orgId, 'bot_sales_enabled')) !== 'false';
@@ -2938,7 +2942,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   // new order data for the model to reinterpret. Mixed corrections still extract.
   const preservesReviewedDraft = Boolean(orderDraft._reviewed_order)
     && ordersAgent.hasRequiredData(orderDraft) && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
-      || orderInputPolicy.isApprovalFragment(userMessage) || orderInputPolicy.isCheckoutPaymentQuestion(userMessage));
+      || orderInputPolicy.isApprovalFragment(userMessage) || orderInputPolicy.isCheckoutPaymentQuestion(userMessage)
+      || orderInputPolicy.isCheckoutTotalQuestion(userMessage));
   const updatedDraft = checkout.normalizeDraft(preserveFreshnessPreference(
     preservesReviewedDraft ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, catalogReference),
     userMessage
@@ -3240,6 +3245,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   if (ready && !(acceptedReview && ordersAgent.isOrderConfirmed('', userMessage, updatedDraft))) {
     if (acceptedReview) {
       const lastOutbound = [...history].reverse().find(m => m.direction === 'outbound');
+      if (orderInputPolicy.isCheckoutTotalQuestion(userMessage)) {
+        return { response: checkout.totalReply(priced), agentType: 'orders', newState: 'collecting_order' };
+      }
       if (orderInputPolicy.isCheckoutPaymentQuestion(userMessage)) {
         const response = orderCtx.hasTransferInstructions ? checkout.PAYMENT_REVIEW_REPLY : checkout.TRANSFER_UNAVAILABLE_REPLY;
         if (lastOutbound?.content !== response) return { response, agentType: 'orders', newState: 'collecting_order' };
@@ -3378,6 +3386,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           customerPhone,
           shippingAddress,
           totalPrice:      priced.total,
+          status:          updatedDraft.delivery_date && !updatedDraft.pending_same_day_review ? 'por_despachar' : 'nuevo',
+          deliveryDate:    updatedDraft.delivery_date || null,
           note:            orderNote,
           personalOfferId: updatedDraft.personal_offer_id || null,
           personalOfferDiscountAmount: updatedDraft.personal_offer_discount_amount || null,
@@ -3392,9 +3402,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           try { await campaignOffersStore.redeem(getPool(), orgId, pending.id, order.id); }
           catch (error) { console.warn('[Campaign offers] no se pudo canjear la oferta:', error.message); }
         }
-        const orderMeta = {};
-        if (updatedDraft.delivery_date) orderMeta.delivery_date = updatedDraft.delivery_date;
-        if (Object.keys(orderMeta).length) await db.updateOrder(order.id, orderMeta);
+        if (!['nuevo', 'por_despachar'].includes(order?.status)) {
+          throw new Error(`Estado inesperado al registrar el pedido ${order?.id ?? ''}: ${order?.status ?? 'sin estado'}`);
+        }
         saveContact();
         await db.updatePipelineState(conversationId, 'done', {});
         console.log(`[Pipeline] ✅ Pedido COD guardado en DB: ${order.id} (${itemsForDb.length} ítems, total ${priced.total})`);
