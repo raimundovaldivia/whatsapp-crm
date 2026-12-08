@@ -45,23 +45,32 @@ function pacingSettings(input = {}) {
 // Shared by all tabs using this channel. Campaign changes do not bypass an active wait.
 async function claimDirectSlot(orgId, channelId, settings = {}, campaignId = null) {
   const { intervalSeconds, batchSize, batchPauseSeconds } = pacingSettings(settings);
-  const pause = Math.max(intervalSeconds, batchPauseSeconds);
   const pool = db.getPool();
   const window = await checkSendWindow(pool);
   if (!window.allowed) return window;
+  const messageDelay = 1 + Math.floor(Math.random() * intervalSeconds);
+  const batchDelay = batchPauseSeconds === 0 ? messageDelay : 1 + Math.floor(Math.random() * batchPauseSeconds);
+  // Closing with probability 1/n among the n remaining lengths gives a uniform batch size.
+  const batchRoll = Math.random();
+  const closesFirstBatch = batchRoll < 1 / batchSize;
   const { rows } = await pool.query(
     `INSERT INTO broadcast_channel_pacing (organization_id, channel_id, campaign_id, batch_count, next_send_at)
-     VALUES ($1, $2, $6, 1, NOW() + CASE WHEN $4 = 1 THEN $5::integer ELSE $3::integer END * INTERVAL '1 second')
+     VALUES ($1, $2, $3, $4, NOW() + $5::integer * INTERVAL '1 second')
      ON CONFLICT (organization_id, channel_id) DO UPDATE SET
-       campaign_id = $6,
-       batch_count = CASE WHEN broadcast_channel_pacing.campaign_id IS DISTINCT FROM $6
-         THEN 1 ELSE (broadcast_channel_pacing.batch_count % $4) + 1 END,
-       next_send_at = NOW() + CASE WHEN
-         (CASE WHEN broadcast_channel_pacing.campaign_id IS DISTINCT FROM $6 THEN 1
-          ELSE (broadcast_channel_pacing.batch_count % $4) + 1 END) = $4 THEN $5::integer ELSE $3::integer END * INTERVAL '1 second'
+       campaign_id = EXCLUDED.campaign_id,
+       (batch_count, next_send_at) = (
+         SELECT CASE WHEN same_campaign THEN CASE WHEN closes_batch THEN 0 ELSE message_count END ELSE EXCLUDED.batch_count END,
+                CASE WHEN same_campaign THEN NOW() + CASE WHEN closes_batch THEN $9::integer ELSE $8::integer END * INTERVAL '1 second'
+                     ELSE EXCLUDED.next_send_at END
+         FROM (SELECT broadcast_channel_pacing.campaign_id IS NOT DISTINCT FROM EXCLUDED.campaign_id AS same_campaign,
+                      (broadcast_channel_pacing.batch_count % $7::integer) + 1 AS message_count) current_batch
+         CROSS JOIN LATERAL (SELECT $6::double precision < 1.0 / ($7::integer - message_count + 1) AS closes_batch) decision
+       )
      WHERE broadcast_channel_pacing.next_send_at <= NOW()
-     RETURNING next_send_at`, [orgId, channelId, intervalSeconds, batchSize, pause, campaignId]);
-  if (rows.length) return { allowed: true, retryAfterSeconds: 0 };
+     RETURNING EXTRACT(EPOCH FROM (next_send_at - NOW()))::int AS delay_seconds`,
+    [orgId, channelId, campaignId, closesFirstBatch ? 0 : 1, closesFirstBatch ? batchDelay : messageDelay,
+      batchRoll, batchSize, messageDelay, batchDelay]);
+  if (rows.length) return { allowed: true, retryAfterSeconds: 0, nextSendDelaySeconds: rows[0].delay_seconds };
   const result = await pool.query(
     `SELECT GREATEST(1, CEIL(EXTRACT(EPOCH FROM (next_send_at - NOW()))))::int AS wait_seconds
      FROM broadcast_channel_pacing WHERE organization_id = $1 AND channel_id = $2`, [orgId, channelId]);

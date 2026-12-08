@@ -2440,7 +2440,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           if (index >= items.length) return;
           const item = items[index];
           let processed = false;
-          let accepted = false;
+          let nextSendDelaySeconds = 0;
           try {
             let res;
             while (!stopSendingRef.current) {
@@ -2472,7 +2472,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
               paymentBlocked = true;
               campaignStatus = 'paused_payment';
             }
-            if (result?.success) { sent++; accepted = true; }
+            nextSendDelaySeconds = res.data.nextSendDelaySeconds || 0;
+            if (result?.success) sent++;
             else if (result?.skipped) skipped++;
             else if (result?.pending) pending++;
             else failed++;
@@ -2507,7 +2508,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           // siguiente destinatario. Así un fallo de pago detiene el lote con
           // un máximo aproximado equivalente a los envíos ya simultáneos.
           if (!stopRequested && index < items.length - 1) {
-            if (direct && accepted) await waitForNextSend(sent % reviewPlan.batchSize === 0 ? Math.max(reviewPlan.batchPauseSeconds, reviewPlan.intervalSeconds) : reviewPlan.intervalSeconds);
+            if (direct && nextSendDelaySeconds > 0) await waitForNextSend(nextSendDelaySeconds);
             else if (!direct) await new Promise(resolve => setTimeout(resolve, 800));
           }
         }
@@ -2791,9 +2792,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           {selectedMethod.provider === 'evolution' && <>
           <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 8 }}>
             {[
-              ['intervalSeconds', 'Tiempo entre mensajes (segundos)', 1, 86400],
-              ['batchSize', 'Mensajes por lote', 1, 5000],
-              ['batchPauseSeconds', 'Espera entre lotes (segundos)', 0, 86400],
+              ['intervalSeconds', 'Espera máxima entre mensajes (segundos)', 1, 86400],
+              ['batchSize', 'Máximo de mensajes por lote', 1, 5000],
+              ['batchPauseSeconds', 'Espera máxima entre lotes (segundos)', 0, 86400],
             ].map(([key, label, min, max]) => <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {label}
               <input type="number" min={min} max={max} step="1" value={directPacing[key]} disabled={sending || !!reviewPlan}
@@ -3541,8 +3542,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     {scheduledFor && <div style={{ marginTop: 4 }}>Inicio programado: {scheduleLabel} · Hora de Chile</div>}
                     {reviewPlan.manualReplies && <div style={{ marginTop: 4 }}>Los chats quedarán en modo manual hasta que reactives la IA en cada uno.</div>}
                     {reviewPlan.sendingProvider === 'evolution' && <>
-                      {' · '}Lotes de {reviewPlan.batchSize}, pausa de {reviewPlan.batchPauseSeconds / 60} minutos.
-                      {' '}Tiempo mínimo aproximado: {Math.ceil((Math.max(0, reviewPlan.entries.length - 1) * reviewPlan.intervalSeconds + Math.floor(Math.max(0, reviewPlan.entries.length - 1) / reviewPlan.batchSize) * Math.max(0, reviewPlan.batchPauseSeconds - reviewPlan.intervalSeconds)) / 60)} minutos.
+                      {' · '}Lotes aleatorios de hasta {reviewPlan.batchSize} mensajes, con esperas de hasta {reviewPlan.intervalSeconds} s entre mensajes.
+                      {reviewPlan.batchPauseSeconds > 0 && ` Pausa aleatoria de hasta ${reviewPlan.batchPauseSeconds} s entre lotes.`}
                       {' '}Sólo texto. El servidor guarda el lote y continúa aunque cierres el navegador.
                     </>}
                   </div>

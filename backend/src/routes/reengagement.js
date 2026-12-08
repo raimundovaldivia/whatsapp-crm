@@ -2669,6 +2669,7 @@ router.post('/send-broadcast', async (req, res) => {
 async function sendBulk(req, res) {
   const { items, campaignId = null } = req.body;
   let pacing = req.body.pacingSettings || {};
+  let nextSendDelaySeconds;
   let excludeOrdersThisWeek = false;
   let sendingProvider = req.body.sendingProvider || null;
   let sendingChannelId = req.body.sendingChannelId || null;
@@ -2843,6 +2844,7 @@ async function sendBulk(req, res) {
       if (direct) {
         const permit = await require('../services/broadcast-sender').claimDirectSlot(req.orgId, sendingChannelId, pacing, campaignId);
         if (!permit.allowed) return res.status(429).json({ rateLimited: true, retryAfterSeconds: permit.retryAfterSeconds, outsideSendWindow: Boolean(permit.outsideSendWindow), error: permit.outsideSendWindow ? 'Fuera del horario de envío: 08:00 a 22:30, hora de Chile' : 'Pausa entre mensajes directos' });
+        nextSendDelaySeconds = permit.nextSendDelaySeconds;
         if (pacing.manualReplies === true && campaignId) {
           const recipient = await db.upsertConversation(req.orgId, item.phone, item.contactName || 'Cliente', sendingChannelId);
           const paused = await db.setAgentMode(recipient.id, 'human', { holdForCampaign: true });
@@ -2965,7 +2967,7 @@ async function sendBulk(req, res) {
   const pending = results.filter(r => r.pending).length;
   const failed  = results.filter(r => !r.success && !r.skipped && !r.pending).length;
   const campaignPaused = results.some(result => result.campaignPaused);
-  res.json({ success: true, sent, skipped, pending, failed, campaignPaused, results });
+  res.json({ success: true, sent, skipped, pending, failed, campaignPaused, results, nextSendDelaySeconds });
 }
 router.post('/send-bulk', sendBulk);
 
