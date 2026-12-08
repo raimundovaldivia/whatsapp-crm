@@ -88,8 +88,8 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
     const previousEntries = (previous.items || []).filter(item => itemFormat(item, formats) === key);
     const previousColors = previousEntries.map(item => available.find(color => {
       const product = options[color];
-      return normalize(itemName(item)) === normalize(product.title)
-        || (item.product_id != null && String(item.product_id) === String(product.id));
+      return item.product_id != null && String(item.product_id) === String(product.id)
+        && normalize(itemName(item)) === normalize(product.title);
     }));
     const remembered = previousColors.length === 1 && previousColors[0] ? previousColors : null;
     let selected = previous._egg_color_choices?.[key] || remembered;
