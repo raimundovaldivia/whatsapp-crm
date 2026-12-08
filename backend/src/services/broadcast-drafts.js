@@ -24,7 +24,14 @@ function validateRequest(body) {
   if (new Set(phones).size !== phones.length) throw fail('Hay clientes repetidos en la selección.');
   if (!['all', 'natural', 'empresa'].includes(body.audienceType || 'all')) throw fail('Público inválido.');
   if (body.contextSource !== undefined && !['purchase_frequency', 'repurchase_ai'].includes(body.contextSource)) throw fail('Origen del seguimiento inválido.');
-  return { instruction: body.instruction.trim(), phones, audienceType: body.audienceType || 'all', contextSource: body.contextSource };
+  const campaignOffers = body.campaignOffers ?? [];
+  if (!Array.isArray(campaignOffers) || campaignOffers.length > MAX_OFFERS_PER_RECIPIENT
+      || campaignOffers.some(offer => !offer || typeof offer !== 'object' || Array.isArray(offer))
+      || new Set(campaignOffers.map(offer => String(offer.product_id ?? ''))).size !== campaignOffers.length) {
+    throw fail('Configura hasta cinco ofertas, una por producto.');
+  }
+  if (body.contextSource && campaignOffers.length) throw fail('Las ofertas configuradas se usan en campañas de redacción individual.');
+  return { instruction: body.instruction.trim(), phones, audienceType: body.audienceType || 'all', campaignOffers, contextSource: body.contextSource };
 }
 
 const { loadPurchases, purchaseSummary } = require('./broadcast-purchases');
@@ -159,15 +166,17 @@ function offerFrom(input, phone, catalog, now) {
   return { fields, ...validateOfferDraft(fields, { catalog, now }) };
 }
 
-function validateDraft(raw, customer, { catalog = [], now = new Date() } = {}) {
+function validateDraft(raw, customer, { catalog = [], now = new Date(), campaignOffers = [] } = {}) {
   if (!raw || !['draft', 'skip'].includes(raw.decision) || typeof raw.reason !== 'string' || !raw.reason.trim()) throw fail('La IA devolvió un borrador incompleto. Vuelve a prepararlo.', 502);
   const reason = text(raw.reason, 600);
   if (raw.decision === 'skip') return { phone: customer.phone, name: customer.name, decision: 'skip', reasonCode: 'instruction', reason };
   if (typeof raw.message !== 'string' || !raw.message.trim() || raw.message.length > 1200 || /\{\{|\}\}/.test(raw.message)) {
     throw fail('La IA devolvió un mensaje inválido. No se preparó ningún envío.', 502);
   }
-  const offers = (Array.isArray(raw.offers) ? raw.offers : []).slice(0, MAX_OFFERS_PER_RECIPIENT)
-    .map(entry => offerFrom(entry, customer.phone, catalog, now)).filter(Boolean);
+  const offers = campaignOffers.length
+    ? campaignOffers.map(({ fields, ...check }) => ({ ...check, fields: { ...fields, recipients: [customer.phone] } }))
+    : (Array.isArray(raw.offers) ? raw.offers : []).slice(0, MAX_OFFERS_PER_RECIPIENT)
+      .map(entry => offerFrom(entry, customer.phone, catalog, now)).filter(Boolean);
   return { phone: customer.phone, name: customer.name, decision: 'draft', reason, message: raw.message.trim(), evidence: customer.context.compras, offers };
 }
 
@@ -314,6 +323,16 @@ async function generateDrafts(orgId, body, aiClient) {
     product_id: String(p.id), title: text(p.title, 120), available: !p.deprecated_at,
     unit_cost: p.unit_cost ?? null, min_margin_pct: p.min_margin_pct ?? null,
   }));
+  const campaignOffers = request.campaignOffers.map(offer => {
+    const fields = { ...canonicalOffer(offer), margin_confirmed: offer.margin_confirmed === true, recipients: request.phones };
+    const check = validateOfferDraft(fields, { catalog });
+    if (!check.ok) throw fail(['Completa las ofertas de campaña.', ...check.errors, ...check.warnings].join(' '));
+    return { ...check, fields };
+  });
+  const offerTerms = campaignOffers.map(({ fields }) => ({
+    producto: catalog.find(product => product.product_id === fields.product_id).title,
+    precioPorUnidad: fields.offer_price, venceHoraChile: fields.expires_at, topePorCliente: fields.scope?.cap_units ?? null,
+  }));
   const availableProducts = catalog.filter(product => product.available).map(({ product_id, title }) => ({ product_id, title }));
   // One generation per customer; neighbouring customers' conversations are never shared.
   async function prepareCustomer(phone) {
@@ -340,9 +359,11 @@ Cuando falte un dato del cliente, usa el valor por defecto que indique la instru
 Si la instrucción trae una tabla de precios, copia los totales exactamente de la tabla y calcula el ahorro como precio de 1 bandeja × cantidad − total. No mezcles tallas, colores ni cantidades de huevos.
 Ofertas: si la instrucción define ofertas concretas, llena "offers" con una entrada por producto (máximo 5, un solo precio por producto), sólo con lo que diga textualmente: product_id (exactamente uno de catalogoProductos), offer_price (entero, precio final por unidad en pesos), expires_at (YYYY-MM-DDTHH:mm en hora de Chile cuando se indica hora de cierre; YYYY-MM-DD sólo cuando vale hasta el fin del día) y cap_units (entero si hay tope de unidades, null si no hay tope). Conserva siempre la hora explícita: "hasta las 13:00" no es fin del día. Cada dato que no aparezca va en null: nunca lo inventes ni lo deduzcas. Si la instrucción no define ofertas, usa offers []. El mensaje menciona sólo las ofertas presentes en "offers".
 ${deliveryGuidance}
+Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. No agregues otras ofertas y devuelve offers [] porque Resel vincula las ofertas configuradas por separado.
 La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa fecha. No reveles cálculos de frecuencia, notas internas ni datos de terceros al cliente.`,
       messages: [{ role: 'user', content: JSON.stringify({
         instruccion: repurchaseMode ? 'Escribe un WhatsApp breve y cordial para consultar si quiere volver a pedir. Usa ultimaEntregaDeHuevos como la unica fuente de producto y cantidad. Si mencionas la compra anterior, conserva presentacion y cantidades exactas. No menciones precios, ofertas, cupos ni fechas de despacho. No presupongas consumo ni necesidad. Devuelve offers [].' : request.instruction, negocio: text(organization?.name, 100),
+        ofertasConfiguradas: offerTerms,
         catalogoDisponible: text(store, 10000), catalogoProductos: availableProducts, cliente: customer.context,
       }) }],
       tools: [{ name: 'customer_draft', description: 'Propuesta para revisión; no efectúa envíos.', input_schema: {
@@ -359,7 +380,7 @@ La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa f
     });
     const raw = response.content?.find(part => part.type === 'tool_use' && part.name === 'customer_draft')?.input;
     if (repurchaseMode && raw?.offers?.length) throw fail('La IA propuso una oferta fuera del seguimiento de recompra.', 502);
-    const draft = reviewDraftAgainstInstruction(validateDraft(raw, customer, { catalog, now: new Date() }), request.instruction);
+    const draft = reviewDraftAgainstInstruction(validateDraft(raw, customer, { catalog, campaignOffers }), request.instruction);
     return repurchase && draft.decision === 'draft' ? { ...draft, repurchaseDeliveryAt: repurchase.deliveryAt } : draft;
   }
   const drafts = new Array(request.phones.length);
