@@ -2240,7 +2240,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         generationMode: 'instruction', instruction, excluded,
         sendingProvider: selectedMethod.provider, sendingChannelId: selectedMethod.channelId,
         sendingLabel: selectedMethod.label, audienceLabel: frequencyAudience ? 'Clientes seleccionados por frecuencia de compra' : purchaseAgeLabel(purchaseDays),
-        ...directPacing, testMode, testPhone: TEST_PHONE, createdAt: Date.now() });
+        ...directPacing, manualReplies, testMode, testPhone: TEST_PHONE, createdAt: Date.now() });
     } catch (error) {
       if (run === draftRunRef.current) showToast(error.response?.data?.error || error.message || 'No se pudieron preparar los borradores. No se envió nada.', 'error');
     } finally { if (run === draftRunRef.current) setDrafting(false); }
@@ -2267,7 +2267,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         generationMode: 'instruction', instruction: directInstruction.trim() || 'Revisar los textos guardados y completar sus ofertas antes de autorizar.', excluded: [],
         sendingProvider: selectedMethod.provider, sendingChannelId: selectedMethod.channelId,
         sendingLabel: selectedMethod.label, audienceLabel: frequencyAudience ? 'Clientes seleccionados por frecuencia de compra' : purchaseAgeLabel(purchaseDays),
-        ...directPacing, testMode: false, testPhone: '', createdAt: Date.now() });
+        ...directPacing, manualReplies, testMode: false, testPhone: '', createdAt: Date.now() });
       showToast('Borradores recuperados. Completa las ofertas y revisa cada mensaje; no se ha enviado nada.');
     } catch (error) {
       if (run === draftRunRef.current) showToast(error.message || 'No se pudieron recuperar los borradores.', 'error');
@@ -2343,6 +2343,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       sendingLabel: selectedMethod.label,
       audienceLabel: frequencyAudience ? 'Clientes seleccionados por frecuencia de compra' : purchaseAgeLabel(purchaseDays),
       ...directPacing,
+      manualReplies: isDirect && manualReplies,
       testMode,
       testPhone: TEST_PHONE,
       createdAt: Date.now(),
@@ -2406,7 +2407,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         sendingChannelId: reviewPlan.sendingChannelId,
         pacingSettings: { intervalSeconds: Number(reviewPlan.intervalSeconds), batchSize: Number(reviewPlan.batchSize), batchPauseSeconds: Number(reviewPlan.batchPauseSeconds) },
         ...(scheduledAt ? { scheduledFor: scheduledAt } : {}),
-        ...(approval ? { generationMode: 'instruction', instruction: reviewPlan.instruction, manualReplies } : {}),
+        ...(direct && reviewPlan.manualReplies ? { manualReplies: true } : {}),
+        ...(approval ? { generationMode: 'instruction', instruction: reviewPlan.instruction } : {}),
         ...(repurchase ? { purpose: 'repurchase' } : {}),
       });
       campaignId = created.data.campaign.id;
@@ -2799,6 +2801,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 style={{ width: 150, padding: 8, background: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 6 }} />
             </label>)}
           </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <input type="checkbox" checked={manualReplies} disabled={sending || drafting || !!reviewPlan}
+              onChange={event => setManualReplies(event.target.checked)} />
+            Dejar los chats en modo manual antes de enviar
+          </label>
           </>}
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
             Inicio programado (opcional, hora de Chile)
@@ -3242,7 +3249,6 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             placeholder="Ofrece reposición para mañana a particulares según cuándo y cuánto compran. Incluye aceitunas y trata de otra forma a quienes compraron una sola vez. Indica aquí los precios, cantidades disponibles y exclusiones."
             style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: 12, borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, font: 'inherit', fontSize: 13, lineHeight: 1.5 }} />
           </>}
-          <label style={{ display: 'block', marginTop: 10 }}><input type="checkbox" checked={manualReplies} disabled={sending || drafting || !!reviewPlan} onChange={event => setManualReplies(event.target.checked)} /> Contestar personalmente hasta reactivar la IA en cada chat</label>
           <div style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}>Preparar borradores no envía mensajes. Se evalúa solamente el público seleccionado. Los precios y compromisos deben revisarse antes de autorizar.</div>
           {!isFrequency && !repurchase && <details style={{ marginTop: 12, color: colors.textSecondary, fontSize: 12 }}>
             <summary>Recuperar borradores de promoción guardados</summary>
@@ -3533,6 +3539,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     {reviewPlan.sendingLabel}
                     {reviewPlan.audienceLabel && <div style={{ marginTop: 4 }}>Destinatarios: {reviewPlan.audienceLabel}</div>}
                     {scheduledFor && <div style={{ marginTop: 4 }}>Inicio programado: {scheduleLabel} · Hora de Chile</div>}
+                    {reviewPlan.manualReplies && <div style={{ marginTop: 4 }}>Los chats quedarán en modo manual hasta que reactives la IA en cada uno.</div>}
                     {reviewPlan.sendingProvider === 'evolution' && <>
                       {' · '}Lotes de {reviewPlan.batchSize}, pausa de {reviewPlan.batchPauseSeconds / 60} minutos.
                       {' '}Tiempo mínimo aproximado: {Math.ceil((Math.max(0, reviewPlan.entries.length - 1) * reviewPlan.intervalSeconds + Math.floor(Math.max(0, reviewPlan.entries.length - 1) / reviewPlan.batchSize) * Math.max(0, reviewPlan.batchPauseSeconds - reviewPlan.intervalSeconds)) / 60)} minutos.
