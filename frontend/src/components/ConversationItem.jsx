@@ -9,6 +9,7 @@ export default function ConversationItem({ conversation, drafts, selected, onCli
   const { contact_name, phone_number, last_message, last_message_at, unread_count, agent_mode } = conversation;
 
   const timeAgoStr = timeAgo(last_message_at);
+  const previewMessage = last_message?.replace(/^(📷 Imagen|🎤 Audio) de WhatsApp \(archivo no disponible\)$/, '$1 de WhatsApp');
 
   // Si el nombre es genérico, mostrar el teléfono como identificador principal
   const isDefaultName = !contact_name || contact_name === 'Cliente' || contact_name === phone_number;
@@ -126,7 +127,7 @@ export default function ConversationItem({ conversation, drafts, selected, onCli
             {draft ? <strong style={{ color: colors.red, flexShrink: 0 }}>Borrador:</strong> : agent_mode === 'ai' && last_message && (
               <Bot size={10} color={colors.green} style={{ flexShrink: 0, opacity: 0.8 }} />
             )}
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{draft || last_message || 'Sin mensajes'}</span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{draft || previewMessage || 'Sin mensajes'}</span>
           </span>
           {unread_count > 0 && (
             <span style={{
