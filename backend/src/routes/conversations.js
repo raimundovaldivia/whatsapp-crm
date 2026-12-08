@@ -1571,7 +1571,8 @@ router.get('/media/:mediaRef', async (req, res) => {
     try {
       const decoded = Buffer.from(ref.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
       // Validar que la decodificación produjo algo coherente
-      if (decoded.startsWith('https://') || decoded.startsWith('evolution:') || /^[\w.\-]+$/.test(decoded)) {
+      if (decoded.startsWith('https://') || decoded.startsWith('evolution:') ||
+          /^resel-history:\d+:[\w-]{8,128}$/.test(decoded) || /^[\w.\-]+$/.test(decoded)) {
         ref = decoded;
       }
     } catch (_) {}
@@ -1586,6 +1587,7 @@ router.get('/media/:mediaRef', async (req, res) => {
     let data, contentType;
     if (stored) ({ data, content_type: contentType } = stored);
     else if (cached) ({ data, contentType } = cached);
+    else if (ref.startsWith('resel-history:')) return res.status(404).json({ error: 'Media no disponible' });
     else if (ref.startsWith('evolution:')) {
       ({ data, contentType } = await require('../services/evolution-whatsapp').downloadMediaReference(req.orgId, ref));
       mediaCache.set(cacheKey, data, contentType);
