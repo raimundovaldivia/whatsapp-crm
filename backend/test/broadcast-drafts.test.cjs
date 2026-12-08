@@ -201,6 +201,35 @@ test('invalid inputs and malformed AI outputs fail closed', async () => {
   await assert.rejects(drafts.generateDrafts(7, { instruction: 'Reponer huevos mañana', phones: ['56911111111'] }, { messages: { create: async () => ({ content: [] }) } }), /incompleto/);
 });
 
+test('campaign offers are validated before drafting and attached to each eligible chat', async () => {
+  const { drafts, database } = setup();
+  database.getProducts = async () => [{ id: 14, title: 'Caja Jumbo 100', unit_cost: 18000, min_margin_pct: 10 }];
+  const offer = { product_id: '14', offer_price: 27500, expires_at: '2099-12-08T15:00', scope: { cap_units: 2 } };
+  const body = { instruction: 'Presenta las ofertas configuradas.', phones: ['56911111111', '56911111112'], campaignOffers: [offer] };
+  let calls = 0;
+  const ai = { messages: { create: async request => {
+    calls++;
+    assert.deepEqual(JSON.parse(request.messages[0].content).ofertasConfiguradas, [{
+      producto: 'Caja Jumbo 100', precioPorUnidad: 27500, venceHoraChile: '2099-12-08T15:00', topePorCliente: 2,
+    }]);
+    return { content: [{ type: 'tool_use', name: 'customer_draft', input: {
+      decision: 'draft', reason: 'Oferta configurada', message: '¿Te interesa la caja Jumbo de 100 por $27.500?',
+      offers: [{ product_id: '14', offer_price: 1 }],
+    } }] };
+  } } };
+  await assert.rejects(drafts.generateDrafts(7, { ...body, campaignOffers: [{ ...offer, offer_price: 1 }] }, ai), /margen/);
+  await assert.rejects(drafts.generateDrafts(7, { ...body, campaignOffers: [offer, offer] }, ai), /una por producto/);
+  assert.equal(calls, 0);
+  const result = await drafts.generateDrafts(7, body, ai);
+  assert.equal(calls, 2);
+  result.drafts.forEach((draft, index) => {
+    assert.equal(draft.offers.length, 1);
+    assert.equal(draft.offers[0].ok, true);
+    assert.equal(draft.offers[0].fields.offer_price, 27500);
+    assert.equal(draft.offers[0].fields.recipients.join(','), body.phones[index]);
+  });
+});
+
 test('purchase cycle uses distinct Chile business dates and excludes cancelled orders', () => {
   const { drafts } = setup();
   const result = drafts.purchaseSummary([

@@ -1294,6 +1294,29 @@ function FixedTextPreviewEditor({ number, value, onChange, colors }) {
   );
 }
 
+function CampaignOfferFields({ offer, number, products, excludedProducts, disabled, onChange }) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
+      <label style={{ fontSize: 12 }}>Producto
+        <select value={offer.product_id || ''} disabled={disabled} onChange={event => onChange({ product_id: event.target.value })} style={{ width: '100%' }}>
+          <option value="">Selecciona…</option>
+          {products.filter(p => String(p.id) === String(offer.product_id ?? '') || !excludedProducts.includes(String(p.id))).map(product => <option key={product.id} value={String(product.id)}>{product.title}</option>)}
+        </select>
+      </label>
+      <label style={{ fontSize: 12 }}>Precio por unidad ($)
+        <input type="number" min="1" step="1" disabled={disabled} value={offer.offer_price ?? ''} onChange={event => onChange({ offer_price: event.target.value === '' ? null : Number(event.target.value) })} style={{ width: '100%' }} />
+      </label>
+      <label style={{ fontSize: 12 }}>Vence
+        <input type="datetime-local" step="1" aria-label={`Vencimiento de oferta ${number} (hora de Chile)`} disabled={disabled} value={offerExpiryInput(offer.expires_at)} onChange={event => onChange({ expires_at: event.target.value || null })} style={{ width: '100%' }} />
+        <span style={{ fontSize: 10 }}>Fecha y hora de Chile</span>
+      </label>
+      <label style={{ fontSize: 12 }}>Tope por cliente (vacío = sin tope)
+        <input type="number" min="1" step="1" disabled={disabled} value={offer.scope?.cap_units ?? ''} onChange={event => onChange({ scope: event.target.value ? { cap_units: Number(event.target.value) } : 'all_units' })} style={{ width: '100%' }} />
+      </label>
+    </div>
+  );
+}
+
 export function BroadcastPanel({ colors, testPhone, parentTemplates = [], frequencyAudience = null, repurchase = false, onBack = null }) {
   const [contacts,       setContacts]       = useState([]);
   const [sources,        setSources]        = useState(null);
@@ -1339,13 +1362,16 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [directMode, setDirectMode] = useState(frequencyAudience && !repurchase ? 'frequency' : 'instruction');
   const [manualReplies, setManualReplies] = useState(false);
   const [directInstruction, setDirectInstruction] = useState(frequencyAudience ? 'Redacta un seguimiento breve y cercano para consultar si necesita reponer su pedido. Usa su historial sin afirmar que ya se le acabó el producto ni inventar precios, descuentos, disponibilidad o fechas de entrega.' : '');
+  const [campaignOffers, setCampaignOffers] = useState([]);
   const [drafting, setDrafting] = useState(false);
   const [draftProgress, setDraftProgress] = useState({ done: 0, total: 0 });
   const [draftReport, setDraftReport] = useState(null);
   const draftRunRef = useRef(0);
   const isDirect = sendingMethodKey.startsWith('evolution:');
   const isFrequency = isDirect && directMode === 'frequency';
-  const messageReady = isDirect ? isFrequency || directInstruction.trim().length >= 10 : !!selTpl;
+  const canConfigureOffers = isDirect && !isFrequency && !repurchase;
+  const messageReady = isDirect ? isFrequency || directInstruction.trim().length >= 10
+    || (canConfigureOffers && campaignOffers.length > 0) : !!selTpl;
   const [waitSeconds, setWaitSeconds] = useState(0);
   const selectedMethod = sendingMethods.find(m => (m.channelId ? `evolution:${m.channelId}` : 'kapso') === sendingMethodKey);
   const loadSendingMethods = useCallback(async (background = false) => {
@@ -1401,8 +1427,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     } finally { setOfferProductsLoading(false); }
   }
   useEffect(() => {
-    if (reviewPlan?.sendingProvider === 'evolution') loadOfferProducts();
-  }, [reviewPlan?.sendingProvider]);
+    if (canConfigureOffers || reviewPlan?.sendingProvider === 'evolution') loadOfferProducts();
+  }, [canConfigureOffers, reviewPlan?.sendingProvider]);
   // Valida en tiempo real las ofertas del mensaje que se está revisando (mismas reglas que el envío).
   useEffect(() => {
     if (!reviewNeedsCheck) return undefined;
@@ -2203,7 +2229,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     if (selectedCount > 5000) { showToast('Acota la selección a un máximo de 5.000 clientes para revisar sus borradores.', 'error'); return; }
     const run = ++draftRunRef.current;
     const chosen = testMode ? audience.slice(0, 1) : [...audience];
-    const instruction = isFrequency ? FREQUENCY_FOLLOWUP_INSTRUCTION : directInstruction.trim();
+    const instruction = isFrequency ? FREQUENCY_FOLLOWUP_INSTRUCTION : (directInstruction.trim() || 'Presenta las ofertas configuradas y pregunta si quiere hacer un pedido.');
     setDrafting(true);
     setDraftProgress({ done: 0, total: chosen.length });
     setDraftReport(null);
@@ -2214,7 +2240,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       for (let i = 0; i < chosen.length; i += batchSize) {
         const phones = chosen.slice(i, i + batchSize).map(contact => contact.phone);
         const { data } = await api.post('/reengagement/generate', isFrequency ? frequencyDraftRequest(phones) : {
-          instruction, phones, audienceType, ...(repurchase ? { contextSource: 'repurchase_ai' } : {}),
+          instruction, phones, audienceType, ...(canConfigureOffers ? { campaignOffers } : {}), ...(repurchase ? { contextSource: 'repurchase_ai' } : {}),
         }, { timeout: 180000 });
         if (run !== draftRunRef.current) return;
         drafts.push(...validateDraftBatch(data.drafts, phones));
@@ -2976,6 +3002,39 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           <Zap size={14} /> Secuencia
         </button>}
 
+        {canConfigureOffers && (
+          <fieldset disabled={sending || drafting || !!reviewPlan} style={{ margin: '6px 0', flex: '1 0 100%', boxSizing: 'border-box', minWidth: 0, border: `1px solid ${colors.border}`, borderRadius: 8 }}>
+            <legend>Ofertas para esta campaña</legend>
+            <p style={{ fontSize: 12, color: colors.textSecondary }}>Se incluyen en cada borrador y quedan vinculadas al chat al enviar.</p>
+            {offerProductsLoading && <p role="status">Cargando productos…</p>}
+            {offerProductsError && <p role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}
+            {campaignOffers.map((offer, index) => {
+              const product = offerProducts.find(p => String(p.id) === offer.product_id);
+              const updateOffer = patch => setCampaignOffers(current => current.map((item, k) => k === index
+                ? { ...item, ...patch, ...(('product_id' in patch || 'offer_price' in patch) ? { margin_confirmed: false } : {}) }
+                : item));
+              return (
+                <div key={index} style={{ marginBottom: 12 }}>
+                  <CampaignOfferFields offer={offer} number={index + 1} products={offerProducts}
+                    excludedProducts={campaignOffers.filter((_, k) => k !== index).map(item => item.product_id)}
+                    onChange={updateOffer} />
+                  {product && (product.unit_cost == null || product.min_margin_pct == null) && (
+                    <label style={{ display: 'block', fontSize: 12, marginTop: 6 }}>
+                      <input type="checkbox" checked={offer.margin_confirmed} onChange={event => updateOffer({ margin_confirmed: event.target.checked })} />
+                      Confirmo el margen de este producto
+                    </label>
+                  )}
+                  <button type="button" onClick={() => setCampaignOffers(current => current.filter((_, k) => k !== index))}>Quitar oferta</button>
+                </div>
+              );
+            })}
+            <button type="button" disabled={!offerProducts.length || campaignOffers.length >= MAX_OFFERS_PER_RECIPIENT}
+              onClick={() => setCampaignOffers(current => [...current, { product_id: '', offer_price: null, expires_at: null, scope: 'all_units', margin_confirmed: false }])}>
+              Agregar oferta
+            </button>
+          </fieldset>
+        )}
+
         {/* Test mode */}
         {!repurchase && <button onClick={() => setTestMode(t => !t)} style={{
           padding: '6px 10px', borderRadius: '7px', border: `1px solid ${testMode ? colors.yellow + '66' : colors.border}`,
@@ -3244,10 +3303,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           </select>
         </label>
           {isFrequency ? <p style={{ fontSize: 13, color: colors.textSecondary, lineHeight: 1.6 }}>Prepara mensajes breves y conversacionales, con saludos y cierres variados para cada cliente. Conserva los productos, presentaciones y cantidades de la última compra. La frecuencia solo adapta la pregunta, sin suponer gustos, consumo ni necesidad de reponer. Si faltan datos, se excluye el borrador para revisión. No necesitas escribir una instrucción.</p> : <>
-          <p style={{ fontSize: 12, color: colors.textSecondary }}>{repurchase ? 'La IA prepara un mensaje por cliente usando su última entrega de huevos y su conversación. Revisa los borradores antes de autorizar.' : 'Explica qué quieres lograr, las ofertas y a quiénes excluir. La IA revisará las compras y conversaciones para redactar un borrador por cliente. Tú revisas y autorizas los mensajes antes de enviarlos.'}</p>
+          <p style={{ fontSize: 12, color: colors.textSecondary }}>{repurchase ? 'La IA prepara un mensaje por cliente usando su última entrega de huevos y su conversación. Revisa los borradores antes de autorizar.' : 'Indica qué quieres lograr, cuándo se puede despachar y a quiénes excluir. Puedes revisar cada mensaje antes de autorizarlo.'}</p>
           <textarea id="evolution-instruction" aria-label="Instrucción para redactar mensajes" value={directInstruction} readOnly={repurchase} maxLength={6000}
             disabled={sending || drafting || !!reviewPlan} onChange={event => setDirectInstruction(event.target.value)} rows={5}
-            placeholder="Ofrece reposición para mañana a particulares según cuándo y cuánto compran. Incluye aceitunas y trata de otra forma a quienes compraron una sola vez. Indica aquí los precios, cantidades disponibles y exclusiones."
+            placeholder="Ofrece despacho para mañana y pide que respondan indicando qué caja quieren."
             style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: 12, borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, font: 'inherit', fontSize: 13, lineHeight: 1.5 }} />
           </>}
           <div style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}>Preparar borradores no envía mensajes. Se evalúa solamente el público seleccionado. Los precios y compromisos deben revisarse antes de autorizar.</div>
@@ -3632,24 +3691,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                           <span style={{ fontSize: 12, color: colors.textSecondary }}>Oferta {k + 1}</span>
                           <button type="button" disabled={sending} onClick={() => removeEntryOffer(idx, k)} style={{ fontSize: 12 }}>Quitar</button>
                         </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
-                          <label style={{ fontSize: 12 }}>Producto
-                            <select value={offer.product_id || ''} disabled={sending} onChange={event => updateEntryOffer(idx, k, { product_id: event.target.value })} style={{ width: '100%' }}>
-                              <option value="">Selecciona…</option>
-                              {offerProducts.filter(p => String(p.id) === String(offer.product_id ?? '') || !usedElsewhere.includes(String(p.id))).map(product => <option key={product.id} value={String(product.id)}>{product.title}</option>)}
-                            </select>
-                          </label>
-                          <label style={{ fontSize: 12 }}>Precio por unidad ($)
-                            <input type="number" min="1" step="1" disabled={sending} value={offer.offer_price ?? ''} onChange={event => updateEntryOffer(idx, k, { offer_price: event.target.value === '' ? null : Number(event.target.value) })} style={{ width: '100%' }} />
-                          </label>
-                          <label style={{ fontSize: 12 }}>Vence
-                            <input type="datetime-local" step="1" aria-label={`Vencimiento de oferta ${k + 1} (hora de Chile)`} disabled={sending} value={offerExpiryInput(offer.expires_at)} onChange={event => updateEntryOffer(idx, k, { expires_at: event.target.value || null })} style={{ width: '100%' }} />
-                            <span style={{ fontSize: 10 }}>Fecha y hora de Chile</span>
-                          </label>
-                          <label style={{ fontSize: 12 }}>Tope de unidades (vacío = todas)
-                            <input type="number" min="1" step="1" disabled={sending} value={offer.scope?.cap_units ?? ''} onChange={event => updateEntryOffer(idx, k, { scope: event.target.value ? { cap_units: Number(event.target.value) } : 'all_units' })} style={{ width: '100%' }} />
-                          </label>
-                        </div>
+                        <CampaignOfferFields offer={offer} number={k + 1} products={offerProducts}
+                          excludedProducts={usedElsewhere} disabled={sending} onChange={patch => updateEntryOffer(idx, k, patch)} />
                         {(check?.warnings || []).some(w => w.includes('margen')) && (
                           <label style={{ fontSize: 12, display: 'flex', gap: 6, marginTop: 8 }}>
                             <input type="checkbox" checked={offer.margin_confirmed === true} disabled={sending} onChange={event => updateEntryOffer(idx, k, { margin_confirmed: event.target.checked })} />
