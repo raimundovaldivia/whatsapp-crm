@@ -14,6 +14,7 @@ const express     = require('express');
 const router      = express.Router();
 const db          = require('../db/database');
 const { getPool } = require('../db/database');
+const { installmentTotal, transferAmount } = require('../services/order-installments');
 const shopifyApi  = require('../services/shopify-api');
 const collection  = require('../services/payment-collection');
 const { paymentBreakdown } = require('../utils/payment-breakdown');
@@ -1295,6 +1296,10 @@ router.patch('/history-payment', async (req, res) => {
     const total = Math.round(Number(order.total_price) || 0);
     if (total <= 0) throw Object.assign(new Error('El pedido no tiene un total válido'), { status: 400 });
     const amounts = paymentBreakdown(paymentMethod, total, paymentCashAmount, paymentTransferAmount);
+    const installments = await installmentTotal(client, req.orgId, source, key);
+    if (installments && (paymentMethod !== order.payment_method || amounts.transfer !== transferAmount(order))) {
+      throw Object.assign(new Error('El pedido tiene abonos. Registra el saldo desde Pagos para elegir otro medio.'), { status: 409 });
+    }
     const result = source === 'shopify'
       ? await client.query(
           `UPDATE shopify_orders
@@ -1319,7 +1324,7 @@ router.patch('/history-payment', async (req, res) => {
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     console.error('[Orders/history-payment]', err.message);
-    res.status(err.status === 400 ? 400 : 500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   } finally {
     client.release();
   }

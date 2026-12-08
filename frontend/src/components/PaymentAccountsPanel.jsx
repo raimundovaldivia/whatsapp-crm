@@ -54,6 +54,7 @@ function canSendReminder(order) {
 }
 
 function paymentDescription(order) {
+  if (order.installments?.length) return `el saldo de ${CLP(order.balance)} por transferencia`;
   if (order.payment_method === 'mixto') {
     return `${CLP(order.cash_amount)} en efectivo y ${CLP(order.transfer_amount)} por transferencia`;
   }
@@ -63,7 +64,7 @@ function paymentDescription(order) {
 function evidenceLabel(order) {
   const evidence = order?.evidence;
   if (order?.payment_method === 'efectivo') return { text:'Efectivo registrado', color:'#22c55e' };
-  if (order?.payment_method === 'mixto' && !evidence?.bank_movement_id && evidence?.voucher_status !== 'verified') {
+  if (order?.payment_method === 'mixto' && !order.paid && !evidence?.bank_movement_id && evidence?.voucher_status !== 'verified') {
     return { text:'Mixto · transferencia pendiente', color:'#f59e0b' };
   }
   if (evidence?.bank_movement_id && evidence?.voucher_id) return { text:'Voucher + cartola', color:'#22c55e' };
@@ -109,6 +110,9 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
   const [sendingReminders, setSendingReminders] = useState(false);
   const [reminderResults, setReminderResults] = useState(null);
   const reminderDialogRef = useRef(null);
+  const installmentDialogRef = useRef(null);
+  const [installment, setInstallment] = useState(null);
+  const [installmentError, setInstallmentError] = useState('');
   const busy = savingPayment !== null || sendingReminders;
 
   const closeVoucher = useCallback(() => {
@@ -361,13 +365,61 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
       onClick={() => onOpenConversation(order.conversation_id, name, phone, order.label)}>Ver chat</button>
   );
 
+  const openInstallment = order => {
+    setInstallment({ order, amount: '', method: 'transferencia', requestId: crypto.randomUUID() });
+    setInstallmentError('');
+    installmentDialogRef.current.showModal();
+  };
+
+  const updateInstallment = change => {
+    setInstallment(previous => ({ ...previous, ...change, requestId: crypto.randomUUID() }));
+    setInstallmentError('');
+  };
+
+  const saveInstallment = async event => {
+    event.preventDefault();
+    if (!installment || paymentRequestRef.current || loading) return;
+    const { order, amount, method, requestId } = installment;
+    const sessionToken = authSession.token;
+    const pesos = Number(amount);
+    if (!/^[1-9][0-9]*$/.test(amount) || !Number.isSafeInteger(pesos) || pesos > order.balance) {
+      setInstallmentError(`Ingresa un monto entre $1 y ${CLP(order.balance)}.`);
+      return;
+    }
+    paymentRequestRef.current = true;
+    setSavingPayment(new Set([orderKey(order)]));
+    setInstallmentError('');
+    setPaymentNotice('');
+    try {
+      const { data: result } = await api.post('/payment-proofs/accounts/installments', {
+        source: order.source, id: order.id, amount: pesos, method, requestId,
+      });
+      if (!authSession.isCurrent(sessionToken)) return;
+      installmentDialogRef.current.close();
+      setPaymentNotice(result.paid
+        ? `El pedido ${order.label} quedó pagado.`
+        : `Abono de ${CLP(pesos)} registrado en ${order.label}.`);
+      await load();
+    } catch (err) {
+      setInstallmentError(err.response?.data?.error || 'No se pudo confirmar el abono. Puedes reintentar.');
+      if (err.response?.status === 409) await load();
+    } finally {
+      paymentRequestRef.current = false;
+      setSavingPayment(null);
+    }
+  };
+
   const orderPaymentAction = order => {
     const status = paymentStatus(order);
     if (status === 'paid') {
       return <span style={{ color:colors.success, whiteSpace:'nowrap' }}>✓ Pagado</span>;
     }
     if (status === 'closed') return <span style={{ color:colors.textSecondary }}>Anulado o reembolsado</span>;
-    return <button
+    const canInstallment = Array.isArray(order.installments) && ['transferencia', 'mixto'].includes(order.payment_method) && order.balance > 0;
+    return <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
+      {canInstallment && <button type="button" disabled={busy || loading} style={inputStyle}
+        onClick={() => openInstallment(order)}>Registrar abono</button>}
+      <button
       type="button"
       disabled={busy}
       onClick={() => {
@@ -376,7 +428,8 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
         }
       }}
       style={{ ...inputStyle, color:colors.green, borderColor:colors.green, cursor:savingPayment ? 'default' : 'pointer', whiteSpace:'nowrap' }}
-    >{savingPayment?.has(orderKey(order)) ? 'Guardando…' : 'Marcar pagado'}</button>;
+      >{savingPayment?.has(orderKey(order)) ? 'Guardando…' : 'Marcar pagado'}</button>
+    </div>;
   };
 
   const card = (label, value, color, hint) => (
@@ -559,6 +612,12 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
                   {orderCheckbox(order)}
                   <CircleDollarSign size={16} color={order.paid ? colors.success : colors.amber} />
                   <div style={{ flex:'1 1 220px' }}><strong className="payment-accounts__name" style={{ color:colors.textPrimary }}>{order.label}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
+                  {!!order.installments?.length && <details className="payment-accounts__detail" style={{ color:colors.textSecondary }}>
+                    <summary>Abonado {CLP(order.installments.reduce((sum, payment) => sum + payment.amount, 0))}</summary>
+                    <ul>{order.installments.map(payment => <li key={payment.id}>
+                      {fmtDate(payment.date)} · {CLP(payment.amount)} · {payment.method}
+                    </li>)}</ul>
+                  </details>}
                   <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>
                   {order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
                   <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
@@ -573,6 +632,33 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
         })}
       </div>}
 
+      <dialog ref={installmentDialogRef} className="payment-accounts__confirm" aria-labelledby="payment-installment-title"
+        style={{ background:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}
+        onCancel={event => { if (paymentRequestRef.current) event.preventDefault(); }}>
+        {installment && <form onSubmit={saveInstallment}>
+          <h3 id="payment-installment-title">Registrar abono en {installment.order.label}</h3>
+          <p>Saldo pendiente <strong>{CLP(installment.order.balance)}</strong></p>
+          <label style={{ display:'block', marginBottom:12 }}>Monto en pesos
+            <input type="text" inputMode="numeric" pattern="[1-9][0-9]*" required autoFocus disabled={busy}
+              style={{ ...inputStyle, display:'block', marginTop:4 }} value={installment.amount}
+              onChange={event => updateInstallment({ amount:event.target.value })} />
+          </label>
+          <label style={{ display:'block' }}>Medio de pago
+            <select style={{ ...inputStyle, display:'block', marginTop:4 }} disabled={busy} value={installment.method}
+              onChange={event => updateInstallment({ method:event.target.value })}>
+              <option value="transferencia">Transferencia</option>
+              <option value="efectivo">Efectivo</option>
+            </select>
+          </label>
+          {installmentError && <p role="alert">{installmentError}</p>}
+          <div className="payment-accounts__confirm-actions">
+            <button type="button" style={inputStyle} disabled={busy} onClick={() => installmentDialogRef.current.close()}>Cancelar</button>
+            <button type="submit" style={{ ...inputStyle, color:colors.green, borderColor:colors.green }} disabled={busy}>
+              {busy ? 'Guardando…' : 'Guardar abono'}
+            </button>
+          </div>
+        </form>}
+      </dialog>
       <dialog ref={batchDialogRef} className="payment-accounts__confirm" aria-labelledby="payment-accounts-confirm-title"
         style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
         <h3 id="payment-accounts-confirm-title">Confirmar pagos</h3>

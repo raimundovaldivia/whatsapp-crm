@@ -11,6 +11,7 @@ const router        = express.Router();
 const db            = require('../db/database');
 const { getPaymentProofMedia } = require('../services/payment-proof-media');
 const paymentAccounts = require('../services/payment-accounts');
+const { recordInstallment } = require('../services/order-installments');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 router.use(requireAuth);
@@ -35,10 +36,21 @@ router.get('/accounts', async (req, res) => {
   }
 });
 
+router.post('/accounts/installments', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
+  try {
+    const result = await recordInstallment(db.getPool(), req.orgId, req.userId, req.body);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    if (!err.status) console.error('[Payments/installments]', err.message);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo registrar el abono.' });
+  }
+});
+
 // ── GET /api/payment-proofs/:id/image ───────────────────────────────
 // Descarga y retransmite la imagen desde WhatsApp/Kapso. Los comprobantes
 // nuevos guardan la URL directa firmada que llega en el webhook; los antiguos
 // pueden guardar un media ID. El proxy debe aceptar ambos formatos.
+
 router.get('/:id/image', async (req, res) => {
   try {
     const proofs = await db.getPaymentProofs(req.orgId);
@@ -74,7 +86,7 @@ router.patch('/:id', requireRole('owner', 'admin', 'supervisor'), async (req, re
 
     res.json({ proof });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 

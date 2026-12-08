@@ -190,7 +190,7 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001;
 let eggRepurchaseTimer;
 
-const { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn } = require('./db/setup');
+const { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments } = require('./db/setup');
 
 require('./services/database-startup').prepareDatabase(setupDatabase, process.env, () =>
   ensureDispatchAddressColumns(require('./db/database').getPool())
@@ -201,6 +201,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureWebOrderNoticeWordings(pool);
   await ensureOrderNoticeLanes(pool);
   await ensureCollectionHoldColumns(pool);
+  await ensureOrderInstallments(pool);
   await ensureRepurchaseIntervalColumn(pool);
   await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'ad-quote-follow-up.sql'), 'utf8'));
   await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'resel-mailbox.sql'), 'utf8'));

@@ -21,6 +21,7 @@
 
 const db = require('../db/database');
 const { getPool } = require('../db/database');
+const { installmentTotal, transferAmount, transferBalanceSQL } = require('./order-installments');
 const { parseSantanderStatement, movementKey } = require('./bank-statement');
 
 const AMOUNT_TOLERANCE = 1;      // pesos
@@ -75,7 +76,9 @@ async function getUnpaidOrders(orgId) {
   const [bot, shop] = await Promise.all([
     pool.query(
       `SELECT o.id::text AS id, 'bot' AS source, '#DR-' || o.id AS label, o.status, o.customer_name, o.customer_phone AS phone,
-              CASE WHEN o.payment_method = 'mixto' THEN o.payment_transfer_amount ELSE o.total_price::numeric END AS total_price,
+              ${transferBalanceSQL('o', 'bot')} AS total_price,
+              EXISTS (SELECT 1 FROM order_installments i WHERE i.organization_id=o.organization_id
+                      AND i.source='bot' AND i.order_id=o.id::text AND i.method='transferencia') AS has_manual_transfer,
               o.created_at, COALESCE(o.updated_at, o.created_at) AS touched_at, o.payment_method, c.contact_name
          FROM orders o LEFT JOIN conversations c ON c.id = o.conversation_id
         WHERE o.organization_id = $1 AND o.status NOT IN ('paid', 'cancelled')
@@ -85,17 +88,19 @@ async function getUnpaidOrders(orgId) {
     pool.query(
       `SELECT shopify_order_id AS id, 'shopify' AS source, COALESCE(shopify_name, '#' || shopify_order_id) AS label,
               crm_status AS status, customer_name, customer_phone AS phone,
-              CASE WHEN payment_method = 'mixto' THEN payment_transfer_amount ELSE total_price::numeric END AS total_price,
+              ${transferBalanceSQL('s', 'shopify')} AS total_price,
+              EXISTS (SELECT 1 FROM order_installments i WHERE i.organization_id=s.organization_id
+                      AND i.source='shopify' AND i.order_id=s.shopify_order_id::text AND i.method='transferencia') AS has_manual_transfer,
               COALESCE(shopify_created_at, synced_at) AS created_at, COALESCE(shopify_created_at, synced_at) AS touched_at,
               payment_method, NULL AS contact_name
-         FROM shopify_orders
+         FROM shopify_orders s
         WHERE organization_id = $1 AND UPPER(COALESCE(financial_status, '')) <> 'PAID'
           AND COALESCE(crm_status, '') <> 'cancelled'
           AND COALESCE(total_price::numeric, 0) > 0
           AND COALESCE(shopify_created_at, synced_at) > NOW() - INTERVAL '120 days'`,
       [orgId]),
   ]);
-  return [...bot.rows, ...shop.rows].map(o => ({
+  return [...bot.rows, ...shop.rows].filter(o => Number(o.total_price) > 0).map(o => ({
     ...o,
     total: Math.round(parseFloat(o.total_price) || 0),
     customer_name: o.customer_name && !/^(cliente|sin nombre)$/i.test(o.customer_name.trim()) ? o.customer_name : (o.contact_name || o.customer_name || ''),
@@ -371,10 +376,32 @@ async function confirm(orgId, movementId, orders, userId, note = null, options =
     const matched = [];
     const contacts = [];
     const selectedOrderRecords = [];
+    let hasInstallments = false;
+    const remainingTransfer = async (order, source, id) => {
+      const credits = await installmentTotal(client, orgId, source, id);
+      if (credits > 0) {
+        hasInstallments = true;
+        const financial = String(source === 'bot' ? order.status : order.financial_status).toLowerCase();
+        const delivery = source === 'bot' ? order.status : order.crm_status;
+        if (['paid', 'payment_received', 'voided', 'refunded'].includes(financial)
+            || ['cancelled', 'cancelado'].includes(delivery) || credits >= transferAmount(order)) {
+          throw Object.assign(new Error('El pedido con abonos ya está liquidado o cerrado.'), { status: 409 });
+        }
+        if (options.automatic) {
+          const { rows } = await client.query(
+            "SELECT 1 FROM order_installments WHERE organization_id=$1 AND source=$2 AND order_id=$3 AND method='transferencia' LIMIT 1",
+            [orgId, source, String(id)]
+          );
+          if (rows.length) throw Object.assign(new Error('Este pedido tiene transferencias registradas manualmente.'), { status: 409 });
+        }
+      }
+      return Math.max(0, transferAmount(order) - credits);
+    };
     for (const o of orders) {
       if (o.source === 'bot') {
-        const { rows: [prev] } = await client.query(`SELECT status, payment_method, customer_phone, customer_name, total_price, created_at FROM orders WHERE id = $1 AND organization_id = $2 FOR UPDATE`, [parseInt(o.id), orgId]);
+        const { rows: [prev] } = await client.query(`SELECT status, payment_method, payment_cash_amount, payment_transfer_amount, customer_phone, customer_name, total_price, created_at FROM orders WHERE id = $1 AND organization_id = $2 FOR UPDATE`, [parseInt(o.id), orgId]);
         if (!prev) throw Object.assign(new Error(`Pedido #DR-${o.id} no encontrado`), { status: 404 });
+        const remaining = await remainingTransfer(prev, 'bot', o.id);
         await client.query(
           `UPDATE orders SET status = 'paid', payment_method = CASE WHEN payment_method = 'mixto' THEN 'mixto' ELSE 'transferencia' END, payment_marked_at = NOW(), updated_at = NOW(),
                   notes = COALESCE(notes, '') || $3
@@ -382,16 +409,23 @@ async function confirm(orgId, movementId, orders, userId, note = null, options =
           [parseInt(o.id), orgId, `\n[conciliación] Pagado con transferencia ${mov.date.toISOString?.().slice(0, 10) || mov.date} $${mov.amount} (${mov.payer || mov.description})`]);
         matched.push({ source: 'bot', id: String(o.id), prev_status: prev.status, prev_payment_method: prev.payment_method });
         contacts.push({ phone: prev.customer_phone, name: prev.customer_name });
-        selectedOrderRecords.push({ source: 'bot', id: String(o.id), phone: prev.customer_phone, customer_name: prev.customer_name, total: Math.round(Number(prev.total_price) || 0), created_at: prev.created_at });
+        selectedOrderRecords.push({ source: 'bot', id: String(o.id), phone: prev.customer_phone, customer_name: prev.customer_name, total: remaining, created_at: prev.created_at });
       } else if (o.source === 'shopify') {
-        const { rows: [prev] } = await client.query(`SELECT financial_status, payment_method, customer_phone, customer_name, total_price, COALESCE(shopify_created_at, synced_at) AS created_at FROM shopify_orders WHERE shopify_order_id = $1 AND organization_id = $2 FOR UPDATE`, [String(o.id), orgId]);
+        const { rows: [prev] } = await client.query(`SELECT financial_status, crm_status, payment_method, payment_cash_amount, payment_transfer_amount, customer_phone, customer_name, total_price, COALESCE(shopify_created_at, synced_at) AS created_at FROM shopify_orders WHERE shopify_order_id = $1 AND organization_id = $2 FOR UPDATE`, [String(o.id), orgId]);
         if (!prev) throw Object.assign(new Error(`Pedido Shopify ${o.id} no encontrado`), { status: 404 });
+        const remaining = await remainingTransfer(prev, 'shopify', o.id);
         await client.query(
           `UPDATE shopify_orders SET financial_status = 'paid', payment_method = CASE WHEN payment_method = 'mixto' THEN 'mixto' ELSE 'transferencia' END, payment_marked_at = NOW()
             WHERE shopify_order_id = $1 AND organization_id = $2`, [String(o.id), orgId]);
         matched.push({ source: 'shopify', id: String(o.id), prev_status: prev.financial_status, prev_payment_method: prev.payment_method });
         contacts.push({ phone: prev.customer_phone, name: prev.customer_name });
-        selectedOrderRecords.push({ source: 'shopify', id: String(o.id), phone: prev.customer_phone, customer_name: prev.customer_name, total: Math.round(Number(prev.total_price) || 0), created_at: prev.created_at });
+        selectedOrderRecords.push({ source: 'shopify', id: String(o.id), phone: prev.customer_phone, customer_name: prev.customer_name, total: remaining, created_at: prev.created_at });
+      }
+    }
+    if (hasInstallments) {
+      const remaining = selectedOrderRecords.reduce((sum, order) => sum + order.total, 0);
+      if (Math.abs(remaining - Number(mov.amount)) > AMOUNT_TOLERANCE) {
+        throw Object.assign(new Error('El movimiento debe coincidir con el saldo restante de los pedidos con abonos.'), { status: 409 });
       }
     }
     const learned = options.automatic
@@ -417,6 +451,7 @@ async function confirm(orgId, movementId, orders, userId, note = null, options =
 
 function uniqueOrderCombination(mov, orders) {
   const eligible = orders.filter(o => {
+    if (o.has_manual_transfer) return false;
     const d = daysBetween(mov.date, o.created_at);
     return d >= -DAYS_AFTER && d <= DAYS_BEFORE;
   });

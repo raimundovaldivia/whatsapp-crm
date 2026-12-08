@@ -43,7 +43,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
-  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes] = await Promise.all([
+  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes, installmentsResult] = await Promise.all([
     pool.query(
       `WITH account_orders AS (
        SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
@@ -155,6 +155,10 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
     getPendingCharges(orgId, {}, { pool, collectionOnly: true }),
     pool.query("SELECT value FROM settings WHERE organization_id=$1 AND key='daily_collection_latest_report'", [orgId]),
     includeDeliveryRoutes ? getDeliveredRoutes(pool, orgId) : null,
+    pool.query(
+      `SELECT id, source, order_id, amount, method, created_at
+           FROM order_installments WHERE organization_id=$1 ORDER BY created_at, id`, [orgId]
+    ),
   ]);
   const collectionStates = new Map(collectionOrders.map(order => [
     `${order.source}:${order.id}`,
@@ -170,6 +174,13 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
     let matched = movement.matched_orders;
     if (typeof matched === 'string') { try { matched = JSON.parse(matched); } catch { matched = []; } }
     for (const order of Array.isArray(matched) ? matched : []) bankByOrder.set(`${order.source}:${order.id}`, movement);
+  }
+
+  const installmentsByOrder = new Map();
+  for (const row of installmentsResult.rows) {
+    const key = `${row.source}:${row.order_id}`;
+    if (!installmentsByOrder.has(key)) installmentsByOrder.set(key, []);
+    installmentsByOrder.get(key).push({ id: row.id, amount: Number(row.amount), method: row.method, date: asDate(row.created_at) });
   }
 
   const accounts = new Map();
@@ -188,7 +199,15 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
     const amount = Math.round(Number(row.total) || 0);
     const cashAmount = Math.min(amount, Math.max(0, Math.round(Number(row.cash_amount) || 0)));
     const transferAmount = Math.min(amount - cashAmount, Math.max(0, Math.round(Number(row.transfer_amount) || 0)));
-    const paidAmount = cashAmount + (transferPaid ? transferAmount : 0);
+    const installments = installmentsByOrder.get(`${row.source}:${row.id}`) || [];
+    const installmentAmount = installments.reduce((sum, payment) => sum + payment.amount, 0);
+    const settlementAmount = transferPaid ? Math.max(0, transferAmount - installmentAmount) : 0;
+    const paymentParts = [
+      { method: 'efectivo', amount: cashAmount, date: cashPaymentDate },
+      ...installments,
+      { method: 'transferencia', amount: settlementAmount, date: transferPaymentDate },
+    ].filter(payment => payment.amount > 0 && payment.date);
+    const paidAmount = cashAmount + installmentAmount + settlementAmount;
     const balance = Math.max(0, amount - paidAmount);
     const phone = digits(row.phone);
     const normalizedName = String(row.customer_name || '').toLowerCase().trim();
@@ -208,6 +227,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       ...(routes && { delivery_route: route ? { id: route.id, name: route.name, day: route.day } : null }),
       payment_method: row.payment_method, cash_amount: cashAmount, transfer_amount: transferAmount,
       paid_amount: paidAmount, balance, charge_date: chargeDate,
+      installments, payment_parts: paymentParts,
       charge_request_count: Number(row.charge_request_count) || 0,
       customer_reviewable_proof_id: reviewableProofs.get(normalizePhone(row.phone)) || null,
       collection_status: collectionStates.get(`${row.source}:${row.id}`) || null,
@@ -234,11 +254,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
         charges += order.amount;
         entries.push({ type: 'charge', date: order.charge_date, amount: order.amount, order });
       }
-      const paymentParts = [
-        { method: 'efectivo', amount: order.cash_amount, date: order.cash_payment_date },
-        { method: 'transferencia', amount: order.transfer_payment_date ? order.transfer_amount : 0, date: order.transfer_payment_date },
-      ];
-      for (const payment of paymentParts) {
+      for (const payment of order.payment_parts) {
         if (!payment.amount || !payment.date) continue;
         if (payment.date < bounds.start) opening -= payment.amount;
         else if (inRange(payment.date, bounds.start, bounds.end)) {

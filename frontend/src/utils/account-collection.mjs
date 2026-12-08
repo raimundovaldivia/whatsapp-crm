@@ -10,7 +10,9 @@ export function collectionOrders(accounts, month, { query = '', onlyDebtors = fa
   const q = query.trim().toLowerCase();
   return accounts.flatMap(account => account.orders.map(order => {
     const beforeClose = value => value && new Date(value).getTime() < end;
-    const payments = (beforeClose(order.cash_payment_date) ? Number(order.cash_amount) || 0 : 0)
+    const payments = Array.isArray(order.payment_parts)
+      ? order.payment_parts.reduce((sum, payment) => sum + (beforeClose(payment.date) ? Number(payment.amount) : 0), 0)
+      : (beforeClose(order.cash_payment_date) ? Number(order.cash_amount) || 0 : 0)
       + (beforeClose(order.transfer_payment_date) ? Number(order.transfer_amount) || 0 : 0);
     return { ...order, customer_name: account.customer_name, customer_phone: order.customer_phone || account.customer_phone,
       account_key: account.key, date: collectionDate(order.charge_date),
