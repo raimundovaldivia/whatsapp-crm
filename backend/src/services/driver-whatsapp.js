@@ -24,6 +24,25 @@ async function prepare(orgId, userId, phone) {
     channel = (await client.query('SELECT * FROM whatsapp_channels WHERE organization_id=$1 AND assigned_user_id=$2', [orgId, userId])).rows[0];
     if (channel && channel.expected_phone !== normalized) throw fail('Este usuario ya tiene otro WhatsApp asociado');
     if (!channel) {
+      const { rows: matchingChannels } = await client.query(`SELECT * FROM whatsapp_channels
+        WHERE organization_id=$1 AND provider='evolution' AND status='connected'
+          AND phone_number=$2
+        FOR UPDATE`, [orgId, normalized]);
+      if (matchingChannels.length > 1) throw fail('Hay más de una conexión activa con este número');
+      const existing = matchingChannels[0];
+      if (existing?.assigned_user_id) throw fail('Este número ya está asignado a otro despachador');
+      if (existing?.is_default) throw fail('Elige otro número predeterminado en WhatsApp antes de asignar este al despachador');
+      if (existing) {
+        channel = (await client.query(`UPDATE whatsapp_channels
+          SET assigned_user_id=$1, expected_phone=$2, name=$3
+          WHERE id=$4 AND organization_id=$5 RETURNING *`,
+        [userId, normalized, `${user.name} · Despachador`, existing.id, orgId])).rows[0];
+        await client.query(`UPDATE conversations SET agent_mode='human', agent_mode_changed_at=NOW()
+          WHERE organization_id=$1 AND whatsapp_channel_id=$2 AND agent_mode IS DISTINCT FROM 'human'`,
+        [orgId, channel.id]);
+      }
+    }
+    if (!channel) {
       const source = await db.getEvolutionWhatsappChannel(orgId);
       if (!source) throw fail('Primero configura el servidor Evolution en Conexiones');
       const instance = `despacho-${orgId}-${userId}-${crypto.randomBytes(6).toString('hex')}`;
