@@ -795,6 +795,7 @@ async function getPendingCharges(orgId, dateRange = {}, { pool = getPool(), coll
           SELECT 1 FROM payment_proofs pp
            WHERE pp.organization_id = o.organization_id
              AND pp.status = 'verified'
+             AND pp.verification_method IS DISTINCT FROM 'chat_installment'
              AND (pp.order_id = o.id OR (
                NOT $5::boolean AND pp.conversation_id = o.conversation_id AND pp.order_id IS NOT NULL AND EXISTS (
                  SELECT 1 FROM orders proof_order
