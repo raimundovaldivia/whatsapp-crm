@@ -296,7 +296,7 @@ function fixture(options = {}) {
     claimOrderCreation: async (_id, claimOptions) => { calls.claimOptions = claimOptions; calls.claims++; return !options.duplicate; },
     createOrder: async value => {
       if (options.failSave) throw new Error('Simulated database failure');
-      calls.orders.push(value); return { id: 812 };
+      calls.orders.push(value); return { id: 812, status: options.savedStatus || value.status };
     },
     updateOrder: async () => {},
     upsertContact: async () => {},
@@ -880,4 +880,51 @@ test('un sí al recordatorio del resumen vigente sí registra el pedido', async 
   const result = await f.pipeline.processMessage(7, 91, 'Sí');
   assert.equal(f.calls.orders.length, 1);
   assert.equal(result.newState, 'confirmed');
+});
+
+test('WhatsApp conserva los huevos cafés al agregar aceitunas y responde el total del pedido del anuncio', async () => {
+  const history = [];
+  const mixed = { id: 41, sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', active: true, stock: 20, price: 10990 };
+  const brown = { ...mixed, id: 42, sku: 'DR-EGG-V2-L-30-CAFE', title: 'Huevos L cafés · Bandeja de 30', price: 8000 };
+  const olives = { id: 43, title: 'Aceitunas Negras Enteras (500 gr)', active: true, stock: 20, price: 4500 };
+  const initial = { ...draft(), notes: 'Pago en efectivo al recibir', items: [{ product_name: mixed.title, quantity: 2 }] };
+  const f = fixture({
+    history, draft: initial, products: [mixed, brown, olives],
+    boxAd: { ad_id: require('../src/services/diez-rios-box-ad').AD_ID, message_id: 1, provider: 'evolution' },
+    extract: (previous, count) => count === 2 ? {
+      ...previous, items: [...initial.items, { product_name: olives.title, quantity: 1 }],
+    } : previous,
+  });
+  async function turn(message) {
+    history.push({ direction: 'inbound', content: message });
+    const result = await f.pipeline.processMessage(7, 91, message);
+    if (result.response) history.push({ direction: 'outbound', content: result.response });
+    return result;
+  }
+  assert.match((await turn('Efectivo, deseo color café')).response, /Todo correcto/);
+  const review = await turn('Ya las negras entonces');
+  assert.match(review.response, /Huevos L cafés/);
+  assert.match(review.response, /20\.500/);
+  const total = await turn('Cuánto sería el total');
+  assert.match(total.response, /^El total del pedido es \$20\.500\./);
+  assert.equal(f.calls.extractions, 2);
+  assert.equal(f.calls.orders.length, 0);
+  assert.match((await turn('Está bien')).response, /DR-812/);
+  assert.equal(f.calls.orders.length, 1);
+  const [order] = f.calls.orders;
+  assert.equal(order.totalPrice, 20500);
+  assert.equal(order.shippingAddress.address, initial.address);
+  assert.equal(order.deliveryDate, initial.delivery_date);
+  assert.equal(order.note, initial.notes);
+  assert.equal(order.status, 'por_despachar');
+  assert.deepEqual(order.items.map(item => [item.name, item.quantity]), [[brown.title, 2], [olives.title, 1]]);
+});
+
+test('un pedido devuelto en borrador se deriva antes de emitir una confirmación', async () => {
+  const f = fixture({ savedStatus: 'draft' });
+  const result = await f.pipeline.processMessage(7, 91, 'Sí, confirmo el pedido');
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(result.switchToHuman, true);
+  assert.equal(result.orderCreated, undefined);
+  assert.doesNotMatch(result.response, /Pedido confirmado/);
 });
