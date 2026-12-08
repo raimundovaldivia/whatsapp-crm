@@ -2057,6 +2057,10 @@ REGLAS ABSOLUTAS:
   // Durante la toma del pedido, una pregunta nueva sobre día u horario debe
   // responderse antes de volver a solicitar dirección. Guardamos la fecha como
   // pendiente para que un "sí" posterior confirme mañana, no todo el pedido.
+  if (currentState === 'collecting_order' && require('./order-input-policy').isPickupRequest(userMessage)) {
+    return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto, orderCtx);
+  }
+
   const confirmsPendingDeliveryDay = currentState === 'collecting_order'
     && orderDraft?.pending_delivery_date
     && /^(?:s[ií]+|s[ií]\s+por\s+favor|claro|dale|ok(?:ey)?|bueno)$/iu.test(String(userMessage || '').trim());
@@ -2896,6 +2900,24 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     };
   };
   if (orderInputPolicy.isRepeatedSummaryComplaint(userMessage)) return handoffCheckout();
+  const asksPrice = orderDraft.items.length > 0 && orderInputPolicy.isCheckoutPriceQuestion(userMessage);
+  const legacyPickup = !orderDraft.fulfillment_mode && orderInputPolicy.isPickupRequest(orderDraft.notes);
+  if (orderInputPolicy.requestsDispatchInstead(userMessage) && (legacyPickup || orderDraft.fulfillment_mode === 'pickup')) {
+    orderDraft.fulfillment_mode = 'delivery';
+    if (legacyPickup || orderInputPolicy.isPickupRequest(orderDraft.notes)) delete orderDraft.notes;
+    delete orderDraft._reviewed_order;
+  }
+  if (orderInputPolicy.isPickupRequest(userMessage) || orderDraft.fulfillment_mode === 'pickup' || (legacyPickup && orderDraft.fulfillment_mode !== 'delivery')) {
+    const pickupDraft = { ...orderDraft, fulfillment_mode: 'pickup' };
+    delete pickupDraft._reviewed_order;
+    await db.updatePipelineState(conversationId, 'collecting_order', pickupDraft);
+    await db.setAgentMode(conversationId, 'coordinating');
+    return {
+      response: 'Entiendo que quieres retirar tu pedido. El equipo te confirmará por aquí el punto y horario de retiro. Tu pedido queda pendiente de esa coordinación.',
+      agentType: 'orders', newState: 'collecting_order', switchToHuman: true,
+      escalationReason: 'Solicitud de retiro. Coordinar punto y horario antes de registrar el pedido.',
+    };
+  }
 
   // 0b. Siempre fusionar datos del cliente desde CRM/Shopify — no solo la primera vez.
   try {
@@ -2940,7 +2962,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     && ordersAgent.hasRequiredData(orderDraft) && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
       || orderInputPolicy.isApprovalFragment(userMessage) || orderInputPolicy.isCheckoutPaymentQuestion(userMessage));
   const updatedDraft = checkout.normalizeDraft(preserveFreshnessPreference(
-    preservesReviewedDraft ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, catalogReference),
+    (preservesReviewedDraft || asksPrice) ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, catalogReference),
     userMessage
   ));
   if (keywordQuote) {
@@ -2995,6 +3017,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       agentType: 'orders',
       newState: 'collecting_order',
     };
+  }
+  if (orderInputPolicy.isBareAffirmative(userMessage) && orderDraft.items.length && !orderDraft.awaiting_free_gift && !orderCtx.keywordSelection) {
+    updatedDraft.items = orderDraft.items;
   }
   if (orderDraft.requires_customer_phone) updatedDraft.requires_customer_phone = true;
   if (updatedDraft.customer_phone) {
@@ -3111,10 +3136,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
 
   const colorQuestion = require('./egg-order-color').chooseColors({
     products, previous: orderDraft, draft: updatedDraft, message: userMessage,
-    affirmative: promotions.isBareAffirmative(userMessage) || orderInputPolicy.isApprovalFragment(userMessage),
+    affirmative: orderInputPolicy.isBareAffirmative(userMessage) || promotions.isBareAffirmative(userMessage) || orderInputPolicy.isApprovalFragment(userMessage),
   });
   if (colorQuestion) {
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+    const lastOutbound = [...history].reverse().find(message => message.direction === 'outbound');
+    if (lastOutbound?.content === colorQuestion) return handoffCheckout();
     return { response: colorQuestion, agentType: 'orders', newState: 'collecting_order' };
   }
 
@@ -3237,6 +3264,11 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const pricingText   = promoPricing + pricing.pricingContext(priced);
   const ready = ordersAgent.hasRequiredData(updatedDraft);
   const acceptedReview = checkout.matchesReview(orderDraft, updatedDraft, priced, history);
+  if (asksPrice && (acceptedReview || !ready)) {
+    const nextStep = acceptedReview ? '¿Confirmas el pedido del resumen anterior?' : '';
+    return { response: [checkout.priceReply(priced, products), nextStep].filter(Boolean).join('\n\n'),
+      agentType: 'orders', newState: 'collecting_order' };
+  }
   if (ready && !(acceptedReview && ordersAgent.isOrderConfirmed('', userMessage, updatedDraft))) {
     if (acceptedReview) {
       const lastOutbound = [...history].reverse().find(m => m.direction === 'outbound');
@@ -3250,7 +3282,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     }
     updatedDraft._reviewed_order = checkout.signature(updatedDraft, priced);
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
-    return { response: checkout.reviewReply(updatedDraft, priced), agentType: 'orders', newState: 'collecting_order' };
+    const review = checkout.reviewReply(updatedDraft, priced);
+    const response = asksPrice ? `${checkout.priceReply(priced, products, { includeSummary: false })}\n\n${review}` : review;
+    return { response, agentType: 'orders', newState: 'collecting_order' };
   }
   let agentResponse = ready ? 'ORDEN_CONFIRMADA' : await ordersAgent.generateOrderResponse(history, userMessage, updatedDraft, productosTexto, pricingText, orderCtx.storeContext || '');
   if (updatedDraft.pending_same_day_review
