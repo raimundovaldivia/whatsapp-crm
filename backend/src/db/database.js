@@ -2363,24 +2363,40 @@ async function getLatestPendingOrderByConversation(conversationId) {
  *   2. Pedidos en curso todavía no pagados (flujo pre-entrega).
  * Devuelve hasta 5 para que quien llama elija por monto.
  */
-async function getOrdersAwaitingPayment(conversationId) {
+async function getOrdersAwaitingPayment(conversationId, { acrossChannels = false } = {}) {
   return query(
     `SELECT o.*,
             CASE WHEN o.payment_method = 'mixto' THEN o.payment_transfer_amount ELSE o.total_price::numeric END AS payment_due_amount,
             (o.status IN ('entregado', 'paid') OR o.delivered_at IS NOT NULL) AS is_delivered,
             (SELECT COUNT(*) FROM payment_proofs pp WHERE pp.order_id = o.id AND pp.status = 'pending')::int AS proofs_pending
-       FROM orders o
-      WHERE o.conversation_id = $1
+       FROM conversations anchor
+       JOIN orders o ON o.organization_id = anchor.organization_id
+       LEFT JOIN conversations order_chat ON order_chat.id = o.conversation_id
+        AND order_chat.organization_id = o.organization_id
+      WHERE anchor.id = $1
+        AND (o.conversation_id = anchor.id OR ($2::boolean
+          AND LENGTH(anchor.phone_number) >= 8
+          AND regexp_replace(COALESCE(NULLIF(o.customer_phone, ''), order_chat.phone_number, ''), '[^0-9]', '', 'g')
+            = anchor.phone_number))
+        AND (NOT $2::boolean OR (
+          o.status <> 'paid'
+          AND COALESCE(o.payment_method, 'transferencia') IN ('transferencia', 'mixto')
+          AND COALESCE(o.delivered_at, o.updated_at, o.created_at) > NOW() - INTERVAL '60 days'
+          AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
+                           WHERE pp.organization_id = o.organization_id AND pp.order_id = o.id
+                             AND pp.status IN ('verified','pre_verified'))
+        ))
         AND (
           ((o.status IN ('entregado', 'paid') OR o.delivered_at IS NOT NULL) AND o.payment_method IN ('transferencia', 'mixto')
              AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
                               WHERE pp.order_id = o.id AND pp.status IN ('verified','pre_verified'))
              AND COALESCE(o.payment_marked_at, o.updated_at, o.created_at) > NOW() - INTERVAL '60 days')
           OR o.status IN ('sent','draft','payment_received','nuevo','por_despachar','en_camino')
+          OR ($2::boolean AND o.status = 'asignado_ruta')
         )
       ORDER BY (o.status IN ('entregado', 'paid') OR o.delivered_at IS NOT NULL) DESC, o.created_at DESC
-      LIMIT 5`,
-    [conversationId]
+      LIMIT CASE WHEN $2::boolean THEN NULL ELSE 5 END`,
+    [conversationId, acrossChannels]
   );
 }
 

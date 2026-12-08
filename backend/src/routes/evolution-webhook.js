@@ -72,8 +72,34 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
     // Evolution can replay the same phone message after reconnecting. Check it
     // before upserting the conversation so a stale echo cannot leave an empty chat.
     if (db.getMessageByWhatsappId && await db.getMessageByWhatsappId(org.id, parsed.messageId)) continue;
-    if (channel.assigned_user_id) {
-      // Dispatcher messages are human conversations: no sales bot, payment parser or scheduled response.
+    const dispatcher = Boolean(channel.assigned_user_id);
+    const image = parsed.type === 'image' || (parsed.type === 'document' && /^image\/(jpeg|png|gif|webp)(;|$)/i.test(parsed.mimeType || ''));
+    const markAsRead = () => dispatcher
+      ? Promise.resolve()
+      : evolution.markAsRead(parsed.messageId, parsed.remoteJid, channel);
+    const customerImage = !parsed.fromMe && image;
+    let mediaService;
+    if (customerImage || (!dispatcher && !parsed.fromMe && parsed.type !== 'text')) {
+      parsed.mediaId = evolution.mediaReference(channel.id, parsed.messageId);
+      mediaService = {
+        getMediaUrl: async () => ({ url: parsed.mediaId }),
+        downloadMedia: async () => {
+          const media = await evolution.downloadMessageMedia(parsed, channel);
+          require('../services/media-cache').set(`${org.id}:${parsed.mediaId}`, media.data, media.contentType);
+          return media;
+        },
+        markAsRead,
+        sendTextMessage: (to, text, config) => evolution.sendTextMessage(to, text, config, { botReply: true }),
+      };
+    }
+    if (customerImage) {
+      await require('./kapso-webhook').handlePaymentProof(org, channel, parsed, {
+        service: mediaService, io, channelId: channel.id, dispatcher,
+      });
+      continue;
+    }
+    if (dispatcher) {
+      // Dispatch conversations stay in manual mode.
       const conversation = await db.upsertConversation(org.id, parsed.from, parsed.contactName, channel.id);
       await db.setAgentMode(conversation.id, 'human');
       const content = parsed.text || (parsed.type === 'audio' ? '🎤 [Audio]' : '📎 [Archivo]');
@@ -109,25 +135,8 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
       }
       continue;
     }
-    const markAsRead = () => evolution.markAsRead(parsed.messageId, parsed.remoteJid, channel);
     let prepareMedia = null;
     if (parsed.type !== 'text') {
-      parsed.mediaId = evolution.mediaReference(channel.id, parsed.messageId);
-      const mediaService = {
-        getMediaUrl: async () => ({ url: parsed.mediaId }),
-        downloadMedia: async () => {
-          const media = await evolution.downloadMessageMedia(parsed, channel);
-          require('../services/media-cache').set(`${org.id}:${parsed.mediaId}`, media.data, media.contentType);
-          return media;
-        },
-        markAsRead,
-        sendTextMessage: (to, text, config) => evolution.sendTextMessage(to, text, config, { botReply: true }),
-      };
-      const image = parsed.type === 'image' || (parsed.type === 'document' && /^image\/(jpeg|png|gif|webp)(;|$)/i.test(parsed.mimeType || ''));
-      if (image) {
-        await require('./kapso-webhook').handlePaymentProof(org, channel, parsed, { service: mediaService, io, channelId: channel.id });
-        continue;
-      }
       const caption = parsed.text || (parsed.type === 'document' ? parsed.fileName : null);
       parsed.text = caption || (parsed.type === 'audio' ? '🎤 [Audio]' : parsed.type === 'video' ? '🎥 [Video]' : '📎 [Documento]');
       prepareMedia = async () => {
