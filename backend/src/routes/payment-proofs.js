@@ -11,6 +11,7 @@ const router        = express.Router();
 const db            = require('../db/database');
 const { getPaymentProofMedia } = require('../services/payment-proof-media');
 const paymentAccounts = require('../services/payment-accounts');
+const chatProofs = require('../services/chat-payment-proofs');
 const { recordInstallment } = require('../services/order-installments');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
@@ -43,6 +44,35 @@ router.post('/accounts/installments', requireRole('owner', 'admin', 'supervisor'
   } catch (err) {
     if (!err.status) console.error('[Payments/installments]', err.message);
     res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo registrar el abono.' });
+  }
+});
+
+const canReviewProofs = requireRole('owner', 'admin', 'supervisor');
+
+router.get('/chat/:messageId', canReviewProofs, async (req, res) => {
+  try {
+    const messageId = Number(req.params.messageId);
+    if (!Number.isInteger(messageId) || messageId < 1 || messageId > 2147483647) {
+      return res.status(400).json({ error: 'Mensaje inválido.' });
+    }
+    res.set('Cache-Control', 'no-store');
+    res.json(await chatProofs.getContext(db.getPool(), req.orgId, messageId));
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudieron consultar los pedidos.' });
+  }
+});
+
+router.patch('/chat/:messageId', canReviewProofs, async (req, res) => {
+  try {
+    const messageId = Number(req.params.messageId);
+    if (!Number.isInteger(messageId) || messageId < 1 || messageId > 2147483647) {
+      return res.status(400).json({ error: 'Mensaje inválido.' });
+    }
+    const proof = await chatProofs.updateFromChat(db.getPool(), req.orgId, req.userId, messageId, req.body);
+    res.json({ proof });
+  } catch (err) {
+    if (!err.status) console.error('[Payments/chat-proof]', err.message);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo guardar el comprobante.' });
   }
 });
 
