@@ -6,6 +6,8 @@ const {
   isCustomerMessagingHour,
   isChatMessagingHour,
   shouldSkipAutomatedFollowUp,
+  customerPausedFollowUp,
+  pausedSalesReply,
 } = require('../src/services/outbound-policy');
 
 test('usa la zona America/Santiago y bloquea las 05:15', () => {
@@ -88,4 +90,46 @@ test('un pedido nuevo posterior vuelve a habilitar la conversación', () => {
     { direction: 'inbound', content: 'Ahora sí, quiero dos bandejas' },
     { direction: 'outbound', content: 'Perfecto, ¿confirmas la dirección?' },
   ]), false);
+});
+
+test('respeta que el cliente avisará, aunque lo diga al final del mensaje', () => {
+  for (const content of [
+    'Sii pero no podre hoy ...veré si puedo mañana',
+    'No mada solo le decía que le aviso',
+    'No sé todavía, después te aviso',
+    'Quiero comprar, pero yo les aviso cuando pueda',
+  ]) {
+    assert.equal(shouldSkipAutomatedFollowUp([
+      { direction: 'inbound', content },
+      { direction: 'outbound', content: 'Perfecto, quedo atento entonces. Que tengas buen día 🙌' },
+    ]), true, content);
+    assert.match(pausedSalesReply(content, false), /pendiente de tu mensaje/);
+  }
+});
+
+test('aclara una confusión sin volver a pedir datos y permite una compra posterior', () => {
+  const history = [
+    { direction: 'inbound', content: 'Le aviso' },
+    { direction: 'outbound', content: '¿Confirmamos tu pedido para hoy?' },
+    { direction: 'inbound', content: '¿Qué pedido?' },
+  ];
+  assert.equal(customerPausedFollowUp(history), true);
+  assert.equal(shouldSkipAutomatedFollowUp(history), true);
+  assert.match(pausedSalesReply('¿Qué pedido?', false), /no hay un pedido en curso/);
+  assert.match(pausedSalesReply('Jajaja ..nose cr4o que te equivocaste', true), /Me adelanté/);
+  assert.equal(pausedSalesReply('¿Usas respuestas con IA?', true), 'Sí, soy el asistente virtual de Diez Ríos 😊');
+  assert.equal(pausedSalesReply('Gracias', true), '');
+  assert.equal(pausedSalesReply('¿Cuánto cuesta una caja XL?', true), null);
+  assert.equal(pausedSalesReply('Quiero dos bandejas para mañana', true), null);
+  assert.equal(shouldSkipAutomatedFollowUp([
+    ...history,
+    { direction: 'inbound', content: 'Quiero dos bandejas para mañana' },
+  ]), false);
+});
+
+test('distingue al cliente que avisará de una solicitud de aviso o un dato nuevo', () => {
+  for (const content of ['¿Me avisas si hay reparto mañana?', 'Te aviso que ya transferí']) {
+    assert.equal(pausedSalesReply(content, false), null);
+    assert.equal(shouldSkipAutomatedFollowUp([{ direction: 'inbound', content }]), false);
+  }
 });

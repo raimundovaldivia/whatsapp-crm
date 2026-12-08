@@ -29,6 +29,14 @@ const reminderReasons = {
   ia_no_disponible: 'El envío de avisos con IA no está habilitado para esta tienda.',
 };
 
+function compareDates(left, right, direction) {
+  const a = Date.parse(left);
+  const b = Date.parse(right);
+  if (Number.isNaN(a)) return Number.isNaN(b) ? 0 : 1;
+  if (Number.isNaN(b)) return -1;
+  return (a - b) * direction;
+}
+
 function paymentStatus(order) {
   const status = String(order.status || '').toLowerCase();
   if (status === 'paid' || (order.source === 'bot' && status === 'payment_received')) return 'paid';
@@ -86,6 +94,7 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
   const [clientTypeFilter, setClientTypeFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [view, setView] = useState('accounts');
+  const [dateSort, setDateSort] = useState(null);
   const [chargeFrom, setChargeFrom] = useState('');
   const [chargeTo, setChargeTo] = useState('');
   const [deliveryFrom, setDeliveryFrom] = useState('');
@@ -316,9 +325,21 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
   const chargeableOrders = visibleOrders.filter(canSendReminder);
   const reminders = chargeableOrders.filter(order => selectedKeys.has(orderKey(order)));
   const reminderTotal = reminders.reduce((total, order) => total + Number(order.balance), 0);
-  const groups = byDelivery ? groupByDeliveryRoute(orders) : view === 'dates' ? Object.entries(orders.reduce((result, order) => {
+  const dateDirection = dateSort === 'newest' ? -1 : 1;
+  const compareCharges = (a, b) => compareDates(a.charge_date, b.charge_date, dateDirection);
+  const displayedAccounts = view === 'accounts' && dateSort
+    ? accounts.map(account => ({ ...account, orders: [...account.orders].sort(compareCharges) }))
+      .sort((a, b) => compareDates(a.orders[0]?.charge_date, b.orders[0]?.charge_date, dateDirection))
+    : accounts;
+  const displayedOrders = view !== 'accounts' && dateSort ? [...orders].sort(compareCharges) : orders;
+  const groups = byDelivery ? groupByDeliveryRoute(displayedOrders) : view === 'dates' ? Object.entries(displayedOrders.reduce((result, order) => {
     (result[order.date] ||= []).push(order); return result;
-  }, {})).map(([day, rows]) => ({ key: day, day, rows })) : [{ key: 'orders', rows: orders }];
+  }, {})).map(([day, rows]) => ({ key: day, day, rows })) : [{ key: 'orders', rows: displayedOrders }];
+  if (dateSort && byDelivery) groups.sort((a, b) => compareDates(a.day, b.day, dateDirection));
+  const nextDateSort = dateSort === 'newest' ? 'oldest' : dateSort === 'oldest' ? null : 'newest';
+  const dateSortLabel = dateSort === 'newest' ? 'Fecha ↓ Más recientes' : dateSort === 'oldest' ? 'Fecha ↑ Más antiguos' : 'Ordenar por fecha';
+  const dateSortAction = nextDateSort === 'newest' ? 'Mostrar primero los más recientes'
+    : nextDateSort === 'oldest' ? 'Mostrar primero los más antiguos' : 'Restaurar el orden original';
   const views = [['accounts','Por cuentas'],['orders','Por pedidos'],['dates','Por fechas']];
   if (data?.delivery_routes_available) views.push(['routes','Por rutas']);
   const selectChargeable = rows => setSelectedKeys(new Set(rows.slice(0, MAX_REMINDER_ORDERS).map(orderKey)));
@@ -493,6 +514,11 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
             if (key !== view && (key === 'routes' || byDelivery)) setSelectedKeys(new Set());
             setView(key);
           }} style={{ ...inputStyle, cursor:'pointer', color:view === key ? colors.green : colors.textSecondary, borderColor:view === key ? colors.green : colors.border }}>{label}</button>)}
+        <button type="button" aria-label={`${dateSortLabel}. ${dateSortAction}`} title={dateSortAction}
+          onClick={() => setDateSort(nextDateSort)}
+          style={{ ...inputStyle, cursor:'pointer', borderColor:dateSort ? colors.green : colors.border }}>
+          {dateSortLabel}
+        </button>
         {view !== 'accounts' && <>
           <label style={{ color:colors.textSecondary }}>{byDelivery ? 'Reparto desde' : 'Cargo desde'} <input aria-label={byDelivery ? 'Reparto desde' : 'Cargo desde'} type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={inputStyle} /></label>
           <label style={{ color:colors.textSecondary }}>Hasta <input aria-label={byDelivery ? 'Reparto hasta' : 'Cargo hasta'} type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={inputStyle} /></label>
@@ -565,7 +591,7 @@ export default function PaymentAccountsPanel({ onOpenConversation } = {}) {
       </section>; })) : accounts.length === 0 ? (
         <div style={{ color:colors.textMuted, padding:'35px', textAlign:'center' }}>No hay cuentas para este período y filtro.</div>
       ) : <div style={{ display:'flex', flexDirection:'column', gap:'8px' }}>
-        {accounts.map(account => {
+        {displayedAccounts.map(account => {
           const owing = Number(account.closing_balance) > 0;
           return <details key={account.key} style={{ backgroundColor:colors.bgPanel, border:`1px solid ${owing ? colors.amberStrong + '75' : colors.border}`, borderRadius:'12px', overflow:'hidden' }}>
             <summary className="payment-account__summary" style={{ listStyle:'none', cursor:'pointer', padding:'12px 14px', display:'grid', gridTemplateColumns:'minmax(220px,1.5fr) repeat(4,minmax(95px,.6fr)) 22px', gap:'10px', alignItems:'center' }}>

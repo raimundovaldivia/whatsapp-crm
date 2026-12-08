@@ -270,3 +270,71 @@ test('phone takeover while AI prepares text prevents transmission', async () => 
   assert.equal(h.pipelineCalls.length, 1);
   assert.equal(h.sent.length, 0);
 });
+
+test('dispatcher keeps texts manual and passes customer images to silent receipt analysis', async () => {
+  const channel = { ...config, assigned_user_id: 12 };
+  const images = [], messages = [];
+  const router = load('src/routes/evolution-webhook.js', {
+    '../db/database': {
+      getOrgById: async () => ({ id: 1 }), getWhatsappChannel: async () => channel,
+      upsertConversation: async () => ({ id: 5 }), setAgentMode: async (_id, mode) => assert.equal(mode, 'human'),
+      saveMessage: async message => { messages.push(message); return message; },
+      updateConversationLastMessage: async () => {}, getConversationById: async () => ({ id: 5 }),
+    },
+    '../services/evolution-whatsapp': { ...evolution, markAsRead: async () => assert.fail('Dispatcher message was marked read') },
+    '../services/webhook-inbox': { durableWebhook: (_provider, fn) => fn },
+    './kapso-webhook': { handlePaymentProof: async (...args) => images.push(args) },
+    '../services/delivery-inbound-notifications': { notifyAssignedDriversForInbound: async () => {} },
+    '../services/inbound-text': { processInboundText: async () => assert.fail('Dispatcher message reached the bot') },
+  });
+  const text = event({ conversation: 'Hola Fer' }).data;
+  const image = event({ imageMessage: {} }).data;
+  const ownImage = { ...image, key: { ...image.key, fromMe: true } };
+  await handler(router, 'post', '/1/9/token')({ params: { orgId: '1', channelId: '9' },
+    body: { event: 'MESSAGES_UPSERT', data: [text, image, ownImage] } }, response());
+  assert.equal(images.length, 1);
+  assert.equal(images[0][3].dispatcher, true);
+  await images[0][3].service.markAsRead();
+  assert.deepEqual(messages.map(message => message.direction), ['inbound', 'outbound']);
+});
+
+test('dispatcher receipts are linked by unique amount without a customer reply or order status change', async () => {
+  const orders = [{ id: 41, status: 'en_camino', total_price: 9000 }];
+  const proofs = [];
+  const kapso = load('src/routes/kapso-webhook.js', {
+    '../db/database': {
+      upsertConversation: async () => ({ id: 5, agent_mode: 'ai' }),
+      setAgentMode: async (_id, mode) => assert.equal(mode, 'human'),
+      getConversationById: async () => ({ id: 5, agent_mode: 'human' }),
+      saveMessage: async message => message,
+      updateConversationLastMessage: async () => {}, updateLastInbound: async () => {},
+      getOrdersAwaitingPayment: async (id, options) => {
+        assert.equal(id, 5);
+        assert.equal(options.acrossChannels, true);
+        return orders;
+      },
+      savePaymentProof: async proof => { proofs.push(proof); return proof; },
+      updateOrder: async () => assert.fail('Dispatcher receipt changed order status'),
+    },
+    '../middleware/webhook-auth': { verifyWebhook: () => noop },
+    '../services/webhook-inbox': { durableWebhook: (_provider, fn) => fn },
+    '../services/commercial': { permitted: async (_id, feature) => feature === 'payments' },
+    '../services/analyzePaymentProof': { analyzePaymentProof: async () => ({
+      is_payment_proof: true, amount: 9000, currency: 'CLP', confidence: 'high',
+    }) },
+    '../services/notifications': { notifyAgentsPayment: async () => {} },
+    '../services/admin-notify': { notifyAdmin: async () => {} },
+    '../services/media-cache': { set() {} },
+  });
+  const service = { markAsRead: async () => {}, getMediaUrl: async () => ({ url: 'media' }),
+    downloadMedia: async () => ({ data: Buffer.from('image'), contentType: 'image/jpeg' }),
+    sendTextMessage: async () => assert.fail('Dispatcher receipt sent an automatic reply') };
+  const parsed = { from: '56911112222', messageId: 'IMAGE1', mediaId: evolution.mediaReference(9, 'IMAGE1') };
+  await kapso.handlePaymentProof({ id: 1 }, config, parsed, { service, channelId: 9, dispatcher: true });
+  assert.equal(proofs[0].orderId, 41);
+  assert.equal(proofs[0].status, 'pre_verified');
+  orders.push({ id: 42, status: 'entregado', total_price: 9000 });
+  await kapso.handlePaymentProof({ id: 1 }, config, parsed, { service, channelId: 9, dispatcher: true });
+  assert.equal(proofs[1].orderId, null);
+  assert.equal(proofs[1].status, 'pending');
+});

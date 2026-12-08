@@ -8,7 +8,9 @@ const PREVIOUS_REMINDER = 'El resumen sigue igual y el pedido aún no está crea
 const REVIEW_REMINDER = 'Tu pedido sigue pendiente. ¿Confirmas el pedido tal como aparece en el resumen? Si necesitas cambiar algo, dime qué cambiamos.';
 const TRANSFER_UNAVAILABLE_REPLY = 'Todavía no puedo confirmarte si la tienda acepta transferencias. Si prefieres consultar el pago con el equipo, dímelo. ¿Confirmas el pedido del resumen anterior?';
 const PAYMENT_REVIEW_REPLY = 'Sí, la tienda tiene habilitada la transferencia. Primero confirmemos el pedido; después puedes solicitar los datos de pago por este chat. ¿Confirmas el pedido del resumen anterior?';
-const isReviewFollowup = text => [PREVIOUS_REMINDER, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY].includes(String(text || ''));
+const PRICE_REPLY_PREFIX = 'El precio para la cantidad cotizada es:';
+const isReviewFollowup = text => [PREVIOUS_REMINDER, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY].includes(String(text || ''))
+  || (String(text || '').startsWith(`${PRICE_REPLY_PREFIX}\n`) && String(text).endsWith('¿Confirmas el pedido del resumen anterior?'));
 
 function streetAddress(address, city) {
   if (typeof address !== 'string' || !key(city)) return address;
@@ -96,6 +98,18 @@ function matchesReview(previous, current, priced, history = []) {
     && ['customer_name', 'city', 'customer_phone', 'delivery_date', 'address2', 'addressDescription'].every(field => key(previous[field]) === key(current[field])));
 }
 
+function priceReply(priced, products, { includeSummary = true } = {}) {
+  const [item] = priced.items;
+  const catalog = pricing.flattenCatalog(products);
+  const candidate = item && catalog.find(p => p.product_id === String(item.product_id)
+    && p.variant_id === (item.variant_id == null ? null : String(item.variant_id)));
+  const single = priced.items.length === 1 && item.quantity > 1 && candidate?.price > 0
+    ? `El precio de lista de una unidad de esa misma presentación es ${pricing.fmt(candidate.price)}.\n`
+    : '';
+  const detail = includeSummary ? pricing.summaryBlock(priced) : `El total es ${pricing.fmt(priced.total)}.`;
+  return `${PRICE_REPLY_PREFIX}\n${single}${detail}`;
+}
+
 function reviewReply(draft, priced) {
   const phone = draft.requires_customer_phone ? `\n📞 ${draft.customer_phone}` : '';
   const date = draft.delivery_date ? `\n📅 Fecha solicitada: ${draft.delivery_date}` : '';
@@ -104,4 +118,4 @@ function reviewReply(draft, priced) {
 }
 
 module.exports = { catalogIssue, signature, matchesReview, reviewReply, normalizeDraft, formatAddress,
-  REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup };
+  priceReply, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup };

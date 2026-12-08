@@ -66,7 +66,7 @@ function isBareAffirmative(value = '') {
     return !approvalWords.includes(nextWord) || !nextWord.startsWith(normalize(line));
   });
   const text = normalize(completed.join(' ')).replace(/[,.!;:¡\p{Emoji_Modifier}]+/gu, ' ').replace(/\s+/g, ' ').trim();
-  const approval = '(?:si+|yes|claro|dale|ok(?:ay|ey|a)?|bueno|perfecto|(?:es )?correcto|confirmo(?: (?:el|mi|este) (?:pedido|resumen)(?: de prueba)?)?|adelante|procede|listo|vamos?|por supuesto|de acuerdo|(?:esta )?todo (?:correcto|bien)|esta (?:correcto|bien)|necesito (?:que )?me lo envien|👍)';
+  const approval = '(?:si+|sip|yes|claro|dale|ok(?:ay|ey|a)?|bueno|perfecto|(?:es )?correcto|confirmo(?: (?:el|mi|este) (?:pedido|resumen)(?: de prueba)?)?|adelante|procede|listo|vamos?|por supuesto|de acuerdo|(?:esta )?todo (?:correcto|bien)|esta (?:correcto|bien)|necesito (?:que )?me lo envien|👍)';
   const courtesy = '(?:(?:lo|la|los|las) espero|(?:aca|aqui) estoy|estoy en casa|(?:muchas )?gracias|por favor|porfa|😊)';
   return new RegExp(`^${approval}(?: (?:${approval}|${courtesy}))*$`, 'u').test(text);
 }
@@ -105,6 +105,21 @@ function isReviewedAffirmative(value = '', draft = {}) {
 function isCheckoutPaymentQuestion(value = '') {
   const text = normalize(value).replace(/[¿?¡!.,;:]+/gu, ' ').replace(/\s+/g, ' ').trim();
   return /^(?:(?:puedo|se puede) (?:transferir|pagar (?:por|con) transferencia)|(?:como|donde) (?:pago|transfiero)|(?:me (?:das|envias|mandas) (?:los )?)?datos (?:para transferir|bancarios))(?: por favor| gracias| porfa)?$/u.test(text);
+}
+
+function requestsDispatchInstead(value = '') {
+  return /\b(?:prefiero (?:el )?despacho|mejor (?:con )?despacho|mejor (?:me lo (?:envian|despachan)|a domicilio)|prefiero (?:envio|envio a domicilio))\b/.test(normalize(value));
+}
+
+function isPickupRequest(value = '') {
+  const text = normalize(value);
+  if (/\b(?:no (?:quiero|puedo|voy a) (?:ir a )?(?:retirar|buscar|recoger)|prefiero (?:el )?despacho|mejor (?:con )?despacho)\b/.test(text)) return false;
+  return /\b(?:ir (?:yo )?a (?:buscarl[oa]s?|recogerl[oa]s?|retirarl[oa]s?|buscar|recoger|retirar)|pas(?:o|ar|are) (?:yo )?(?:a|por) (?:buscarl[oa]s?|recogerl[oa]s?|retirarl[oa]s?|buscar|recoger|retirar|el pedido)|(?:puedo|quiero|prefiero|donde|como|cuando) (?:pasar a )?(?:retirar|recoger)|retiro (?:en tienda|en local|en persona))\b/.test(text);
+}
+
+function isCheckoutPriceQuestion(value = '') {
+  const text = normalize(value).replace(/[¿?¡!.,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^(?:(?:y )?(?:el )?(?:precio?|total) (?:varia|cambia)(?: si (?:son|llevo|compro) (?:\d+|una|dos|tres|cuatro)(?: bandejas?)?)?|(?:y )?cuanto (?:sale[n]?|cuesta[n]?) (?:las |los )?(?:\d+|una|dos|tres|cuatro)(?: bandejas?)?|(?:y )?(?:hay|hacen|tiene) descuento por (?:llevar )?(?:\d+|una|dos|tres|cuatro)(?: bandejas?)?)$/u.test(text);
 }
 
 function isRepeatedSummaryComplaint(value = '') {
@@ -171,6 +186,9 @@ module.exports = {
   isReviewedAffirmative,
   isApprovalFragment,
   isCheckoutPaymentQuestion,
+  isPickupRequest,
+  requestsDispatchInstead,
+  isCheckoutPriceQuestion,
   isRepeatedSummaryComplaint,
   unexpectedItemsFromBareAffirmative,
   isWholesaleInquiry,

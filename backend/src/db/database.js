@@ -462,6 +462,10 @@ function identityPhoneSql(column) {
   const digits = `REGEXP_REPLACE(${column}, '[^0-9]', '', 'g')`;
   return `(CASE WHEN ${digits} ~ '^9[0-9]{8}$' THEN '56' || ${digits} ELSE ${digits} END)`;
 }
+// A linked Evolution channel without a recorded number must not inherit the official number.
+const whatsappChannelPhoneSql = `CASE WHEN wc.provider = 'evolution' THEN wc.phone_number
+  ELSE COALESCE(wc.phone_number, cfg.display_phone_number, cfg.twilio_phone_number) END`;
+
 function usableNameSql(column) {
   return `NULLIF(BTRIM(${column}), '') IS NOT NULL AND LOWER(BTRIM(${column})) <> 'cliente' AND ${column} !~ '^[+0-9 ()-]+$'`;
 }
@@ -594,7 +598,7 @@ async function getAllConversations(orgId, { unreadOnly = false } = {}) {
          COALESCE(wc.name,
            CASE WHEN cfg.provider = 'kapso' THEN 'WhatsApp Oficial (Kapso)' ELSE 'WhatsApp Oficial' END
          ) AS whatsapp_channel_name,
-         COALESCE(wc.phone_number, cfg.display_phone_number, cfg.twilio_phone_number) AS whatsapp_channel_phone,
+         ${whatsappChannelPhoneSql} AS whatsapp_channel_phone,
          COALESCE(wc.provider, cfg.provider, 'meta') AS whatsapp_provider
        FROM conversations c
        LEFT JOIN whatsapp_channels wc ON wc.id = c.whatsapp_channel_id
@@ -631,7 +635,7 @@ async function getConversationById(id, orgId = null) {
       last_msg.sent_by AS last_message_sent_by,
       last_msg.created_at AS last_message_created_at,
       COALESCE(wc.name, CASE WHEN cfg.provider = 'kapso' THEN 'WhatsApp Oficial (Kapso)' ELSE 'WhatsApp Oficial' END) AS whatsapp_channel_name,
-      COALESCE(wc.phone_number, cfg.display_phone_number, cfg.twilio_phone_number) AS whatsapp_channel_phone,
+      ${whatsappChannelPhoneSql} AS whatsapp_channel_phone,
       COALESCE(wc.provider, cfg.provider, 'meta') AS whatsapp_provider
     FROM conversations c
     LEFT JOIN whatsapp_channels wc ON wc.id = c.whatsapp_channel_id
@@ -2364,24 +2368,40 @@ async function getLatestPendingOrderByConversation(conversationId) {
  *   2. Pedidos en curso todavía no pagados (flujo pre-entrega).
  * Devuelve hasta 5 para que quien llama elija por monto.
  */
-async function getOrdersAwaitingPayment(conversationId) {
+async function getOrdersAwaitingPayment(conversationId, { acrossChannels = false } = {}) {
   return query(
     `SELECT o.*,
             CASE WHEN o.payment_method = 'mixto' THEN o.payment_transfer_amount ELSE o.total_price::numeric END AS payment_due_amount,
             (o.status IN ('entregado', 'paid') OR o.delivered_at IS NOT NULL) AS is_delivered,
             (SELECT COUNT(*) FROM payment_proofs pp WHERE pp.order_id = o.id AND pp.status = 'pending')::int AS proofs_pending
-       FROM orders o
-      WHERE o.conversation_id = $1
+       FROM conversations anchor
+       JOIN orders o ON o.organization_id = anchor.organization_id
+       LEFT JOIN conversations order_chat ON order_chat.id = o.conversation_id
+        AND order_chat.organization_id = o.organization_id
+      WHERE anchor.id = $1
+        AND (o.conversation_id = anchor.id OR ($2::boolean
+          AND LENGTH(anchor.phone_number) >= 8
+          AND regexp_replace(COALESCE(NULLIF(o.customer_phone, ''), order_chat.phone_number, ''), '[^0-9]', '', 'g')
+            = anchor.phone_number))
+        AND (NOT $2::boolean OR (
+          o.status <> 'paid'
+          AND COALESCE(o.payment_method, 'transferencia') IN ('transferencia', 'mixto')
+          AND COALESCE(o.delivered_at, o.updated_at, o.created_at) > NOW() - INTERVAL '60 days'
+          AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
+                           WHERE pp.organization_id = o.organization_id AND pp.order_id = o.id
+                             AND pp.status IN ('verified','pre_verified'))
+        ))
         AND (
           ((o.status IN ('entregado', 'paid') OR o.delivered_at IS NOT NULL) AND o.payment_method IN ('transferencia', 'mixto')
              AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
                               WHERE pp.order_id = o.id AND pp.status IN ('verified','pre_verified'))
              AND COALESCE(o.payment_marked_at, o.updated_at, o.created_at) > NOW() - INTERVAL '60 days')
           OR o.status IN ('sent','draft','payment_received','nuevo','por_despachar','en_camino')
+          OR ($2::boolean AND o.status = 'asignado_ruta')
         )
       ORDER BY (o.status IN ('entregado', 'paid') OR o.delivered_at IS NOT NULL) DESC, o.created_at DESC
-      LIMIT 5`,
-    [conversationId]
+      LIMIT CASE WHEN $2::boolean THEN NULL ELSE 5 END`,
+    [conversationId, acrossChannels]
   );
 }
 
@@ -3221,6 +3241,7 @@ module.exports = {
   // Agents
   createAgent, getAgents, createDefaultAgents,
   // Conversations
+  identityPhoneSql, whatsappChannelPhoneSql,
   upsertConversation, upsertSocialConversation, getAllConversations, getConversationById, setConversationPinned, setCustomerNote,
   updateConversationLastMessage, markConversationAsRead, setAgentMode, claimHumanPendingNotification,
   updatePipelineState, calculateLeadQualification, applyLeadQualification, refreshLeadQualification, getOrderDraft, claimOrderCreation,

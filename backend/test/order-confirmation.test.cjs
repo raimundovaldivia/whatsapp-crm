@@ -881,3 +881,40 @@ test('un sí al recordatorio del resumen vigente sí registra el pedido', async 
   assert.equal(f.calls.orders.length, 1);
   assert.equal(result.newState, 'confirmed');
 });
+
+test('Diva responde la duda de precio y registra una sola vez al recibir «sip»', async () => {
+  const history = [];
+  const product = { id: 41, sku: 'DR-EGG-V2-XL-30-BLANCO',
+    title: 'Huevos XL blancos · Bandeja de 30', price: 10990, stock: 15 };
+  const previous = { ...draft(), items: [{ product_name: product.title, product_id: product.id, quantity: 2 }] };
+  const f = fixture({ history, products: [product], draft: previous });
+  const review = await f.pipeline.processMessage(7, 91, 'Estos son mis datos');
+  assert.match(review.response, /XL blancos/);
+  assert.match(review.response, /¿Todo correcto\?/);
+  history.push({ direction: 'outbound', content: review.response });
+  const price = await f.pipeline.processMessage(7, 91, 'El preci varía si son 2');
+  assert.match(price.response, /10\.990/);
+  assert.match(price.response, /21\.980/);
+  history.push({ direction: 'outbound', content: price.response });
+  assert.equal(f.calls.orders.length, 0);
+  const accepted = await f.pipeline.processMessage(7, 91, 'sip');
+  assert.match(accepted.response, /DR-812/);
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.orders[0].items[0].quantity, 2);
+});
+
+test('solicitar retiro conserva el borrador y deriva sin crear un despacho', async () => {
+  const initial = { ...draft(), address: 'Parcela del cliente, Las Rojas', items: [
+    { product_name: 'Huevos XL blancos · Bandeja de 30', quantity: 2 },
+  ] };
+  const f = fixture({ draft: initial, history: [] });
+  const pickup = await f.pipeline.processMessage(7, 91, 'Para ir a buscarlos');
+  assert.equal(pickup.switchToHuman, true);
+  assert.match(pickup.response, /punto y horario de retiro/);
+  assert.doesNotMatch(pickup.response, /Las Rojas|Despacho: Gratis/);
+  assert.equal(f.calls.orders.length, 0);
+  assert.equal(f.calls.extractions, 0);
+  const saved = f.calls.states.at(-1)[2];
+  assert.equal(saved.fulfillment_mode, 'pickup');
+  assert.deepEqual(saved.items, initial.items);
+});

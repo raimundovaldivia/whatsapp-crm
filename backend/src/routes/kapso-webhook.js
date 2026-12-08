@@ -675,12 +675,14 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
   const service = options.service || kapsoService;
   const eventIo = options.io || io;
   const channelId = options.channelId || null;
+  const dispatcher = options.dispatcher === true;
   try {
     const commercial = require('../services/commercial');
     const payments = await commercial.permitted(org.id,'payments');
-    const sales = await commercial.permitted(org.id,'sales_ai');
+    const sales = !dispatcher && await commercial.permitted(org.id,'sales_ai');
     if (!payments && !sales) {
       const conversation = await db.upsertConversation(org.id,parsed.from,parsed.contactName,channelId);
+      if (dispatcher) await db.setAgentMode(conversation.id, 'human');
       const message = await db.saveMessage({conversationId:conversation.id,whatsappMessageId:parsed.messageId,direction:'inbound',content:'📷 [Imagen]',type:'image',sentBy:'client',mediaId:parsed.mediaUrl || parsed.mediaId});
       if (!message) return;
       if (whatsappConfig.provider === 'meta') await preserveInboundMedia(org.id, message, parsed, whatsappConfig, service);
@@ -692,13 +694,14 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
     console.log(`[KapsoWebhook] 📸 Imagen de ${parsed.from} | mediaId: ${parsed.mediaId} — analizando con IA...`);
 
     const conversation = await db.upsertConversation(org.id, parsed.from, parsed.contactName, channelId);
-    db.touchLead(org.id, parsed.from, parsed.contactName).catch(() => {});
+    if (dispatcher) await db.setAgentMode(conversation.id, 'human');
+    else db.touchLead(org.id, parsed.from, parsed.contactName).catch(() => {});
     await service.markAsRead(parsed.messageId, whatsappConfig).catch(() => {});
-    const collection = payments ? await db.getCollectionState(org.id, parsed.from) : null;
+    const collection = payments && !dispatcher ? await db.getCollectionState(org.id, parsed.from) : null;
 
     // Evolution conserva el control humano de su conversación y registra el adjunto.
-    const managedByHuman = channelId && conversation.agent_mode && conversation.agent_mode !== 'ai'
-        && !await resumeDivaOnInbound(conversation, db);
+    const managedByHuman = dispatcher || (channelId && conversation.agent_mode && conversation.agent_mode !== 'ai'
+        && !await resumeDivaOnInbound(conversation, db));
     if (managedByHuman && !payments) {
       const message = await db.saveMessage({ conversationId: conversation.id, whatsappMessageId: parsed.messageId,
         direction: 'inbound', content: parsed.text || '📷 [Imagen]', type: 'image', sentBy: 'client', mediaId: parsed.mediaId });
@@ -769,7 +772,10 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
       });
 
       if (managedByHuman) {
-        await notifyAdminHumanPendingReply(org.id, earlyConv, imageMessage.content);
+        if (dispatcher) {
+          const deliveryInbound = require('../services/delivery-inbound-notifications');
+          deliveryInbound.notifyAssignedDriversForInbound(org.id, earlyConv, imageMessage.content).catch(() => {});
+        } else await notifyAdminHumanPendingReply(org.id, earlyConv, imageMessage.content);
         return;
       }
       if (!sales) return;
@@ -864,7 +870,7 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
     // captura calza con alguno, ese gana; si no, el de mayor prioridad.
     const candidates = collection
       ? collection.orders.map(order => ({ ...order, status: 'entregado', payment_due_amount: order.total_price }))
-      : await db.getOrdersAwaitingPayment(conversation.id).catch(() => []);
+      : await db.getOrdersAwaitingPayment(conversation.id, { acrossChannels: dispatcher }).catch(() => []);
     const toNum = v => parseFloat(String(v ?? '').replace(/[^0-9.]/g, ''));
     const paidAmt = analysis.amount ? toNum(analysis.amount) : NaN;
     let pendingOrder = null;
@@ -873,9 +879,11 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
       const matched = matches.length === 1 ? matches[0] : null;
       if (matched?.source === 'bot') pendingOrder = matched;
     } else if (!isNaN(paidAmt)) {
-      pendingOrder = candidates.find(o => Math.abs(toNum(o.payment_due_amount ?? o.total_price) - paidAmt) <= 1) || null;
+      const matches = candidates.filter(o => Math.abs(toNum(o.payment_due_amount ?? o.total_price) - paidAmt) <= 1);
+      const isLocalCurrency = !analysis.currency || analysis.currency.toUpperCase() === 'CLP';
+      pendingOrder = dispatcher && (matches.length !== 1 || !isLocalCurrency) ? null : matches[0] || null;
     }
-    if (!pendingOrder && !collection) pendingOrder = candidates[0] || null;
+    if (!pendingOrder && !collection && !dispatcher) pendingOrder = candidates[0] || null;
     const wasDelivered = isDeliveredOrder(pendingOrder);
 
     let amountMatches  = null;
@@ -911,7 +919,7 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
     // Actualizar estado del pedido. Un pedido YA ENTREGADO no retrocede a
     // "pago recibido": se queda en entregado y el comprobante pre_verified lo
     // saca de "Por cobrar" (la conciliación con la cartola lo pasa a pagado).
-    if (pendingOrder && !wasDelivered) {
+    if (pendingOrder && !wasDelivered && !dispatcher) {
       await db.updateOrder(pendingOrder.id, { status: 'payment_received' }).catch(() => {});
     }
 
