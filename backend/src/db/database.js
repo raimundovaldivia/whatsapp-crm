@@ -461,6 +461,10 @@ function identityPhoneSql(column) {
   const digits = `REGEXP_REPLACE(${column}, '[^0-9]', '', 'g')`;
   return `(CASE WHEN ${digits} ~ '^9[0-9]{8}$' THEN '56' || ${digits} ELSE ${digits} END)`;
 }
+// A linked Evolution channel without a recorded number must not inherit the official number.
+const whatsappChannelPhoneSql = `CASE WHEN wc.provider = 'evolution' THEN wc.phone_number
+  ELSE COALESCE(wc.phone_number, cfg.display_phone_number, cfg.twilio_phone_number) END`;
+
 function usableNameSql(column) {
   return `NULLIF(BTRIM(${column}), '') IS NOT NULL AND LOWER(BTRIM(${column})) <> 'cliente' AND ${column} !~ '^[+0-9 ()-]+$'`;
 }
@@ -593,7 +597,7 @@ async function getAllConversations(orgId, { unreadOnly = false } = {}) {
          COALESCE(wc.name,
            CASE WHEN cfg.provider = 'kapso' THEN 'WhatsApp Oficial (Kapso)' ELSE 'WhatsApp Oficial' END
          ) AS whatsapp_channel_name,
-         COALESCE(wc.phone_number, cfg.display_phone_number, cfg.twilio_phone_number) AS whatsapp_channel_phone,
+         ${whatsappChannelPhoneSql} AS whatsapp_channel_phone,
          COALESCE(wc.provider, cfg.provider, 'meta') AS whatsapp_provider
        FROM conversations c
        LEFT JOIN whatsapp_channels wc ON wc.id = c.whatsapp_channel_id
@@ -630,7 +634,7 @@ async function getConversationById(id, orgId = null) {
       last_msg.sent_by AS last_message_sent_by,
       last_msg.created_at AS last_message_created_at,
       COALESCE(wc.name, CASE WHEN cfg.provider = 'kapso' THEN 'WhatsApp Oficial (Kapso)' ELSE 'WhatsApp Oficial' END) AS whatsapp_channel_name,
-      COALESCE(wc.phone_number, cfg.display_phone_number, cfg.twilio_phone_number) AS whatsapp_channel_phone,
+      ${whatsappChannelPhoneSql} AS whatsapp_channel_phone,
       COALESCE(wc.provider, cfg.provider, 'meta') AS whatsapp_provider
     FROM conversations c
     LEFT JOIN whatsapp_channels wc ON wc.id = c.whatsapp_channel_id
@@ -3228,6 +3232,7 @@ module.exports = {
   // Agents
   createAgent, getAgents, createDefaultAgents,
   // Conversations
+  identityPhoneSql, whatsappChannelPhoneSql,
   upsertConversation, upsertSocialConversation, getAllConversations, getConversationById, setConversationPinned, setCustomerNote,
   updateConversationLastMessage, markConversationAsRead, setAgentMode, claimHumanPendingNotification,
   updatePipelineState, calculateLeadQualification, applyLeadQualification, refreshLeadQualification, getOrderDraft, claimOrderCreation,
