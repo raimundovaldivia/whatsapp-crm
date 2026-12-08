@@ -42,6 +42,7 @@ async function outboundConfig(orgId, conversation = null, requestedChannelId = n
 
 // Todas las rutas requieren auth
 router.use(requireAuth);
+router.use('/history-import', require('./whatsapp-history-import'));
 const { mergeConversations } = require('../services/merge-conversations');
 
 /**

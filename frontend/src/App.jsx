@@ -565,6 +565,7 @@ export default function App() {
               onSelect={handleSelectConversation}
               loading={loadingConvs}
               onRefresh={loadConversations}
+              canImportHistory={['owner', 'admin'].includes(userRole)}
               isMobile={isMobile}
             />
           )}
