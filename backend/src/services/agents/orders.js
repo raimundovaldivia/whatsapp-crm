@@ -159,6 +159,7 @@ Campos posibles:
 
 REGLAS CRÍTICAS:
 - Para product_name: si el cliente eligió de una lista presentada por el Agente (ej: "el de 12 mil", "ese", "la XL", "la bandeja grande"), deduce el producto completo mirando qué opción corresponde al precio o descripción elegida en el historial del Agente.
+- El pedido guardado es tu punto de partida. Si el último mensaje suma otro producto, mantén la cantidad y variante de los productos que ya eligió, la dirección, fecha e indicaciones de pago, salvo que el cliente los cambie.
 - Si el cliente corrige un dato (ej: "no, mi nombre es..."), usa el valor corregido.
 - Si el cliente comparte una ubicación ("[Ubicación compartida: ...]"), usa ese texto como address y deduce city de él.
 - NO inventes precios. No incluyas campo "price".
@@ -175,11 +176,20 @@ Solo el JSON, nada más.`;
   const base = normalizeDraft(currentDraft);
 
   try {
+    const savedOrder = {
+      items: base.items,
+      address: base.address,
+      address2: base.address2,
+      addressDescription: base.addressDescription,
+      city: base.city,
+      delivery_date: base.delivery_date,
+      notes: base.notes,
+    };
     const response = await client.messages.create({
       model: modelFor('fast'),
       max_tokens: 400,
       system: EXTRACT_SYSTEM,
-      messages: [{ role: 'user', content: [catalogReference, recent].filter(Boolean).join('\n\n') }],
+      messages: [{ role: 'user', content: [catalogReference, 'Pedido guardado: ' + JSON.stringify(savedOrder), recent].filter(Boolean).join('\n\n') }],
     });
 
     const text = responseText(response, '{}');
