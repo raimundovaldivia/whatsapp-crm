@@ -472,7 +472,7 @@ router.post('/shopify/sync', async (req, res) => {
 router.patch('/:id/items', async (req, res) => {
   let client;
   try {
-    const { items } = req.body;
+    const { items, paidEdit } = req.body;
     if (!Array.isArray(items)) return res.status(400).json({ error: 'items debe ser un array' });
     const clean = items.map(item => ({
       ...item,
@@ -484,10 +484,23 @@ router.patch('/:id/items', async (req, res) => {
     if (!clean.length || clean.some(item => !item.name || !Number.isSafeInteger(item.quantity) || item.quantity <= 0 || item.quantity > 1000 || !Number.isSafeInteger(item.price) || item.price < 0 || item.price > 100000000)) {
       return res.status(400).json({ error: 'Productos inválidos' });
     }
-    const total = clean.reduce((s, i) => s + i.price * i.quantity, 0);
+    const itemsTotal = clean.reduce((s, i) => s + i.price * i.quantity, 0);
+    const orderId = Number(req.params.id);
+    if (!/^\d+$/.test(req.params.id) || !Number.isInteger(orderId) || orderId <= 0 || orderId > 2147483647) {
+      return res.status(400).json({ error: 'Pedido inválido' });
+    }
     client = await getPool().connect();
     await client.query('BEGIN');
-    const orderId = parseInt(req.params.id);
+    if (paidEdit) {
+      // Repartos adquiere el bloqueo de la ruta antes del pedido.
+      await client.query(
+        `SELECT id FROM delivery_routes
+          WHERE organization_id = $1
+            AND (stop_payments ? $2 OR (status IN ('draft', 'sent') AND started_at IS NULL))
+          ORDER BY id FOR UPDATE`,
+        [req.orgId, `bot_${orderId}`]
+      );
+    }
     const { rows: [before] } = await client.query(
       'SELECT * FROM orders WHERE id = $1 AND organization_id = $2 FOR UPDATE',
       [orderId, req.orgId]
@@ -496,20 +509,70 @@ router.patch('/:id/items', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Pedido no encontrado' });
     }
+    const isPaid = ['paid', 'payment_received'].includes(before.status);
+    if (isPaid !== Boolean(paidEdit)) {
+      throw Object.assign(new Error('El estado del pedido cambió. Actualiza la ficha antes de editar.'), { status: 409 });
+    }
+
+    let total = itemsTotal;
+    let cash = before.payment_cash_amount;
+    let correctCash = false;
+    if (isPaid) {
+      const updatedAt = before.updated_at == null ? null : new Date(before.updated_at).toISOString();
+      if (paidEdit.updatedAt !== updatedAt) {
+        throw Object.assign(new Error('El pedido cambió. Actualiza la ficha antes de editar.'), { status: 409 });
+      }
+      const storedItems = safeJSON(before.items, []);
+      const previousItems = Array.isArray(storedItems) ? storedItems : [];
+      const previousItemsTotal = previousItems.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0);
+      const previousTotal = Number(before.total_price);
+      // Conserva los ajustes aplicados al total, como descuentos o despacho.
+      total += previousTotal - previousItemsTotal;
+      if (!Number.isSafeInteger(total) || total <= 0 || total > 2147483647) {
+        throw Object.assign(new Error('El total debe ser un monto válido en pesos.'), { status: 400 });
+      }
+      if (before.payment_method === 'efectivo') {
+        cash = paidEdit.cash;
+        if (!Number.isSafeInteger(cash) || cash !== total) {
+          throw Object.assign(new Error('El efectivo recibido debe coincidir con el total del pedido pagado.'), { status: 400 });
+        }
+        correctCash = cash !== Number(before.payment_cash_amount ?? previousTotal);
+        if (correctCash && await installmentTotal(client, req.orgId, 'bot', orderId) > 0) {
+          throw Object.assign(new Error('Este pedido tiene abonos. Revisa su cuenta antes de corregir el efectivo.'), { status: 409 });
+        }
+      } else if (total !== previousTotal) {
+        throw Object.assign(new Error('El total debe coincidir con el pago ya registrado para este medio de pago.'), { status: 409 });
+      }
+    }
+
     const { rows: [updated] } = await client.query(
-      `UPDATE orders SET items = $1, total_price = $2, updated_at = NOW()
+      `UPDATE orders SET items = $1, total_price = $2,
+         payment_cash_amount = CASE WHEN $6::boolean THEN $5 ELSE payment_cash_amount END,
+         updated_at = NOW()
         WHERE id = $3 AND organization_id = $4 RETURNING *`,
-      [JSON.stringify(clean), String(total), orderId, req.orgId]
+      [JSON.stringify(clean), String(total), orderId, req.orgId, cash, correctCash]
     );
-    const syncedRoutes = await syncOrderIntoUnstartedRoutes(client, req.orgId, 'bot', orderId, clean, total);
+
+    if (correctCash) {
+      const stopKey = `bot_${orderId}`;
+      await client.query(
+        `UPDATE delivery_routes
+            SET stop_payment_amounts = jsonb_set(stop_payment_amounts, ARRAY[$2, 'cash'], to_jsonb($3::numeric))
+          WHERE organization_id = $1 AND stop_payments->>$2 = 'efectivo'
+            AND stop_statuses->>$2 = 'entregado' AND jsonb_typeof(stop_payment_amounts->$2) = 'object'`,
+        [req.orgId, stopKey, cash]
+      );
+    }
+    const syncedRoutes = isPaid && before.delivered_at ? 0 : await syncOrderIntoUnstartedRoutes(client, req.orgId, 'bot', orderId, clean, total);
     await client.query('COMMIT');
-    const notification = await sendOrderEditNotification(req.orgId, {
+    const notification = isPaid ? null : await sendOrderEditNotification(req.orgId, {
       source: 'bot', id: orderId, before, after: updated,
     });
     res.json({ success: true, data: updated, notification, syncedRoutes, checklistReset: syncedRoutes > 0 });
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
-    res.status(500).json({ success: false, error: err.message });
+    if (!err.status) console.error('[Orders/items]', err.message);
+    res.status(err.status || 500).json({ success: false, error: err.status ? err.message : 'No se pudieron guardar los productos.' });
   } finally { client?.release(); }
 });
 
