@@ -8,7 +8,7 @@ function variants(products) {
   const formats = new Map();
   for (const product of products) {
     const match = /^DR-EGG-V2-(S|M|L|XL|JUMBO)-(20|30)-(MIXTO|CAFE|BLANCO)$/.exec(product.sku || '');
-    if (!match || product.active === false || (product.inventoryQuantity != null && Number(product.inventoryQuantity) === 0)) continue;
+    if (!match || product.active === false || product.available === false || (product.inventoryQuantity != null && Number(product.inventoryQuantity) === 0)) continue;
     const [, grade, units, color] = match;
     const key = grade + '-' + units;
     if (!formats.has(key)) formats.set(key, { grade, units, options: {} });
@@ -53,8 +53,9 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
   if (!formats.size) return null;
   const text = normalize(message);
   const pending = previous._egg_color_pending;
-  const isColorReply = /^\s*(?:(?:las?|los|ambas|todos|solo|las dos|una|1|dos|2)\s+)*(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/.test(text)
-    || /\b(?:bandejas?|huevos?|prefiero|quiero|dejame|anotame|de cada)\b/.test(text);
+  const isColorReply = /^\s*(?:(?:en|las?|los|ambas|todos|solo|las dos|una|1|dos|2)\s+)*(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/.test(text)
+    || /\b(?:bandejas?|huevos?|prefiero|quiero|dejame|anotame|de cada)\b/.test(text)
+    || /^\s*(?:jumbo|xl|l|m|s|primera)\s+(?:en\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)\s*[.!]?\s*$/.test(text);
   const requested = isColorReply ? requestedColors(text) : [];
   const indifferent = /\b(?:me da (?:lo )?mismo|cualquiera|la que tengan|lo que tengan)\b/.test(text);
   const namedGrades = new Set(text.match(/\b(?:jumbo|xl|l|m|s|primera)\b/g));
@@ -84,7 +85,14 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
     const { grade, units, options } = formats.get(key);
     const available = Object.keys(colors).filter(color => options[color]);
     const quantity = entries.reduce((sum, { item }) => sum + (Number(item.quantity) || 1), 0);
-    let selected = previous._egg_color_choices?.[key];
+    const previousEntries = (previous.items || []).filter(item => itemFormat(item, formats) === key);
+    const previousColors = previousEntries.map(item => available.find(color => {
+      const product = options[color];
+      return item.product_id != null && String(item.product_id) === String(product.id)
+        && normalize(itemName(item)) === normalize(product.title);
+    }));
+    const remembered = previousColors.length === 1 && previousColors[0] ? previousColors : null;
+    let selected = previous._egg_color_choices?.[key] || remembered;
     if (key === target) {
       if (requested[0] === 'split') selected = quantity === 2 && options.MIXTO && options.CAFE ? ['MIXTO', 'CAFE'] : null;
       else if (requested.length) selected = requested;
@@ -96,13 +104,14 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
       if (!unresolved) {
         const label = grade === 'JUMBO' ? 'Jumbo' : grade;
         const presentation = `${quantity === 1 ? 'la bandeja' : 'las ' + quantity + ' bandejas'} de ${units} huevos ${label}`;
-        const shown = options.MIXTO && options.CAFE ? ['MIXTO', 'CAFE'] : available;
-        const labels = shown.map(color => colors[color]);
+        const labels = available.map(color => colors[color]);
         const reply = labels.length === 1 ? `Para ${presentation}, tenemos ${labels[0]}. ¿Te sirve esa presentación?`
           : `Para ${presentation}, ¿prefieres ${labels.join(' o ')}?`;
         unresolved = { key, reply: key === target && requested.length > 1
           ? `Para ${presentation}, ¿cuántas quieres de cada presentación? Tenemos ${labels.join(' y ')}.`
-          : reply };
+          : key === target && requested.length === 1 && colors[requested[0]] && !options[requested[0]]
+            ? `Esa presentación no está disponible para este formato. ${reply}`
+            : reply };
       }
       continue;
     }

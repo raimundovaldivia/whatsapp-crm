@@ -64,3 +64,45 @@ test('aclaraciones breves conservan solo un resumen enviado y vigente', () => {
     assert.equal(checkout.matchesReview(previous, { ...draft, notes: 'Otra nota' }, priced, [...history, followup]), false);
   }
 });
+
+test('conserva la bandeja XL blanca ante un sí y acepta el color alternativo explícito', () => {
+  const { chooseColors } = require('../src/services/egg-order-color');
+  const { isBareAffirmative } = require('../src/services/order-input-policy');
+  const products = [['BLANCO', 'blancos'], ['MIXTO', 'mixtos'], ['CAFE', 'café']].map(([color, label], id) => ({
+    id: id + 1, sku: 'DR-EGG-V2-XL-30-' + color, title: 'Huevos XL ' + label + ' · Bandeja de 30', price: 10990
+  }));
+  const generic = { product_name: 'Huevos XL bandeja 30', quantity: 2 };
+  const previous = { items: [{ product_name: products[0].title, product_id: 1, quantity: 2 }] };
+  const draft = { items: [generic] };
+  assert.equal(isBareAffirmative('sip'), true);
+  assert.equal(isBareAffirmative('sip pero mixtos'), false);
+  assert.equal(chooseColors({ products, previous, draft, message: 'sip', affirmative: true }), null);
+  assert.equal(draft.items[0].product_id, 1);
+  assert.equal(draft.items[0].quantity, 2);
+  const pickup = { items: [generic] };
+  const unavailable = chooseColors({ products: products.slice(1), previous,
+    draft: pickup, message: 'XL en blancos', affirmative: false });
+  assert.match(unavailable, /no está disponible/);
+  const substitute = { items: [generic] };
+  assert.equal(chooseColors({ products: products.slice(1), previous: pickup,
+    draft: substitute, message: 'En mixtos', affirmative: false }), null);
+  assert.equal(substitute.items[0].product_id, 2);
+  assert.equal(substitute.items[0].quantity, 2);
+  assert.match(chooseColors({ products, previous: {}, draft: { items: [generic] }, message: '2 bandejas XL' }), /blancas/);
+});
+
+test('distingue retiro y consulta de precio durante el cierre', () => {
+  const { isPickupRequest, requestsDispatchInstead, isCheckoutPriceQuestion } = require('../src/services/order-input-policy');
+  assert.equal(isPickupRequest('Para ir a buscarlos'), true);
+  assert.equal(isPickupRequest('Cliente prefiere ir a buscarlos (retiro en tienda) en lugar de despacho'), true);
+  assert.equal(isPickupRequest('Vivo en una parcela cerca de Las Rojas'), false);
+  assert.equal(isPickupRequest('No quiero ir a buscarlos, prefiero despacho'), false);
+  assert.equal(requestsDispatchInstead('Mejor con despacho'), true);
+  assert.equal(isCheckoutPriceQuestion('El preci varía si son 2'), true);
+  assert.equal(isCheckoutPriceQuestion('Quiero cambiar a 2 bandejas'), false);
+  const reviewed = { ...draft, _reviewed_order: checkout.signature(draft, priced) };
+  const priceAnswer = checkout.priceReply(priced, []) + '\n\n¿Confirmas el pedido del resumen anterior?';
+  assert.match(priceAnswer, /11\.990/);
+  assert.equal(checkout.matchesReview(reviewed, reviewed, priced, [...history, { direction: 'outbound', content: priceAnswer }]), true);
+  assert.equal(checkout.matchesReview(reviewed, reviewed, { ...priced, total: 12990 }, history), false);
+});
