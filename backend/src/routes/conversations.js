@@ -1093,29 +1093,41 @@ router.post('/merge-duplicates', requireRole('owner', 'admin', 'supervisor'), as
 router.get('/search-messages', async (req, res) => {
   const pool = getPool();
   try {
-    const { from, to } = req.query;
+    const { from, to, evolutionPhone } = req.query;
     const dated = from !== undefined || to !== undefined;
     if (dated && (!validDate(from) || !validDate(to) || from > to)) {
       return res.status(400).json({ success: false, error: 'Selecciona un rango de fechas válido.' });
     }
+    if (evolutionPhone !== undefined && (typeof evolutionPhone !== 'string' || !/^[1-9]\d{7,14}$/.test(evolutionPhone))) {
+      return res.status(400).json({ success: false, error: 'Selecciona un número de Evolution válido.' });
+    }
     const q = (req.query.q || '').trim();
     if (q.length < 2) return res.json({ success: true, data: [] });
 
+    const params = [req.orgId, `%${q}%`];
+    if (dated) params.push(from, to);
+    const lineParam = evolutionPhone ? `$${params.push(evolutionPhone)}` : null;
     const { rows } = await pool.query(`
       SELECT DISTINCT ON (m.conversation_id)
         c.id, c.contact_name, c.phone_number, c.agent_mode, c.pipeline_state,
         c.unread_count, c.last_message_at,
+        ${lineParam ? `'evolution' AS whatsapp_provider, ${db.whatsappChannelPhoneSql} AS whatsapp_channel_phone,` : ''}
         m.content  AS matched_content,
         m.direction,
         m.created_at AS matched_at
       FROM messages m
       JOIN conversations c ON c.id = m.conversation_id
+      ${lineParam ? `LEFT JOIN whatsapp_channels wc ON wc.id = c.whatsapp_channel_id AND wc.organization_id = c.organization_id
+      LEFT JOIN whatsapp_configs cfg ON cfg.organization_id = c.organization_id` : ''}
       WHERE c.organization_id = $1
         AND m.content ILIKE $2
+        ${lineParam ? `AND c.source_channel = 'whatsapp'
+        AND COALESCE(wc.provider, cfg.provider, 'meta') = 'evolution'
+        AND ${db.identityPhoneSql(db.whatsappChannelPhoneSql)} = ${lineParam}` : ''}
         ${dated ? `AND c.source_channel = 'whatsapp' AND ${inboundDuringRange('m', '$3', '$4')}` : ''}
       ORDER BY m.conversation_id, m.created_at DESC
       ${dated ? '' : 'LIMIT 25'}
-    `, dated ? [req.orgId, `%${q}%`, from, to] : [req.orgId, `%${q}%`]);
+    `, params);
 
     res.json({ success: true, data: rows });
   } catch (err) {
