@@ -1,0 +1,165 @@
+const { installmentTotal, recordInstallmentInTransaction, transferAmount } = require('./order-installments');
+const { randomUUID } = require('node:crypto');
+
+function failure(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+async function getImage(client, orgId, messageId) {
+  const { rows: [image] } = await client.query(
+    "SELECT m.media_id, m.conversation_id, c.phone_number, c.contact_name FROM messages m " +
+    "JOIN conversations c ON c.id=m.conversation_id AND c.organization_id=$1 " +
+    "WHERE m.id=$2 AND m.direction='inbound' AND m.type='image' AND NULLIF(m.media_id,'') IS NOT NULL",
+    [orgId, messageId]
+  );
+  if (!image) throw failure(404, 'Imagen del chat no encontrada.');
+  return image;
+}
+
+async function getProof(client, orgId, image, lock = false) {
+  const { rows } = await client.query(
+    "SELECT id, order_id, status, extracted_amount, extracted_reference, verification_method, bank_movement_id " +
+    "FROM payment_proofs WHERE organization_id=$1 AND conversation_id=$2 AND media_id=$3 " +
+    "ORDER BY (status='verified' OR bank_movement_id IS NOT NULL) DESC, id LIMIT 2 " + (lock ? 'FOR UPDATE' : ''),
+    [orgId, image.conversation_id, image.media_id]
+  );
+  if (rows.length > 1) throw failure(409, 'Esta imagen tiene más de un registro. Revísalos en Evidencias.');
+  return rows[0] || null;
+}
+
+async function getOrders(client, orgId, image, orderId = null) {
+  const sql = [
+    "SELECT o.*, EXISTS (SELECT 1 FROM bank_movements b WHERE b.organization_id=o.organization_id",
+    "AND b.status='matched' AND (",
+    "b.matched_orders @> jsonb_build_array(jsonb_build_object('source','bot','id',o.id)) OR",
+    "b.matched_orders @> jsonb_build_array(jsonb_build_object('source','bot','id',o.id::text)))) AS bank_paid,",
+    "(SELECT COUNT(*) FROM payment_proofs p WHERE p.organization_id=o.organization_id",
+    "AND p.order_id=o.id AND p.status<>'rejected') AS proof_count,",
+    "(SELECT COALESCE(SUM(i.amount),0) FROM order_installments i WHERE i.organization_id=o.organization_id",
+    "AND i.source='bot' AND i.order_id=o.id::text) AS installments",
+    "FROM orders o LEFT JOIN conversations oc ON oc.id=o.conversation_id AND oc.organization_id=o.organization_id",
+    "WHERE o.organization_id=$1 AND (o.conversation_id=$2 OR (length($3::text)>=8",
+    "AND regexp_replace(COALESCE(NULLIF(o.customer_phone,''),oc.phone_number,''),'[^0-9]','','g')=$3))",
+    "AND ($4::integer IS NULL OR o.id=$4) AND o.status NOT IN ('draft','cancelado','cancelled','refunded')",
+    "AND (o.status='paid' OR COALESCE(o.payment_method,'transferencia') IN ('transferencia','mixto'))",
+    "ORDER BY o.created_at DESC",
+  ].join(' ');
+  return (await client.query(sql + (orderId ? ' FOR UPDATE OF o' : ''), [
+    orgId, image.conversation_id, String(image.phone_number || '').split(/[@:]/)[0].replace(/\D/g, ''), orderId,
+  ])).rows;
+}
+
+function paid(order) {
+  return order.status === 'paid' || order.bank_paid;
+}
+
+function balance(order) {
+  return paid(order) ? 0 : Math.max(0, transferAmount(order) - Number(order.installments));
+}
+
+async function getContext(pool, orgId, messageId) {
+  const image = await getImage(pool, orgId, messageId);
+  const [proof, orders] = await Promise.all([getProof(pool, orgId, image), getOrders(pool, orgId, image)]);
+  return {
+    proof,
+    orders: orders.map(order => ({
+      id: order.id, date: order.created_at, total: Number(order.total_price),
+      balance: balance(order), paid: paid(order), proofCount: Number(order.proof_count),
+    })),
+  };
+}
+
+async function verify(client, orgId, userId, order, proof, input) {
+  if (proof.order_id !== order.id) throw failure(409, 'Vincula el comprobante a este pedido antes de verificarlo.');
+  const reference = typeof input.reference === 'string' ? input.reference.trim() : '';
+  const normalized = reference.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const amount = input.amount;
+  if (reference.length > 120 || normalized.length < 4 || !Number.isSafeInteger(amount) || amount < 1 || amount > 2147483647) {
+    throw failure(400, 'Ingresa el monto y el número de operación del comprobante.');
+  }
+  const { rows: [duplicate] } = await client.query(
+    "SELECT 1 FROM payment_proofs WHERE organization_id=$1 AND id<>$2 AND status='verified' " +
+    "AND regexp_replace(upper(extracted_reference),'[^A-Z0-9]','','g')=$3 AND extracted_amount=$4 " +
+    "UNION ALL SELECT 1 FROM bank_movements WHERE organization_id=$1 AND status='matched' " +
+    "AND regexp_replace(upper(doc_number),'[^A-Z0-9]','','g')=$3 AND amount=$4 AND NOT (" +
+    "COALESCE(matched_orders,'[]'::jsonb) @> jsonb_build_array(jsonb_build_object('source','bot','id',$5::integer)) OR " +
+    "COALESCE(matched_orders,'[]'::jsonb) @> jsonb_build_array(jsonb_build_object('source','bot','id',$5::text))) LIMIT 1",
+    [orgId, proof.id, normalized, amount, order.id]
+  );
+  if (duplicate) throw failure(409, 'Esta transferencia ya figura verificada o conciliada.');
+  let method = 'chat_evidence';
+  if (!paid(order)) {
+    const remaining = transferAmount(order) - await installmentTotal(client, orgId, 'bot', order.id);
+    if (remaining <= 0 || amount > remaining) throw failure(409, 'El monto supera el saldo pendiente del pedido.');
+    const { rows: [settled] } = await client.query(
+      "SELECT 1 FROM payment_proofs WHERE organization_id=$1 AND order_id=$2 AND id<>$3 AND status='verified' " +
+      "AND verification_method IS DISTINCT FROM 'chat_installment' LIMIT 1",
+      [orgId, order.id, proof.id]
+    );
+    if (settled) throw failure(409, 'El pedido ya tiene un comprobante que acredita el saldo.');
+    if (amount < remaining) {
+      await recordInstallmentInTransaction(client, orgId, userId, {
+        source: 'bot', id: order.id, amount, method: 'transferencia', requestId: randomUUID(),
+      });
+      method = 'chat_installment';
+    } else {
+      await client.query(
+        "UPDATE orders SET status='paid', payment_method=COALESCE(payment_method,'transferencia'), " +
+        "payment_marked_at=COALESCE(payment_marked_at,NOW()), payment_marked_by=$3, updated_at=NOW() " +
+        "WHERE organization_id=$1 AND id=$2",
+        [orgId, order.id, userId ?? null]
+      );
+      method = 'chat_payment';
+    }
+  }
+  return (await client.query(
+    "UPDATE payment_proofs SET status='verified', verification_method=$3, extracted_amount=$4, extracted_reference=$5 " +
+    "WHERE organization_id=$1 AND id=$2 RETURNING id, order_id, status, verification_method, extracted_amount, extracted_reference",
+    [orgId, proof.id, method, amount, reference]
+  )).rows[0];
+}
+
+async function updateFromChat(pool, orgId, userId, messageId, input) {
+  const { orderId, action } = input || {};
+  if (!Number.isInteger(orderId) || orderId < 1 || orderId > 2147483647 || !['link', 'verify'].includes(action)) {
+    throw failure(400, 'Selecciona un pedido válido.');
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('chat-payment-proofs'), $1::integer)", [orgId]);
+    const image = await getImage(client, orgId, messageId);
+    const [order] = await getOrders(client, orgId, image, orderId);
+    if (!order) throw failure(404, 'Pedido del cliente no encontrado.');
+    let proof = await getProof(client, orgId, image, true);
+    if (proof?.status === 'verified' || proof?.bank_movement_id) {
+      if (proof.order_id !== order.id) throw failure(409, 'El comprobante ya se verificó en otro pedido.');
+    } else if (action === 'verify') {
+      if (!proof || proof.status === 'rejected') throw failure(409, 'Vincula un comprobante pendiente antes de verificarlo.');
+      proof = await verify(client, orgId, userId, order, proof, input);
+    } else if (proof?.status === 'rejected') {
+      throw failure(409, 'El comprobante está rechazado. Revísalo en Evidencias.');
+    } else if (proof) {
+      proof = (await client.query(
+        "UPDATE payment_proofs SET order_id=$3, status='pending', amount_matches=NULL, verification_method='chat_pending' " +
+        "WHERE organization_id=$1 AND id=$2 RETURNING id, order_id, status, verification_method, extracted_amount, extracted_reference",
+        [orgId, proof.id, order.id]
+      )).rows[0];
+    } else {
+      proof = (await client.query(
+        "INSERT INTO payment_proofs (organization_id,conversation_id,order_id,media_id,customer_phone,customer_name,verification_method) " +
+        "VALUES ($1,$2,$3,$4,$5,$6,'chat_pending') RETURNING id, order_id, status, verification_method",
+        [orgId, image.conversation_id, order.id, image.media_id, image.phone_number, image.contact_name]
+      )).rows[0];
+    }
+    await client.query('COMMIT');
+    return proof;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = { getContext, updateFromChat };
