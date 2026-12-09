@@ -49,6 +49,11 @@ export function offerCatalog(data) {
     && (Number(product.stock) > 0 || Number(product.stock) === -1));
 }
 
+export function offerProductsForAudience(products, audience) {
+  if (audience === 'all') return products;
+  return products.filter(product => (product.is_business === true) === (audience === 'empresa'));
+}
+
 export function offerExpiryInput(value) {
   if (!value) return '';
   const raw = String(value);
@@ -156,9 +161,10 @@ export function setEntryOfferChecks(plan, index, results, snapshot) {
 }
 
 // Pone la oferta en cada destinatario, reemplazando la del mismo producto si ya existía.
-export function applyOfferToAll(plan, fields) {
+export function applyOfferToAll(plan, fields, matchesAudience = () => true) {
   const productId = String(fields.product_id ?? '');
   return { ...plan, entries: plan.entries.map(entry => {
+    if (!matchesAudience(entry.contact)) return entry;
     const others = offersList(entry).filter(o => String(o.product_id ?? '') !== productId);
     const offers = [...others, { ...fields, recipients: [entry.item.phone] }];
     return { ...entry, item: { ...entry.item, offers }, offerChecks: [] };
@@ -169,7 +175,7 @@ export function applyOfferToAll(plan, fields) {
 export function summarizeDraftAudience(prepared, excluded = []) {
   const labels = {
     unavailable: 'Contacto no disponible', opt_out: 'Baja o contacto excluido', purchase_details: 'Revisar productos y cantidades de la última compra',
-    audience: 'Fuera del público elegido', recent_decline: 'Rechazo en las últimas 48 horas',
+    offer_audience: 'Sin oferta para este tipo de cliente', audience: 'Fuera del público elegido', recent_decline: 'Rechazo en las últimas 48 horas',
     recent_issue: 'Reclamo o gestión sensible reciente', recent_campaign: 'Campaña reciente sin respuesta',
     instruction: 'Exclusión según la instrucción', manual: 'Excluido durante la revisión',
   };
