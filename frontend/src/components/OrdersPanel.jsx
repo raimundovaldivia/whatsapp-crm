@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 
 import { ordersAPI, api, conversationsAPI } from '../utils/api.js';
+import { comparablePhone, paymentChatChannels } from '../utils/chat-channels.js';
 import ConciliacionPanel from './ConciliacionPanel.jsx';
 import PaymentProofsPanel from './PaymentProofsPanel.jsx';
 import PaymentAccountsPanel from './PaymentAccountsPanel.jsx';
@@ -197,6 +198,10 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
 
   // Drawer de conversación
   const [convDrawer,     setConvDrawer]     = useState(null);
+  const [drawerConversationId, setDrawerConversationId] = useState(null);
+  const [drawerChannels, setDrawerChannels] = useState([]);
+  const [drawerChannelsStatus, setDrawerChannelsStatus] = useState('');
+  const [drawerChannelsRetry, setDrawerChannelsRetry] = useState(0);
   const [drawerMsgs,     setDrawerMsgs]     = useState([]);
   const [drawerLoading,  setDrawerLoading]  = useState(false);
   const [drawerError,    setDrawerError]    = useState(false);
@@ -209,10 +214,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     setConvDrawer(null);
   }, []);
 
-  const openConvDrawer = useCallback(async (convId, name, phone, orderLabel) => {
-    if (!convId) return;
+  const loadDrawerMessages = useCallback(async (convId) => {
     const requestId = ++drawerRequestRef.current;
-    setConvDrawer({ convId, name, phone, orderLabel });
+    setDrawerConversationId(convId);
     setDrawerMsgs([]);
     setDrawerError(false);
     setDrawerLoading(true);
@@ -228,6 +232,29 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       if (requestId === drawerRequestRef.current) setDrawerLoading(false);
     }
   }, [paymentsMode]);
+
+  const openConvDrawer = useCallback((convId, name, phone, orderLabel) => {
+    if (!convId) return;
+    setConvDrawer({ convId, name, phone, orderLabel });
+    setDrawerChannels([]);
+    setDrawerChannelsStatus('');
+    loadDrawerMessages(convId);
+  }, [loadDrawerMessages]);
+
+  useEffect(() => {
+    const phone = comparablePhone(convDrawer?.phone);
+    if (!paymentsMode || !phone || !convDrawer?.convId) return;
+    let cancelled = false;
+    setDrawerChannelsStatus('loading');
+    conversationsAPI.getByPhone(phone).then(rows => {
+      if (cancelled) return;
+      setDrawerChannels(paymentChatChannels(convDrawer.convId, phone, rows));
+      setDrawerChannelsStatus('');
+    }).catch(() => {
+      if (!cancelled) setDrawerChannelsStatus('error');
+    });
+    return () => { cancelled = true; };
+  }, [paymentsMode, convDrawer, drawerChannelsRetry]);
 
   useEffect(() => {
     if (!convDrawer) return;
@@ -1426,13 +1453,35 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
             </button>
           </div>
 
+          {paymentsMode && (drawerChannels.length > 1 || drawerChannelsStatus) && (
+            <div style={{ padding: '8px 18px', borderBottom: `1px solid ${colors.border}`, fontSize: '12px', color: colors.textSecondary }}>
+              {drawerChannelsStatus === 'loading' ? (
+                <span role="status">Buscando números con historial…</span>
+              ) : drawerChannelsStatus === 'error' ? (
+                <span role="alert">No se pudieron cargar los números. <button type="button" onClick={() => setDrawerChannelsRetry(value => value + 1)}>Reintentar</button></span>
+              ) : drawerChannels.length > 1 ? (
+                <label style={{ display: 'grid', gap: '4px' }}>
+                  Número de WhatsApp
+                  <select value={String(drawerConversationId)} onChange={event => loadDrawerMessages(event.target.value)}
+                    style={{ width: '100%', padding: '5px 7px', border: `1px solid ${colors.border}`, borderRadius: 6, color: colors.textPrimary, backgroundColor: colors.bgPanel }}>
+                    {drawerChannels.map(channel => {
+                      const number = comparablePhone(channel.whatsapp_channel_phone);
+                      const label = [channel.whatsapp_channel_name, number && `+${number}`].filter(Boolean).join(' · ') || 'Chat del pedido';
+                      return <option key={channel.id} value={String(channel.id)}>{label}</option>;
+                    })}
+                  </select>
+                </label>
+              ) : null}
+            </div>
+          )}
+
           {/* Mensajes */}
           <div style={{ flex: 1, overflowY: 'auto', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {drawerLoading ? (
               <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>Cargando...</div>
             ) : drawerError ? (
               <div role="alert" style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>
-                No se pudo cargar el chat. <button type="button" onClick={() => openConvDrawer(convDrawer.convId, convDrawer.name, convDrawer.phone, convDrawer.orderLabel)}>Reintentar</button>
+                No se pudo cargar el chat. <button type="button" onClick={() => loadDrawerMessages(drawerConversationId)}>Reintentar</button>
               </div>
             ) : drawerMsgs.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>Sin mensajes</div>
