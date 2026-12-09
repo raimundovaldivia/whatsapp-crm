@@ -18,6 +18,7 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 const { runBacktesting, applyCalibration } = require('../services/reengagement-calibration');
 const { activateDivaForAutomatedMessage } = require('../services/conversation-mode');
 const campaignGuard = require('../services/broadcast-campaign-guard');
+const { activeOrderPhones } = require('../services/broadcast-active-orders');
 const { buildCustomerIdentityMap, consolidateCustomerCandidates, loadCustomerIdentityMap } = require('../services/customer-identity');
 const {
   getBodyComponent,
@@ -1816,6 +1817,16 @@ router.post('/submit-templates', async (req, res) => {
 /* ─────────────────────────────────────────────────────────────────────
    Historial auditable de campañas masivas
 ───────────────────────────────────────────────────────────────────── */
+router.get('/active-order-phones', async (req, res) => {
+  try {
+    const phones = await activeOrderPhones(getPool(), req.orgId);
+    res.set('Cache-Control', 'no-store').json({ phones });
+  } catch (error) {
+    console.error('[Broadcast active orders]', error.message);
+    res.status(500).json({ error: 'No se pudieron verificar los pedidos vigentes' });
+  }
+});
+
 router.get('/sending-methods', async (req, res) => {
   try { res.json({ methods: await require('../services/broadcast-sender').sendingMethods(req.orgId) }); }
   catch (error) { res.status(503).json({ error: 'No se pudieron consultar las conexiones' }); }
@@ -1967,6 +1978,10 @@ router.post('/campaigns', async (req, res) => {
       }
       pacing.purpose = 'repurchase';
     }
+    if (req.body.includeActiveOrders !== undefined && typeof req.body.includeActiveOrders !== 'boolean') {
+      return res.status(400).json({ error: 'La opción para incluir pedidos vigentes debe ser verdadera o falsa' });
+    }
+    const campaignSettings = { ...pacing, includeActiveOrders: req.body.includeActiveOrders === true };
     const totalCount = Number(total);
     let scheduledFor = null;
     if (req.body.scheduledFor) {
@@ -1987,7 +2002,7 @@ router.post('/campaigns', async (req, res) => {
          (organization_id, created_by, template_name, total_count, test_mode, test_phone, sending_provider, sending_channel_id, pacing_settings, scheduled_for)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
       [req.orgId, req.userId, templateName, totalCount, !!testMode,
-        testPhone ? db.normalizePhone(testPhone) : null, sendingProvider, sendingChannelId, pacing ? JSON.stringify(pacing) : null,
+        testPhone ? db.normalizePhone(testPhone) : null, sendingProvider, sendingChannelId, JSON.stringify(campaignSettings),
         scheduledFor ? scheduledFor.toISOString() : null]
     );
     res.json({ success: true, campaign: rows[0] });
@@ -2671,6 +2686,7 @@ async function sendBulk(req, res) {
   let pacing = req.body.pacingSettings || {};
   let nextSendDelaySeconds;
   let excludeOrdersThisWeek = false;
+  let excludeActiveOrders = false;
   let sendingProvider = req.body.sendingProvider || null;
   let sendingChannelId = req.body.sendingChannelId || null;
   if (!Array.isArray(items) || !items.length) {
@@ -2695,6 +2711,7 @@ async function sendBulk(req, res) {
     }
     pacing = campaign.pacing_settings || {};
     excludeOrdersThisWeek = pacing.excludeOrdersThisWeek === true;
+    excludeActiveOrders = pacing.includeActiveOrders === false && !campaign.test_mode;
     sendingProvider = campaign.sending_provider || 'kapso';
     sendingChannelId = campaign.sending_channel_id || null;
     if (campaign.status === 'paused_payment') {
@@ -2751,6 +2768,12 @@ async function sendBulk(req, res) {
           results.push({ phone: item.phone, success: false, skipped: true, error: reason });
           continue;
         }
+      }
+      if (excludeActiveOrders && (await activeOrderPhones(getPool(), req.orgId, item.phone)).length) {
+        const reason = 'Cliente con pedido vigente';
+        await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });
+        results.push({ phone: item.phone, success: false, skipped: true, error: reason });
+        continue;
       }
       if (excludeOrdersThisWeek && await require('../services/broadcast-resume').hasOrderThisWeek(getPool(), req.orgId, item.phone)) {
         const reason = 'Hizo un pedido esta semana (hora de Chile)';
