@@ -3055,7 +3055,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         {canConfigureOffers && (
           <fieldset disabled={sending || drafting || !!reviewPlan} style={{ margin: '6px 0', flex: '1 0 100%', boxSizing: 'border-box', minWidth: 0, border: `1px solid ${colors.border}`, borderRadius: 8 }}>
             <legend>Ofertas para esta campaña</legend>
-            <p style={{ fontSize: 12, color: colors.textSecondary }}>Se incluyen en cada borrador y quedan vinculadas al chat al enviar.</p>
+            <p style={{ fontSize: 12, color: colors.textSecondary }}>Cada borrador incluye las ofertas para su tipo de cliente. Al enviar, las ofertas quedan vinculadas al chat.</p>
             {offerProductsLoading && <p role="status">Cargando productos…</p>}
             {offerProductsError && <p role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}
             {!offerProductsLoading && !offerProductsError && !campaignOfferProducts.length && <p role="status">No hay productos disponibles para este público.</p>}
@@ -3736,7 +3736,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     {offerProductsError && <div role="alert" style={{ fontSize: 12 }}>
                       {offerProductsError} <button type="button" disabled={offerProductsLoading} onClick={loadOfferProducts}>Reintentar productos</button>
                     </div>}
-                    {!offerProductsLoading && !offerProductsError && !offerProducts.length && <div style={{ fontSize: 12 }}>No hay productos disponibles para vender.</div>}
+                    {!offerProductsLoading && !offerProductsError && !recipientProducts.length && <div style={{ fontSize: 12 }}>No hay productos disponibles para este tipo de cliente.</div>}
                     {entry.requireOffer && !offers.length && <div style={{ fontSize: 12, color: colors.textSecondary }}>Completa las ofertas de este borrador recuperado antes de marcarlo revisado.</div>}
                     {duplicates.length > 0 && <div style={{ fontSize: 12, color: colors.red || '#c0392b', marginBottom: 8 }}>Hay dos ofertas del mismo producto. Deja una por producto.</div>}
                     {offers.length === 0 && <div style={{ fontSize: 12, color: colors.textSecondary }}>Sin oferta para este destinatario.</div>}
