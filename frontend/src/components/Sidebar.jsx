@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useSyncExternalStore } from 'react';
+import { Component, createRef, useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { MessageSquare, Search, RefreshCw, Plus, X, Send, Flame, Loader, Stethoscope, GitMerge, RotateCcw, Upload } from 'lucide-react';
 import WhatsAppHistoryImport from './WhatsAppHistoryImport.jsx';
 import ConversationItem from './ConversationItem.jsx';
@@ -20,6 +20,41 @@ const recoveryReasons = {
   opted_out: 'Contacto dado de baja',
   duplicate: 'El bot detectó un turno repetido',
 };
+
+class ConversationList extends Component {
+  listRef = createRef();
+
+  getSnapshotBeforeUpdate(previousProps) {
+    const { draftOrder } = this.props;
+    const list = this.listRef.current;
+    if (previousProps.draftOrder === draftOrder || list.scrollTop <= 0) return null;
+
+    const viewport = list.getBoundingClientRect();
+    for (const row of list.children) {
+      const id = row.dataset.conversationId;
+      if (!id || previousProps.draftOrder.get(id) !== draftOrder.get(id)) continue;
+
+      const bounds = row.getBoundingClientRect();
+      if (bounds.top >= viewport.bottom) break;
+      if (bounds.bottom > viewport.top) {
+        return { row, offset: bounds.top - viewport.top };
+      }
+    }
+    return null;
+  }
+
+  componentDidUpdate(_previousProps, _previousState, snapshot) {
+    const list = this.listRef.current;
+    if (!snapshot || !list.contains(snapshot.row)) return;
+
+    const offset = snapshot.row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    list.scrollTop += offset - snapshot.offset;
+  }
+
+  render() {
+    return <div ref={this.listRef} style={{ flex: 1, overflowY: 'auto' }}>{this.props.children}</div>;
+  }
+}
 
 export default function Sidebar({
   conversations, drafts, selectedId, onSelect, loading, onRefresh, isMobile,
@@ -838,7 +873,7 @@ export default function Sidebar({
       </div>
 
       {/* Lista */}
-      <div style={{ flex: 1, overflowY: 'auto' }}>
+      <ConversationList draftOrder={draftOrder}>
         {loading || rangeLoading ? (
           <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary, fontSize: '14px' }}>Cargando...</div>
         ) : filtered.length === 0 && visibleMessageResults.length === 0 ? (
@@ -879,7 +914,7 @@ export default function Sidebar({
                     const initials = name.split(' ').map(w => w[0]).join('').substring(0, 2).toUpperCase();
                     const isSelected = r.id === selectedId;
                     return (
-                      <div key={r.id} onClick={() => onSelect(r.id)}
+                      <div key={r.id} data-conversation-id={r.id} onClick={() => onSelect(r.id)}
                         style={{ padding: '10px 14px', cursor: 'pointer', borderBottom: `1px solid ${colors.border}`,
                           backgroundColor: isSelected ? colors.bgHover : 'transparent',
                           transition: 'background 0.1s',
@@ -918,7 +953,7 @@ export default function Sidebar({
             )}
           </>
         )}
-      </div>
+      </ConversationList>
 
       {/* Footer */}
       <div style={{

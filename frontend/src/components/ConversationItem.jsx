@@ -37,6 +37,7 @@ export default function ConversationItem({ conversation, drafts, selected, onCli
 
   return (
     <div
+      data-conversation-id={conversation.id}
       onClick={onClick}
       style={{
         display: 'flex',
