@@ -36,3 +36,15 @@ export function channelConversationSignature(activeConversation, conversations =
     .sort()
     .join('|');
 }
+
+export function paymentChatChannels(originalId, phone, conversations) {
+  const customerPhone = comparablePhone(phone);
+  const matches = conversations.filter(item => customerPhone && comparablePhone(item.phone_number) === customerPhone);
+  const original = matches.find(item => String(item.id) === String(originalId));
+  const withHistory = matches.filter(item => Number(item.message_count) > 0);
+  if (original) return mergeCustomerChannelConversations(original, withHistory);
+  return [
+    { id: originalId },
+    ...mergeCustomerChannelConversations(withHistory[0], withHistory),
+  ];
+}
