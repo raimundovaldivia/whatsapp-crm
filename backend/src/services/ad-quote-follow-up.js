@@ -3,7 +3,10 @@
 const db = require('../db/database');
 const provider = require('./whatsapp-provider');
 const { latestDirectMessage } = require('./evolution-whatsapp');
-const { isCustomerMessagingHour, shouldSkipAutomatedFollowUp } = require('./outbound-policy');
+const {
+  CUSTOMER_TIME_ZONE, CUSTOMER_WINDOW_START_HOUR, CUSTOMER_WINDOW_END_HOUR,
+  isCustomerMessagingHour, shouldSkipAutomatedFollowUp,
+} = require('./outbound-policy');
 const { isMarketingOptOut, isPurchaseDecline } = require('./inbound-message-policy');
 const { REVIEW_REMINDER } = require('./order-checkout');
 const { resolveCoveredPlace } = require('./delivery-coverage');
@@ -85,11 +88,24 @@ function buildMessage(quote, history, draft, delivery, now) {
 }
 
 async function findCandidates(pool, now, quoteId = null) {
+  if (!isCustomerMessagingHour(now)) return [];
+  // The overnight interval is recomputed from the current local date, so a
+  // worker restart cannot lose a deferred follow-up or revive older quotes.
   const { rows } = await pool.query(
-    `SELECT c.id, c.organization_id, c.phone_number, c.whatsapp_channel_id, c.order_draft,
+    `WITH local_day AS (
+       SELECT date_trunc('day', $1::timestamptz AT TIME ZONE $5::text) AS starts_at
+     ), overnight AS (
+       SELECT ((starts_at - INTERVAL '1 day' + make_interval(hours => $7::int)) AT TIME ZONE $5::text)
+                AT TIME ZONE 'UTC' AS closed_at,
+              ((starts_at + make_interval(hours => $6::int)) AT TIME ZONE $5::text)
+                AT TIME ZONE 'UTC' AS opened_at
+       FROM local_day
+     )
+     SELECT c.id, c.organization_id, c.phone_number, c.whatsapp_channel_id, c.order_draft,
             c.sales_started_at, c.same_day_hold_until,
             q.id AS quote_id, q.content AS quote, q.created_at AT TIME ZONE 'UTC' AS quote_at
        FROM settings cfg
+       CROSS JOIN overnight
        JOIN conversations c ON c.organization_id = cfg.organization_id
        JOIN whatsapp_channels w ON w.id = c.whatsapp_channel_id AND w.organization_id = c.organization_id
        JOIN LATERAL (
@@ -102,13 +118,17 @@ async function findCandidates(pool, now, quoteId = null) {
         AND c.agent_mode = 'ai' AND c.pipeline_state IN ('interested', 'exploring', 'collecting_order')
         AND NOT COALESCE(c.hot_lead_excluded, FALSE) AND NOT COALESCE(c.campaign_manual_hold, FALSE)
         AND (c.agent_mode_changed_at IS NULL OR c.agent_mode_changed_at <= q.created_at)
-        AND c.last_message_at BETWEEN ($1::timestamptz AT TIME ZONE 'UTC') - INTERVAL '31 minutes'
-                                  AND ($1::timestamptz AT TIME ZONE 'UTC') - INTERVAL '24 minutes'
         AND q.direction = 'outbound' AND q.sent_by = 'ai' AND q.agent_type IN ('sales', 'orders')
         AND q.type = 'text' AND q.status IN ('sent', 'delivered', 'read')
         AND q.created_at >= (cfg.value::timestamptz AT TIME ZONE 'UTC')
         AND q.created_at <= ($1::timestamptz AT TIME ZONE 'UTC') - ($2::int * INTERVAL '1 minute')
-        AND q.created_at > ($1::timestamptz AT TIME ZONE 'UTC') - ($3::int * INTERVAL '1 minute')
+        AND (
+          (c.last_message_at BETWEEN ($1::timestamptz AT TIME ZONE 'UTC') - INTERVAL '31 minutes'
+                                 AND ($1::timestamptz AT TIME ZONE 'UTC') - INTERVAL '24 minutes'
+            AND q.created_at > ($1::timestamptz AT TIME ZONE 'UTC') - make_interval(mins => $3::int))
+          OR (q.created_at > overnight.closed_at - make_interval(mins => $3::int)
+            AND q.created_at < overnight.opened_at - make_interval(mins => $2::int))
+        )
         AND ($4::int IS NULL OR q.id = $4)
         AND ($4::int IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ad_quote_follow_ups f WHERE f.quote_message_id = q.id))
         AND EXISTS (
@@ -121,10 +141,19 @@ async function findCandidates(pool, now, quoteId = null) {
         AND EXISTS (
           SELECT 1 FROM messages i WHERE i.conversation_id = c.id AND i.direction = 'inbound'
             AND i.created_at BETWEEN q.created_at - INTERVAL '2 hours' AND q.created_at
+            AND i.created_at > ($1::timestamptz AT TIME ZONE 'UTC') - INTERVAL '24 hours'
         )
         AND NOT EXISTS (
           SELECT 1 FROM contacts ct WHERE ct.organization_id = c.organization_id AND ct.opt_out = TRUE
             AND right(regexp_replace(ct.phone, '[^0-9]', '', 'g'), 9) = right(c.phone_number, 9)
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM conversations related
+          JOIN messages recent ON recent.conversation_id = related.id
+          WHERE related.organization_id = c.organization_id AND related.id <> c.id
+            AND related.source_channel = 'whatsapp'
+            AND related.phone_number IN (right(c.phone_number, 9), '56' || right(c.phone_number, 9))
+            AND recent.created_at > q.created_at
         )
         AND NOT EXISTS (
           SELECT 1 FROM messages h WHERE h.conversation_id = c.id AND h.direction = 'outbound' AND h.sent_by = 'human'
@@ -149,7 +178,8 @@ async function findCandidates(pool, now, quoteId = null) {
         )
       ORDER BY q.created_at ASC
       LIMIT 50`,
-    [now, DELAY_MINUTES, EXPIRY_MINUTES, quoteId]
+    [now, DELAY_MINUTES, EXPIRY_MINUTES, quoteId,
+      CUSTOMER_TIME_ZONE, CUSTOMER_WINDOW_START_HOUR, CUSTOMER_WINDOW_END_HOUR]
   );
   return rows;
 }
@@ -183,9 +213,8 @@ async function run(io) {
       if (!message) continue;
       const remote = await latestDirectMessage(candidate.phone_number, config);
       if (remote && remote.at > new Date(candidate.quote_at).getTime()) continue;
-      if (!await claim(pool, candidate.quote_id)) continue;
-      const sendTime = new Date();
-      if (!isCustomerMessagingHour(sendTime) || !(await findCandidates(pool, sendTime, candidate.quote_id)).length) continue;
+      if (!(await findCandidates(pool, new Date(), candidate.quote_id)).length) continue;
+      if (!isCustomerMessagingHour() || !await claim(pool, candidate.quote_id)) continue;
 
       const result = await provider.sendTextMessage(candidate.phone_number, message, config);
       const messageId = provider.messageId(result);
