@@ -203,6 +203,10 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureCollectionHoldColumns(pool);
   await ensureOrderInstallments(pool);
   await ensureRepurchaseIntervalColumn(pool);
+  // Producción omite el bootstrap general, pero necesita migrar el catálogo vigente.
+  if (process.env.SKIP_DATABASE_SETUP === '1') {
+    await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'egg-boxes-120.sql'), 'utf8'));
+  }
   await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'ad-quote-follow-up.sql'), 'utf8'));
   await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'resel-mailbox.sql'), 'utf8'));
   const column = await pool.query("SELECT 1 FROM pg_attribute WHERE attrelid = 'conversations'::regclass AND attname = 'campaign_manual_hold' AND NOT attisdropped");
