@@ -9,16 +9,16 @@ const KAPSO_EGG_AD = '120251607371080010';
 const MANUAL_SOURCE = 'manual_customer_promotion';
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
 const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
-const XL_BOX_SKU = 'DR-EGG-BOX-XL-100';
+const XL_BOX_SKU = 'DR-EGG-BOX-XL-120';
 const PRICES = new Map([
-  [XL_BOX_SKU, 24500],
+  [XL_BOX_SKU, 29400],
   ['DR-EGG-BOX-XL-180', 45000],
   ['DR-EGG-BOX-L-180', 42000],
-  ['DR-EGG-BOX-JUMBO-100', 32500],
+  ['DR-EGG-BOX-JUMBO-120', 39000],
   ['DR-EGG-V2-M-30-MIXTO', { totals: [7900, 14900, 21900, 28800, 35000, 41400] }],
   [L_TRAY_SKU, { totals: [9000, 16000, 23000, 30000, 37000, 43800] }],
   ['DR-EGG-V2-XL-30-MIXTO', { boxSku: 'DR-EGG-BOX-XL-180', totals: [9900, 17900, 24900, 31900, 38900, 45000] }],
-  ['DR-EGG-V2-JUMBO-20-MIXTO', { boxSku: 'DR-EGG-BOX-JUMBO-100', totals: [7900, 13900, 18900, 23400, 27000] }],
+  ['DR-EGG-V2-JUMBO-20-MIXTO', { boxSku: 'DR-EGG-BOX-JUMBO-120', totals: [7900, 13900, 18900, 23400, 27000] }],
 ]);
 const mixedSku = sku => String(sku || '').replace(/-CAFE$/, '-MIXTO');
 const coffeeSku = sku => sku.replace(/-MIXTO$/, '-CAFE');
@@ -156,7 +156,7 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
   }));
   return {
     messageId: entryMessageId, fresh, manual, offers, specialPrices,
-    salesGuidance: 'Responde primero lo que pidió el cliente. Si busca mayor cantidad o pregunta por cajas en general, recomienda la caja XL de 100 cuando figure disponible. Si busca los huevos más grandes o pide Jumbo, ofrece el formato Jumbo disponible. Usa los precios indicados y conserva el formato que el cliente elija.',
+    salesGuidance: 'Responde primero lo que pidió el cliente. Si busca mayor cantidad o pregunta por cajas en general, recomienda la caja XL de 120 cuando figure disponible. Si busca los huevos más grandes o pide Jumbo, ofrece el formato Jumbo disponible. Usa los precios indicados y conserva el formato que el cliente elija.',
     products: products.map(product => {
       const rule = prices.get(product.sku);
       if (!rule) return product;
@@ -179,9 +179,9 @@ function directPriceReply(message, offer) {
       /\bprimera\s+(?:compra|vez|entrega)\b/.test(text)) return null;
   const asksCoffee = /\bcafes?\b/.test(text);
   const asksMixed = /\bmixt[oa]s?\b/.test(text);
-  const box = /\b(?:cajas?|100|180)\b/.test(text);
+  const box = /\b(?:cajas?|120|180)\b/.test(text);
   const tray = /\b(?:bandejas?|20|30|60)\b/.test(text);
-  const boxSizes = text.match(/\b(?:100|180)\b/g);
+  const boxSizes = text.match(/\b(?:120|180)\b/g);
   const kinds = [
     [/\bm\b/, 'M'],
     [/\b(?:l|primera)\b/, 'L'],
@@ -219,7 +219,7 @@ function directPriceReply(message, offer) {
 }
 
 function concernsBoxes(message, draft, offer) {
-  if (draft?.box_ad_message_id || /\b(?:cajas?|mixt[oa]s?|180|100|promo(?:ci[oó]n)?)\b/iu.test(message)) return true;
+  if (draft?.box_ad_message_id || /\b(?:cajas?|mixt[oa]s?|180|120|100|promo(?:ci[oó]n)?)\b/iu.test(message)) return true;
   return (draft?.items || []).some(item => offer.specialPrices[item.product_id] != null ||
     offer.offers.some(product => product.title === (item.product_name || item.name)));
 }

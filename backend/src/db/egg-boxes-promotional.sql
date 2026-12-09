@@ -44,13 +44,22 @@ CROSS JOIN (VALUES
     180
   ),
   (
-    'Huevos Jumbo · Caja de 100',
-    'Caja de 100 huevos de campo tamano Jumbo. Precio promocional por volumen; el color de la cascara se prepara segun disponibilidad.',
-    37000::numeric,
-    'DR-EGG-BOX-JUMBO-100',
+    'Huevos Jumbo · Caja de 120',
+    'Caja de 120 huevos de campo tamaño Jumbo. El color de la cáscara se prepara según disponibilidad.',
+    44400::numeric,
+    'DR-EGG-BOX-JUMBO-120',
     141,
     'Jumbo',
-    100
+    120
+  ),
+  (
+    'Huevos XL · Caja de 120',
+    'Caja de 120 huevos de campo tamaño XL. El color de la cáscara se prepara según disponibilidad.',
+    39060::numeric,
+    'DR-EGG-BOX-XL-120',
+    143,
+    'XL',
+    120
   ),
   (
     'Huevos L · Caja de 180',

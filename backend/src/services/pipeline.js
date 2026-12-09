@@ -22,6 +22,7 @@ const promotions   = require('./promotion-context');
 const campaignOffers = require('./campaign-offers');
 const keywordOffers = require('./instagram-keyword-offers');
 const campaignOffersStore = require('./campaign-offers-store');
+const eggBoxTransition = require('./egg-box-transition');
 const { isFutureOrderIntent, isSoftFutureIntent, extractScheduledOrderData, formatDateEs } = require('./scheduled-orders');
 const inboundPolicy = require('./inbound-message-policy');
 const { customerPausedFollowUp, pausedSalesReply } = require('./outbound-policy');
@@ -614,6 +615,9 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     ? await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => [])
     : [];
   const sentCampaignOffers = campaignOfferRows.filter(o => o.status === 'sent' && !campaignOffers.isExpiredOffer(o));
+  const personalizedBoxCampaign = previousXlContext.enabled && !isEmpresa && sentCampaignOffers.some(offer =>
+    products.some(product => String(product.id) === String(offer.product_id)
+      && /^DR-EGG-BOX-(XL|JUMBO)-120$/.test(product.sku)));
   if (sentCampaignOffers.length) {
     personalOffer = null;
     promotionContext = campaignOffers.toPromotionContextMany(sentCampaignOffers);
@@ -624,6 +628,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     orderDraft = { ...orderDraft };
     delete orderDraft.promotion;
   }
+  if (personalizedBoxCampaign) boxOffer = null;
   if (boxOffer) {
     personalOffer = null;
     promotionContext = null;
@@ -647,6 +652,18 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
       xlContext = { ...xlContext, overrides: xlContext.overrides?.filter(override =>
         !promotionContext.offers.some(offer => String(offer.productId) === String(override.product_id) || offer.title === override.product_title)) };
     }
+  }
+  const newEggBoxes = previousXlContext.enabled && !isEmpresa;
+  if (newEggBoxes) {
+    const boxIds = new Set(['XL', 'JUMBO'].map(size => String(eggBoxTransition.findBox(products, size)?.id)));
+    for (const override of previousXlContext.overrides || []) {
+      if (boxIds.has(String(override.product_id)) && Number(override.custom_price) > 0) {
+        specialPrices[String(override.product_id)] = Number(override.custom_price);
+      }
+    }
+  }
+  if (newEggBoxes && promotionContext?.templateName !== keywordOffers.TEMPLATE) {
+    promotionContext = eggBoxTransition.transitionPromotion(promotionContext, products);
   }
   const baseSpecialPrices = { ...specialPrices };
   if (promotionContext?.active) Object.assign(specialPrices, promotionContext.specialPrices);
@@ -677,6 +694,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   // Contexto que necesita el agente de pedidos para valorizar el carrito
   const orderCtx = {
     products, specialPrices, baseSpecialPrices, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
+    newEggBoxes,
     xlContext: personalOffer ? { ...xlContext, enabled: false, eligible: false } : xlContext,
     shippingRule: await require('./quantity-pricing').loadShipping(db, orgId, previousXlContext.enabled),
     personalOffer, boxOffer, customerPrices, now: nowCl,
@@ -1182,6 +1200,7 @@ Reglas estrictas:
   }
   const storeCustomPrompt = [dateSection, closingSection, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, deliverySection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, currentSalesState].filter(Boolean).join('\n\n---\n\n');
   orderCtx.storeContext = storeCustomPrompt;
+  if (newEggBoxes) orderCtx.storeContext += '\n\n' + eggBoxTransition.GUIDANCE;
 
   if (isSoftFutureIntent(userMessage) && !['scheduled', 'collecting_order', 'confirmed', 'awaiting_payment'].includes(currentState)) {
     if (currentState !== 'scheduled') await db.updatePipelineState(conversationId, 'future_interest');
@@ -1369,6 +1388,26 @@ REGLAS ABSOLUTAS:
   // ── Detectar respuesta a template de re-engagement ─────────────────
   // Si el último estado era 'template_sent', el cliente acaba de responder
   // a uno de nuestros templates → lead caliente, ir directo a venta
+  if (newEggBoxes && !activeOrder && (eggBoxTransition.isLegacyRequest(userMessage) || eggBoxTransition.refersToPreviousBox(userMessage))) {
+    const priorSizes = !eggBoxTransition.isLegacyRequest(userMessage)
+      ? await eggBoxTransition.previousSizes(getPool(), orgId, conversation.phone_number).catch(() => []) : [];
+    const requestedDelivery = resolveExplicitDeliveryDate(userMessage, todayISOChile(nowCl));
+    const deliveryDate = requestedDelivery.date || orderDraft?.delivery_date;
+    const prices = promotions.appliesToDelivery(promotionContext, deliveryDate) ? specialPrices : baseSpecialPrices;
+    const transition = eggBoxTransition.quote(userMessage, priorSizes, products, prices, previousXlContext.overrides);
+    if (transition && !requestedDelivery.conflict) {
+      const newState = transition.item ? 'collecting_order' : currentState;
+      if (transition.item) {
+        const draft = pricing.normalizeDraft(orderDraft || {});
+        draft.items = [...draft.items.filter(item => !eggBoxTransition.isLegacyRequest(item.product_name || item.name || item.title)
+          && String(item.product_id) !== transition.item.product_id), transition.item];
+        if (deliveryDate) draft.delivery_date = deliveryDate;
+        delete draft._reviewed_order;
+        await db.updatePipelineState(conversationId, newState, draft);
+      }
+      return { response: transition.response, agentType: 'sales', newState };
+    }
+  }
   const isTemplateReply = currentState === 'template_sent';
   let templateName = '';
   if (isTemplateReply) {
@@ -1792,6 +1831,15 @@ REGLAS ABSOLUTAS:
       return { response: WEEKDAY_DELIVERY_REPLY, agentType: 'orchestrator', newState: currentState };
     }
     const contact = await db.getContact(orgId, conversation.phone_number).catch(() => null);
+    // El agendamiento rápido no cotiza el producto. Las cajas de 120
+    // necesitan la misma aprobación del resumen que una compra inmediata.
+    const scheduledBox = newEggBoxes && /\b120\b/.test(extracted.productNotes)
+      && eggBoxTransition.findBox(products, eggBoxTransition.sizeOf(extracted.productNotes));
+    if (scheduledBox) {
+      const draft = { ...orderDraft, delivery_date: extracted.desiredDate,
+      };
+      return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, draft, productosTexto, orderCtx);
+    }
     const templateName = await db.getSetting(orgId, 'scheduled_order_template') || null;
 
     await db.createScheduledOrder({
@@ -2986,11 +3034,16 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const permanentPrices = orderCtx.customerPrices;
   if (permanentPrices && (orderCtx.boxOffer || require('./diez-rios-box-ad').concernsBoxes('', {items: updatedDraft.items}, permanentPrices))) {
     updatedDraft.box_ad_message_id = permanentPrices.messageId;
-    specialPrices = baseSpecialPrices;
     personalOffer = null;
-    promotionContext = null;
     isLead = false;
-    delete updatedDraft.promotion;
+    const hasPersonalBoxCampaign = promotionContext?.templateName === 'oferta_personal_campana'
+      && promotionContext.offers.some(offer => products.some(product =>
+        String(product.id) === String(offer.productId) && /^DR-EGG-BOX-(XL|JUMBO)-120$/.test(product.sku)));
+    if (!hasPersonalBoxCampaign) {
+      specialPrices = baseSpecialPrices;
+      promotionContext = null;
+      delete updatedDraft.promotion;
+    }
     // Each box is priced by its catalog ID; a prior quote or an extracted
     // amount must never override the campaign's unit price.
     updatedDraft.items = (updatedDraft.items || []).map(item => ({
@@ -3201,6 +3254,18 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   }
   priced = require('./xl-welcome-pricing').applyQuote(priced, orderCtx.xlContext);
   priced = require('./quantity-pricing').withShipping(priced, orderCtx.shippingRule);
+  if (orderCtx.newEggBoxes && !updatedDraft.editing_order_id) {
+    const retiredBox = priced.items.find(item => /\bcajas?\b/i.test(item.name || '')
+      && eggBoxTransition.sizeOf(item.name) && eggBoxTransition.isLegacyRequest(item.name));
+    if (retiredBox) {
+      delete updatedDraft._reviewed_order;
+      await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+      return {
+        response: 'La caja de 100 ya no está disponible para un pedido nuevo. ¿Quieres que te cotice la caja de 120 del mismo calibre?',
+        agentType: 'orders', newState: 'collecting_order',
+      };
+    }
+  }
   // Validar el catálogo vigente antes de pedir o aceptar una confirmación.
   const productIssue = checkout.catalogIssue(priced, products);
   if (productIssue) {

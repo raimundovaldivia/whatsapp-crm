@@ -65,6 +65,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === './ad-follow-up-reply') return require(path.join(root, 'src/services/ad-follow-up-reply.js'));
       if (name === './egg-order-color') return require(path.join(root, 'src/services/egg-order-color.js'));
       if (name === './diez-rios-box-ad') return require(path.join(root, 'src/services/diez-rios-box-ad.js'));
+      if (name === './egg-box-transition') return require(path.join(root, 'src/services/egg-box-transition.js'));
       if (name === './ai-provider' || name === '../ai-provider' || name === '../services/ai-provider') {
         const providerDeps = Object.hasOwn(deps, '@anthropic-ai/sdk')
           ? deps

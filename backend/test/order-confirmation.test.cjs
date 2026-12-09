@@ -320,7 +320,7 @@ function fixture(options = {}) {
     './order-quote': require('../src/services/order-quote'),
     './promotion-context': require('../src/services/promotion-context'),
     './xl-welcome-pricing': options.webPricing
-      ? { ...require('../src/services/xl-welcome-pricing'), context: async () => require('../src/services/xl-welcome-pricing').forStore({ enabled: true }) }
+      ? { ...require('../src/services/xl-welcome-pricing'), context: async () => require('../src/services/xl-welcome-pricing').forStore({ enabled: true, overrides: options.overrides }) }
       : { context: async () => ({ enabled: false, eligible: false }), forStore: value => value, prompt: () => '', applyQuote: value => value },
     './scheduled-orders': { isFutureOrderIntent: () => false, isSoftFutureIntent: () => false, extractScheduledOrderData: async () => ({}), formatDateEs: value => value },
   });
@@ -375,7 +375,7 @@ test('WhatsApp del anuncio: la bienvenida, el resumen y la orden guardada respet
   const id = require('../src/services/diez-rios-box-ad').AD_ID;
   for (const [sku,title,price,promo,quantity] of [
     ['DR-EGG-BOX-XL-180','Huevos XL · Caja de 180',55000,45000,2],
-    ['DR-EGG-BOX-JUMBO-100','Huevos Jumbo · Caja de 100',37000,32500,1],
+    ['DR-EGG-BOX-JUMBO-120','Huevos Jumbo · Caja de 120',44400,39000,1],
   ]) {
     const history = [{id:1,direction:'inbound',content:'Hola'}];
     const options = {history,webPricing:true,state:'exploring',draft:{},
@@ -394,6 +394,36 @@ test('WhatsApp del anuncio: la bienvenida, el resumen y la orden guardada respet
     assert.equal(f.calls.orders.length,1);
     assert.equal(f.calls.orders[0].items[0].price,promo);
     assert.equal(f.calls.orders[0].items[0].quantity,quantity);
+  }
+});
+
+test('caja anterior: dos clientes reciben su precio y la orden espera la aprobación del resumen', async () => {
+  for (const [grade, listPrice, customerPrice] of [['XL', 39060, 29400], ['Jumbo', 44400, 39000]]) {
+    const title = `Huevos ${grade} · Caja de 120`;
+    const products = [{ id: 42, sku: `DR-EGG-BOX-${grade.toUpperCase()}-120`, title, price: listPrice, stock: 10 }];
+    const history = [];
+    const options = { history, products, webPricing: true, state: 'exploring', draft: { ...draft(), items: [] },
+      overrides: [{ product_id: '42', product_title: title, custom_price: customerPrice }] };
+    const f = fixture(options);
+    const turn = async content => {
+      history.push({ direction: 'inbound', content });
+      const result = await f.pipeline.processMessage(7, 91, content);
+      history.push({ direction: 'outbound', content: result.response });
+      options.state = result.newState;
+      return result.response;
+    };
+    const offer = await turn(`Quiero la caja de 100 ${grade}`);
+    assert.match(offer, /espacio libre/);
+    assert.ok(offer.includes(title) && offer.includes(customerPrice.toLocaleString('es-CL')), offer);
+    assert.equal(f.calls.orders.length, 0);
+    const review = await turn('Sí');
+    assert.ok(review.includes(title) && review.includes(customerPrice.toLocaleString('es-CL')), review);
+    assert.match(review, /¿Todo correcto\?/);
+    assert.equal(f.calls.orders.length, 0);
+    await turn('Sí, todo correcto');
+    assert.equal(f.calls.orders.length, 1);
+    assert.equal(f.calls.orders[0].items[0].price, customerPrice);
+    assert.equal(f.calls.orders[0].items[0].name, title);
   }
 });
 
@@ -418,9 +448,9 @@ for (const scenario of ['orgánico nuevo', 'anuncio', 'recompra orgánica']) {
     const viaAd = scenario === 'anuncio';
     const products = [
       {id:41, sku:'DR-EGG-BOX-XL-180', title:'Huevos XL · Caja de 180', price:55000, stock:10},
-      {id:42, sku:'DR-EGG-BOX-JUMBO-100', title:'Huevos Jumbo · Caja de 100', price:37000, stock:10},
+      {id:42, sku:'DR-EGG-BOX-JUMBO-120', title:'Huevos Jumbo · Caja de 120', price:44400, stock:10},
     ];
-    const message = 'Vi la promo. Quiero una caja XL de 180 y una Jumbo de 100.';
+    const message = 'Vi la promo. Quiero una caja XL de 180 y una Jumbo de 120.';
     const contextInfo = viaAd ? {externalAdReply:{sourceId:'120251921295630010'}} : {};
     const referral = require('../src/services/whatsapp-attribution').fromEvolution({
       extendedTextMessage: {text:message, contextInfo},
@@ -434,7 +464,7 @@ for (const scenario of ['orgánico nuevo', 'anuncio', 'recompra orgánica']) {
       boxAd:referral && {ad_id:referral.adId, message_id:1, provider:'evolution', first_seen_at:'2026-11-07T20:00:00Z'},
       extract:previous => ({...previous, ...draft(), items:itemSelection})};
     const f = fixture(options);
-    const expected = scenario === 'orgánico nuevo' ? [55000,37000] : [45000,32500];
+    const expected = scenario === 'orgánico nuevo' ? [55000,44400] : [45000,39000];
     const total = expected[0] + expected[1];
     const first = await f.pipeline.processMessage(7,91,message);
     if (viaAd) {
