@@ -471,10 +471,11 @@ export default function ProductsPanel({ orgSlug }) {
     if (!form.title.trim() || !form.price) return;
     setSaving(true);
     try {
+      const stock = Number.parseInt(form.stock, 10);
       const payload = {
         title: form.title.trim(), description: form.description.trim() || null,
         price: parseFloat(form.price), comparePrice: parseFloat(form.comparePrice) || null,
-        sku: form.sku.trim() || null, stock: parseInt(form.stock) || -1,
+        sku: form.sku.trim() || null, stock: Number.isNaN(stock) ? -1 : stock,
         imageUrl: form.imageUrl.trim() || null, active: form.active,
         category: form.category.trim() || null, isBusiness: form.isBusiness,
         bulkPrice: parseFloat(form.bulkPrice) || null,

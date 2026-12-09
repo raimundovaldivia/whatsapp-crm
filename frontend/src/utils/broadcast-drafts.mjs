@@ -45,7 +45,8 @@ export function validateDraftBatch(drafts, phones) {
 export function offerCatalog(data) {
   const products = Array.isArray(data) ? data : data?.products;
   if (!Array.isArray(products)) throw new Error('No se recibió el catálogo de productos.');
-  return products.filter(product => product.active && !product.deprecated_at);
+  return products.filter(product => product.active && !product.deprecated_at
+    && (Number(product.stock) > 0 || Number(product.stock) === -1));
 }
 
 export function offerExpiryInput(value) {
