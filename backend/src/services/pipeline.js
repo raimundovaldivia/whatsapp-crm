@@ -113,6 +113,26 @@ function isWeekendDeliveryDate(date) {
 }
 
 const WEEKDAY_DELIVERY_REPLY = 'Repartimos de lunes a viernes. ¿Qué día hábil te acomoda para la entrega?';
+const EXPIRED_DELIVERY_REPLY = 'La fecha de entrega anterior ya pasó. ¿Para qué día te gustaría recibir el pedido?';
+
+function hasExpiredDeliveryDate(draft, today) {
+  return [draft.delivery_date, draft.pending_delivery_date].some(value => {
+    const date = toISODate(value);
+    return date && date < today;
+  });
+}
+
+async function requestNewDeliveryDate(conversationId, draft) {
+  const nextDraft = { ...draft, needs_new_delivery_date: true };
+  delete nextDraft.delivery_date;
+  delete nextDraft.pending_delivery_date;
+  delete nextDraft.pending_delivery_label;
+  delete nextDraft.delivery_requested_today;
+  delete nextDraft.pending_same_day_review;
+  delete nextDraft._reviewed_order;
+  await db.updatePipelineState(conversationId, 'collecting_order', nextDraft);
+  return { response: EXPIRED_DELIVERY_REPLY, agentType: 'orders', newState: 'collecting_order' };
+}
 
 function looksLikeDeliveryDateConfirmation(message, history = []) {
   const text = String(message || '').trim();
@@ -2066,17 +2086,23 @@ REGLAS ABSOLUTAS:
     && orderDraft?.pending_delivery_date
     && /^(?:s[ií]+|s[ií]\s+por\s+favor|claro|dale|ok(?:ey)?|bueno)$/iu.test(String(userMessage || '').trim());
   if (confirmsPendingDeliveryDay) {
+    const pendingDate = toISODate(orderDraft.pending_delivery_date);
+    if (pendingDate && pendingDate < todayISOChile(nowCl)) {
+      return requestNewDeliveryDate(conversationId, orderDraft);
+    }
     const confirmedDraft = {
       ...(orderDraft || {}),
       delivery_date: orderDraft.pending_delivery_date,
     };
     delete confirmedDraft.pending_delivery_date;
     delete confirmedDraft.pending_delivery_label;
+    delete confirmedDraft._reviewed_order;
     if (weekdaysOnly && isWeekendDeliveryDate(confirmedDraft.delivery_date)) {
       delete confirmedDraft.delivery_date;
       await db.updatePipelineState(conversationId, 'collecting_order', confirmedDraft);
       return { response: WEEKDAY_DELIVERY_REPLY, agentType: 'orders', newState: 'collecting_order' };
     }
+    delete confirmedDraft.needs_new_delivery_date;
     await db.updatePipelineState(conversationId, 'collecting_order', confirmedDraft);
     const missing = missingOrderData(confirmedDraft, conversation);
     const suffix = missing.length
@@ -2112,6 +2138,12 @@ REGLAS ABSOLUTAS:
       const missing = missingOrderData(nextDraft, conversation);
       const missingPrompt = missing.length ? ` Para completar el pedido me falta ${joinNatural(missing)}.` : '';
       if (activeClosingPolicy.canContinueSameDay) {
+        if (nextDraft.needs_new_delivery_date || hasExpiredDeliveryDate(nextDraft, requested.date)) {
+          delete nextDraft.needs_new_delivery_date;
+          delete nextDraft.pending_delivery_date;
+          delete nextDraft.pending_delivery_label;
+          delete nextDraft._reviewed_order;
+        }
         nextDraft.delivery_requested_today = true;
         nextDraft.delivery_date = requested.date;
         await db.updatePipelineState(conversationId, 'collecting_order', nextDraft);
@@ -3033,7 +3065,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       updatedDraft.phone_invalid = true;
     }
   }
-  const explicitDelivery = resolveExplicitDeliveryDate(userMessage, todayISOChile(orderNow));
+  const todayForOrder = todayISOChile(orderNow);
+  const explicitDelivery = resolveExplicitDeliveryDate(userMessage, todayForOrder);
   if (explicitDelivery.conflict) {
     return {
       response: 'Quiero confirmar bien la fecha: el día de la semana y la fecha que indicas no coinciden. ¿Para qué fecha exacta necesitas el pedido?',
@@ -3041,12 +3074,24 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       newState: 'collecting_order',
     };
   }
+  const needsNewDeliveryDate = orderDraft.needs_new_delivery_date
+    || hasExpiredDeliveryDate(orderDraft, todayForOrder)
+    || hasExpiredDeliveryDate(updatedDraft, todayForOrder);
+  if ((explicitDelivery.date && explicitDelivery.date < todayForOrder)
+      || (needsNewDeliveryDate && !explicitDelivery.date)) {
+    return requestNewDeliveryDate(conversationId, updatedDraft);
+  }
+  if (needsNewDeliveryDate) {
+    delete updatedDraft.pending_delivery_date;
+    delete updatedDraft.pending_delivery_label;
+    delete updatedDraft._reviewed_order;
+    updatedDraft.needs_new_delivery_date = true;
+  }
   // Una fecha relativa o de calendario escrita ahora siempre gana. Un día de
   // semana aislado no reemplaza una fecha ya acordada en turnos anteriores.
-  if (explicitDelivery.date && (!updatedDraft.delivery_date || explicitDelivery.source !== 'weekday')) {
+  if (explicitDelivery.date && (needsNewDeliveryDate || !updatedDraft.delivery_date || explicitDelivery.source !== 'weekday')) {
     updatedDraft.delivery_date = explicitDelivery.date;
   }
-  const todayForOrder = todayISOChile(orderNow);
   const requestedDeliveryDate = toISODate(updatedDraft.delivery_date);
   if (orderCtx.weekdaysOnly && requestedDeliveryDate && isWeekendDeliveryDate(requestedDeliveryDate)) {
     delete updatedDraft.delivery_date;
@@ -3064,6 +3109,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     };
   }
   const hasExplicitNonTodayDelivery = Boolean(requestedDeliveryDate && requestedDeliveryDate !== todayForOrder);
+  delete updatedDraft.needs_new_delivery_date;
   // La fecha de hoy se fija por código solamente para un cierre protegido. Si
   // ya pasaron las 13:00, se conserva la solicitud pero queda pendiente de
   // confirmación humana y no entra automáticamente a la ruta del día.

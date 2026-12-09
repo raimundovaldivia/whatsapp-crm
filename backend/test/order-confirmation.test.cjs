@@ -9,6 +9,41 @@ const draft = () => ({
   items: [{ product_name: 'Huevos XL cafés · Bandeja de 30', quantity: 1 }],
 });
 
+test('un borrador vencido requiere fecha nueva y otra aprobación antes de registrar el pedido', async () => {
+  const history = [];
+  const f = fixture({ history, draft: { ...draft(), delivery_date: '2026-11-23' } });
+  const review = await f.pipeline.processMessage(7, 91, 'Estos son mis datos', null, { now: '2026-11-23T13:40:00Z' });
+  assert.match(review.response, /2026-11-23/);
+  history.push({ direction: 'outbound', content: review.response });
+
+  const turn = async message => {
+    const reply = await f.pipeline.processMessage(7, 91, message, null, { now: '2026-12-09T13:40:00Z' });
+    history.push({ direction: 'outbound', content: reply.response });
+    return reply;
+  };
+  for (const message of ['Hola', 'Confirmo', 'Para el 23/11/2026']) {
+    assert.match((await turn(message)).response, /fecha de entrega anterior ya pasó/);
+    assert.equal(f.calls.claims, 0);
+  }
+
+  const newReview = await turn('Para mañana');
+  assert.match(newReview.response, /2026-12-10/);
+  assert.equal(f.calls.claims, 0);
+  assert.match((await turn('Confirmo')).response, /DR-812/);
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.orderUpdates[0][1].delivery_date, '2026-12-10');
+});
+
+test('una propuesta pendiente de entrega tampoco se puede aceptar cuando su fecha ya pasó en Chile', async () => {
+  const f = fixture({ draft: { ...draft(), delivery_date: undefined, pending_delivery_date: '2026-12-08' } });
+  const reply = await f.pipeline.processMessage(7, 91, 'Sí', null, { now: '2026-12-09T03:01:00Z' });
+  assert.match(reply.response, /fecha de entrega anterior ya pasó/);
+  assert.equal(f.calls.claims, 0);
+  const saved = f.calls.states.at(-1)[2];
+  assert.equal(saved.pending_delivery_date, undefined);
+  assert.equal(saved.needs_new_delivery_date, true);
+});
+
 for (const channel of ['instagram', 'facebook', 'whatsapp']) {
   test(`${channel}: confirmar y reiterar indicaciones revisadas crea una sola orden sin derivar`, async () => {
     const history = [];
@@ -275,7 +310,7 @@ test('OFERTA no se activa por negación, otro canal, pausas o por pertenecer a o
 });
 
 function fixture(options = {}) {
-  const calls = { orders: [], states: [], claims: 0, extractions: 0, optOuts: [] };
+  const calls = { orders: [], orderUpdates: [], states: [], claims: 0, extractions: 0, optOuts: [] };
   let current = options.draft || draft();
   const db = {
     getConversationById: async () => ({ id: 91, organization_id: 7, whatsapp_channel_id: options.whatsappChannelId ?? (options.boxAd ? 4 : null), phone_number: options.channel ? null : '56911111111', source_channel: options.channel || 'whatsapp', pipeline_state: options.state || 'collecting_order', agent_mode: 'ai' }),
@@ -298,7 +333,7 @@ function fixture(options = {}) {
       if (options.failSave) throw new Error('Simulated database failure');
       calls.orders.push(value); return { id: 812 };
     },
-    updateOrder: async () => {},
+    updateOrder: async (...args) => { calls.orderUpdates.push(args); },
     upsertContact: async () => {},
     promoteToCustomer: async () => {},
   };
