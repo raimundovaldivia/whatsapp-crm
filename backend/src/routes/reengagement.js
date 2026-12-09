@@ -2066,13 +2066,19 @@ router.post('/campaigns/:id/start', async (req, res) => {
         }
         if (!offerCatalog) {
           offerCatalog = (await db.getProducts(req.orgId, true)).map(p => ({
-            product_id: String(p.id), title: p.title, available: !p.deprecated_at, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct,
+            product_id: String(p.id), title: p.title, available: !p.deprecated_at, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business,
           }));
+        }
+        const sourcePhone = campaign.test_mode && item.originalPhone ? db.normalizePhone(item.originalPhone) : phone;
+        const contact = await db.getContact(req.orgId, sourcePhone);
+        const catalog = campaignOffers.offerCatalogForAudience(offerCatalog, contact?.client_type === 'empresa' ? 'empresa' : 'natural');
+        if (offerList.some(offer => !catalog.some(product => product.product_id === String(offer.product_id)))) {
+          throw Object.assign(new Error(`La oferta no corresponde al tipo de cliente para ${sourcePhone}`), { status: 400 });
         }
         const conversation = await db.upsertConversation(req.orgId, phone, item.contactName || 'Cliente', campaign.sending_channel_id);
         for (const entry of offerList) {
           const offer = { ...entry, recipients: [phone] };
-          const check = campaignOffers.validateOfferDraft(offer, { catalog: offerCatalog });
+          const check = campaignOffers.validateOfferDraft(offer, { catalog });
           if (!check.ok) {
             throw Object.assign(new Error(`Oferta incompleta para ${phone}: ${[...check.missing.map(field => `falta ${field}`), ...check.errors].join('; ')}`), { status: 400 });
           }
