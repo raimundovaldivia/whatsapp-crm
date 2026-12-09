@@ -1423,6 +1423,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       const { data } = await api.get('/products');
       setOfferProducts(offerCatalog(data));
     } catch (error) {
+      setOfferProducts([]);
       setOfferProductsError(error.response?.data?.error || 'No se pudo cargar el catálogo. Reintenta antes de autorizar.');
     } finally { setOfferProductsLoading(false); }
   }
@@ -2226,6 +2227,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   async function prepareInstructionReview() {
+    if (campaignOffers.length && (offerProductsLoading || campaignOffers.some(offer =>
+      !offerProducts.some(product => String(product.id) === offer.product_id)))) {
+      showToast('Revisa que cada oferta tenga un producto disponible para vender.', 'error');
+      return;
+    }
     if (selectedCount > 5000) { showToast('Acota la selección a un máximo de 5.000 clientes para revisar sus borradores.', 'error'); return; }
     const run = ++draftRunRef.current;
     const chosen = testMode ? audience.slice(0, 1) : [...audience];
@@ -3008,6 +3014,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             <p style={{ fontSize: 12, color: colors.textSecondary }}>Se incluyen en cada borrador y quedan vinculadas al chat al enviar.</p>
             {offerProductsLoading && <p role="status">Cargando productos…</p>}
             {offerProductsError && <p role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}
+            {!offerProductsLoading && !offerProductsError && !offerProducts.length && <p role="status">No hay productos disponibles para vender.</p>}
             {campaignOffers.map((offer, index) => {
               const product = offerProducts.find(p => String(p.id) === offer.product_id);
               const updateOffer = patch => setCampaignOffers(current => current.map((item, k) => k === index
@@ -3016,6 +3023,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
               return (
                 <div key={index} style={{ marginBottom: 12 }}>
                   <CampaignOfferFields offer={offer} number={index + 1} products={offerProducts}
+                    disabled={offerProductsLoading}
                     excludedProducts={campaignOffers.filter((_, k) => k !== index).map(item => item.product_id)}
                     onChange={updateOffer} />
                   {product && (product.unit_cost == null || product.min_margin_pct == null) && (
@@ -3028,7 +3036,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 </div>
               );
             })}
-            <button type="button" disabled={!offerProducts.length || campaignOffers.length >= MAX_OFFERS_PER_RECIPIENT}
+            <button type="button" disabled={offerProductsLoading || !offerProducts.length || campaignOffers.length >= MAX_OFFERS_PER_RECIPIENT}
               onClick={() => setCampaignOffers(current => [...current, { product_id: '', offer_price: null, expires_at: null, scope: 'all_units', margin_confirmed: false }])}>
               Agregar oferta
             </button>
@@ -3677,7 +3685,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     {offerProductsError && <div role="alert" style={{ fontSize: 12 }}>
                       {offerProductsError} <button type="button" disabled={offerProductsLoading} onClick={loadOfferProducts}>Reintentar productos</button>
                     </div>}
-                    {!offerProductsLoading && !offerProductsError && !offerProducts.length && <div style={{ fontSize: 12 }}>No hay productos activos en el catálogo.</div>}
+                    {!offerProductsLoading && !offerProductsError && !offerProducts.length && <div style={{ fontSize: 12 }}>No hay productos disponibles para vender.</div>}
                     {entry.requireOffer && !offers.length && <div style={{ fontSize: 12, color: colors.textSecondary }}>Completa las ofertas de este borrador recuperado antes de marcarlo revisado.</div>}
                     {duplicates.length > 0 && <div style={{ fontSize: 12, color: colors.red || '#c0392b', marginBottom: 8 }}>Hay dos ofertas del mismo producto. Deja una por producto.</div>}
                     {offers.length === 0 && <div style={{ fontSize: 12, color: colors.textSecondary }}>Sin oferta para este destinatario.</div>}
