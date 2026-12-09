@@ -4,7 +4,7 @@ const { modelFor } = require('./ai-provider');
 const { resolveCustomerPhones } = require('./customer-identity');
 const { todayISOChile } = require('./business-date');
 const { createHash } = require('node:crypto');
-const { validateOfferDraft, offerExpiryDate } = require('./campaign-offers');
+const { validateOfferDraft, offerExpiryDate, offerCatalogForAudience } = require('./campaign-offers');
 
 const MODE = 'instruction';
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -321,19 +321,15 @@ async function generateDrafts(orgId, body, aiClient) {
     : '';
   const catalog = products.map(p => ({
     product_id: String(p.id), title: text(p.title, 120), available: !p.deprecated_at,
-    unit_cost: p.unit_cost ?? null, min_margin_pct: p.min_margin_pct ?? null,
+    unit_cost: p.unit_cost ?? null, min_margin_pct: p.min_margin_pct ?? null, is_business: p.is_business,
   }));
+  const audienceCatalog = offerCatalogForAudience(catalog, request.audienceType);
   const campaignOffers = request.campaignOffers.map(offer => {
     const fields = { ...canonicalOffer(offer), margin_confirmed: offer.margin_confirmed === true, recipients: request.phones };
-    const check = validateOfferDraft(fields, { catalog });
+    const check = validateOfferDraft(fields, { catalog: audienceCatalog });
     if (!check.ok) throw fail(['Completa las ofertas de campaña.', ...check.errors, ...check.warnings].join(' '));
     return { ...check, fields };
   });
-  const offerTerms = campaignOffers.map(({ fields }) => ({
-    producto: catalog.find(product => product.product_id === fields.product_id).title,
-    precioPorUnidad: fields.offer_price, venceHoraChile: fields.expires_at, topePorCliente: fields.scope?.cap_units ?? null,
-  }));
-  const availableProducts = catalog.filter(product => product.available).map(({ product_id, title }) => ({ product_id, title }));
   // One generation per customer; neighbouring customers' conversations are never shared.
   async function prepareCustomer(phone) {
     if (frequencyMode && !frequencyCustomers.has(phone)) {
@@ -344,6 +340,17 @@ async function generateDrafts(orgId, body, aiClient) {
     const customer = await customerContext(orgId, phone, request.audienceType, today, outreachDays, frequencyCustomers?.get(phone) || repurchase);
     if (customer.decision === 'skip') return customer;
     if (frequencyMode) return frequencyDraft(customer);
+    const customerCatalog = offerCatalogForAudience(audienceCatalog, customer.context.tipo);
+    const customerProducts = new Map(customerCatalog.filter(product => product.available).map(product => [product.product_id, product.title]));
+    const customerOffers = campaignOffers.filter(({ fields }) => customerProducts.has(fields.product_id));
+    if (campaignOffers.length && !customerOffers.length) {
+      return { phone, name: customer.name, decision: 'skip', reasonCode: 'offer_audience', reason: 'La campaña no tiene una oferta para este tipo de cliente.' };
+    }
+    const offerTerms = customerOffers.map(({ fields }) => ({
+      producto: customerProducts.get(fields.product_id),
+      precioPorUnidad: fields.offer_price, venceHoraChile: fields.expires_at, topePorCliente: fields.scope?.cap_units ?? null,
+    }));
+    const availableProducts = [...customerProducts].map(([product_id, title]) => ({ product_id, title }));
     if (repurchase) customer.context.ultimaEntregaDeHuevos = { fecha: repurchase.lastDelivery, productos: repurchase.product };
     const response = await aiClient.messages.create({
       model: modelFor('smart'), max_tokens: 900,
@@ -380,7 +387,7 @@ La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa f
     });
     const raw = response.content?.find(part => part.type === 'tool_use' && part.name === 'customer_draft')?.input;
     if (repurchaseMode && raw?.offers?.length) throw fail('La IA propuso una oferta fuera del seguimiento de recompra.', 502);
-    const draft = reviewDraftAgainstInstruction(validateDraft(raw, customer, { catalog, campaignOffers }), request.instruction);
+    const draft = reviewDraftAgainstInstruction(validateDraft(raw, customer, { catalog: customerCatalog, campaignOffers: customerOffers }), request.instruction);
     return repurchase && draft.decision === 'draft' ? { ...draft, repurchaseDeliveryAt: repurchase.deliveryAt } : draft;
   }
   const drafts = new Array(request.phones.length);
