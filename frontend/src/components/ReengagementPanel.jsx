@@ -1328,6 +1328,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [purchaseAge, setPurchaseAge] = useState('all');
   const [customPurchaseDays, setCustomPurchaseDays] = useState('45');
   const [audienceType, setAudienceType] = useState('all');
+  const [includeActiveOrders, setIncludeActiveOrders] = useState(false);
+  const [activeOrderPhones, setActiveOrderPhones] = useState(null);
+  const [activeOrdersError, setActiveOrdersError] = useState(false);
+  const [activeOrdersRetry, setActiveOrdersRetry] = useState(0);
+  const checkingActiveOrders = !includeActiveOrders && activeOrderPhones === null;
   const [audienceSegment, setAudienceSegment] = useState('all');
   const [phoneListText, setPhoneListText] = useState('');
   const [limitCount, setLimitCount] = useState('');
@@ -1563,7 +1568,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     setReviewPlan(null);
     setReviewedItems(new Set());
   }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, purchaseAge,
-    customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput]);
+    customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders]);
 
   async function openContactOrders(event, contact) {
     event.stopPropagation();
@@ -1982,6 +1987,19 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     } finally { setFollowUpBusy(false); }
   }
 
+  useEffect(() => {
+    const controller = new AbortController();
+    setActiveOrdersError(false);
+    api.get('/reengagement/active-order-phones', { signal: controller.signal }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(data?.phones)) throw new Error('No se recibió la lista de pedidos vigentes');
+      setActiveOrderPhones(new Set(data.phones));
+    }).catch(() => {
+      if (!controller.signal.aborted) setActiveOrdersError(true);
+    });
+    return () => controller.abort();
+  }, [activeOrdersRetry]);
+
   // Cargar contactos y templates en paralelo
   useEffect(() => {
     if (frequencyAudience) {
@@ -2123,6 +2141,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     : [];
   const pool = listPhones ? [...contacts, ...listExtras] : contacts;
   const filtered = pool.filter(c => {
+    if (!includeActiveOrders && (!activeOrderPhones || activeOrderPhones.has(normPhone(c.phone)))) return false;
     if (listPhones && !listPhones.has(normPhone(c.phone))) return false;
     if (search) {
       const q = search.toLowerCase();
@@ -2311,7 +2330,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
   function prepareReview() {
     if (drafting) return;
-    if (loading || audienceError) { showToast('Espera a que se verifique la selección.', 'error'); return; }
+    if (loading || audienceError || checkingActiveOrders) { showToast('Espera a que se verifique la selección.', 'error'); return; }
     if (selectedCount > 5000) { showToast('Selecciona hasta 5.000 clientes por envío.', 'error'); return; }
     if (frequencyAudience && selectedMethod?.provider !== 'evolution') { showToast('Selecciona una conexión Evolution.', 'error'); return; }
     try { if (scheduledFor) fromChileInput(scheduledFor); }
@@ -2435,6 +2454,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         total: items.length,
         testMode: reviewPlan.testMode,
         testPhone: reviewPlan.testPhone || null,
+        includeActiveOrders,
         sendingProvider: reviewPlan.sendingProvider,
         sendingChannelId: reviewPlan.sendingChannelId,
         pacingSettings: { intervalSeconds: Number(reviewPlan.intervalSeconds), batchSize: Number(reviewPlan.batchSize), batchPauseSeconds: Number(reviewPlan.batchPauseSeconds) },
@@ -2886,6 +2906,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           style={{ flex: 1, minWidth: '180px', padding: '7px 12px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: '13px', outline: 'none' }}
         />
 
+        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input type="checkbox" checked={includeActiveOrders} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+            onChange={event => { setIncludeActiveOrders(event.target.checked); setPreviewIdx(0); }} />
+          Incluir clientes con pedidos vigentes
+        </label>
+
         <CampaignProductFilter products={filterProducts} term={prodTerm}
           disabled={sending || !!reviewPlan || journeyPlanning} onApply={applyProducts} onClear={clearProduct} />
 
@@ -3054,7 +3080,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </button>}
 
         {/* Enviar */}
-        <button onClick={prepareReview} disabled={sending || drafting || loading || !!audienceError || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
+        <button onClick={prepareReview} disabled={sending || drafting || loading || !!audienceError || checkingActiveOrders || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
           display: 'flex', alignItems: 'center', gap: '6px',
           padding: '7px 16px', borderRadius: colors.radiusMd, border: 'none',
           backgroundColor: (selectedCount > 0 && messageReady) ? colors.green : colors.bgHover,
@@ -3465,11 +3491,17 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
       {/* Lista de contactos */}
       <div>
-        {loading ? (
-          <div style={{ padding: '60px', textAlign: 'center', color: colors.textMuted }}>Cargando contactos...</div>
+        {checkingActiveOrders && activeOrdersError ? (
+          <div role="alert" style={{ padding: '24px', textAlign: 'center', color: colors.textSecondary }}>
+            No se pudieron verificar los pedidos vigentes. <button type="button" onClick={() => setActiveOrdersRetry(value => value + 1)}>Reintentar</button>
+          </div>
+        ) : loading || checkingActiveOrders ? (
+          <div role="status" style={{ padding: '60px', textAlign: 'center', color: colors.textMuted }}>
+            {checkingActiveOrders ? 'Verificando pedidos vigentes…' : 'Cargando contactos…'}
+          </div>
         ) : filtered.length === 0 ? (
           <div style={{ padding: '60px', textAlign: 'center', color: colors.textMuted }}>
-            {search ? 'Sin resultados para esa búsqueda' : 'No hay contactos en el sistema'}
+            {search ? 'Sin resultados para esa búsqueda' : 'No hay contactos que coincidan con los filtros'}
           </div>
         ) : filtered.map(c => {
           const checked = selected.has(c.phone);
