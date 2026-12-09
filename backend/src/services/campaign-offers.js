@@ -234,7 +234,13 @@ function offerListFrom(item) {
   return item?.offer ? [item.offer] : [];
 }
 
+function offerCatalogForAudience(catalog, audience) {
+  if (audience === 'all') return catalog;
+  return catalog.filter(product => (product.is_business === true) === (audience === 'empresa'));
+}
+
 module.exports = {
+  offerCatalogForAudience,
   offerExpiryDate: toDate,
   offerListFrom,
   toPromotionContextMany,
