@@ -12,7 +12,7 @@ import {
 import { api, reengagementAPI } from '../utils/api.js';
 import { useTheme } from '../theme.js';
 import { matchesPurchaseAge, selectedAudience, purchaseAgeLabel, limitToMostRecent } from '../utils/broadcast-audience.mjs';
-import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, duplicateOfferProducts, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
+import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, duplicateOfferProducts, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
 import { crmOrderLabel } from '../utils/order-reference.js';
 import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel } from '../utils/purchase-frequency.mjs';
 import { fromChileInput, formatChile } from '../utils/social-schedule.mjs';
@@ -1295,12 +1295,20 @@ function FixedTextPreviewEditor({ number, value, onChange, colors }) {
 }
 
 function CampaignOfferFields({ offer, number, products, excludedProducts, disabled, onChange }) {
+  const available = products.filter(product => String(product.id) === String(offer.product_id ?? '') || !excludedProducts.includes(String(product.id)));
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
       <label style={{ fontSize: 12 }}>Producto
         <select value={offer.product_id || ''} disabled={disabled} onChange={event => onChange({ product_id: event.target.value })} style={{ width: '100%' }}>
           <option value="">Selecciona…</option>
-          {products.filter(p => String(p.id) === String(offer.product_id ?? '') || !excludedProducts.includes(String(p.id))).map(product => <option key={product.id} value={String(product.id)}>{product.title}</option>)}
+          {[['natural', 'Personas naturales'], ['empresa', 'Empresas']].map(([type, label]) => {
+            const group = offerProductsForAudience(available, type);
+            return group.length > 0 && (
+              <optgroup key={type} label={label}>
+                {group.map(product => <option key={product.id} value={String(product.id)}>{product.title}</option>)}
+              </optgroup>
+            );
+          })}
         </select>
       </label>
       <label style={{ fontSize: 12 }}>Precio por unidad ($)
@@ -1418,6 +1426,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [offerProducts, setOfferProducts] = useState([]);
   const [offerProductsError, setOfferProductsError] = useState('');
   const [offerProductsLoading, setOfferProductsLoading] = useState(false);
+  const campaignOfferProducts = offerProductsForAudience(offerProducts, audienceType);
   const reviewEntry = reviewPlan?.entries?.[reviewIdx];
   const reviewSnapshot = reviewEntry ? offersSnapshot(reviewEntry) : null;
   const reviewNeedsCheck = reviewEntry ? offersList(reviewEntry).some((offer, k) => !offerCheckAt(reviewEntry, k)) : false;
@@ -1498,13 +1507,16 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   async function applyOfferEverywhere(idx, k) {
     const fields = offersList(reviewPlan.entries[idx])[k];
     if (!fields) return;
-    const next = applyOfferToAll(reviewPlan, fields);
+    const product = offerProducts.find(item => String(item.id) === String(fields.product_id));
+    if (!product) return;
+    const next = applyOfferToAll(reviewPlan, fields, contact =>
+      (product.is_business === true) === (contact?.client_type === 'empresa'));
     setReviewPlan(next);
     try {
       await validatePlanOffers(next);
-      showToast('Oferta aplicada a todos los destinatarios', 'success');
+      showToast('Oferta aplicada a los destinatarios del mismo tipo', 'success');
     } catch {
-      showToast('No se pudo validar la oferta para todos', 'error');
+      showToast('No se pudo validar la oferta para los destinatarios', 'error');
     }
   }
 
@@ -2247,8 +2259,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
   async function prepareInstructionReview() {
     if (campaignOffers.length && (offerProductsLoading || campaignOffers.some(offer =>
-      !offerProducts.some(product => String(product.id) === offer.product_id)))) {
-      showToast('Revisa que cada oferta tenga un producto disponible para vender.', 'error');
+      !campaignOfferProducts.some(product => String(product.id) === offer.product_id)))) {
+      showToast('Revisa que cada oferta tenga un producto disponible para el público seleccionado.', 'error');
       return;
     }
     if (selectedCount > 5000) { showToast('Acota la selección a un máximo de 5.000 clientes para revisar sus borradores.', 'error'); return; }
@@ -2918,7 +2930,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
           Público
           <select aria-label="Tipo de público" value={audienceType} disabled={sending || !!reviewPlan}
-            onChange={event => { setAudienceType(event.target.value); setPreviewIdx(0); }}
+            onChange={event => {
+              const type = event.target.value;
+              setAudienceType(type);
+              const allowed = new Set(offerProductsForAudience(offerProducts, type).map(product => String(product.id)));
+              setCampaignOffers(current => current.filter(offer => !offer.product_id || allowed.has(offer.product_id)));
+              setPreviewIdx(0);
+            }}
             style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
             <option value="all">Personas y empresas</option>
             <option value="natural">Personas naturales</option>
@@ -3037,18 +3055,18 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         {canConfigureOffers && (
           <fieldset disabled={sending || drafting || !!reviewPlan} style={{ margin: '6px 0', flex: '1 0 100%', boxSizing: 'border-box', minWidth: 0, border: `1px solid ${colors.border}`, borderRadius: 8 }}>
             <legend>Ofertas para esta campaña</legend>
-            <p style={{ fontSize: 12, color: colors.textSecondary }}>Se incluyen en cada borrador y quedan vinculadas al chat al enviar.</p>
+            <p style={{ fontSize: 12, color: colors.textSecondary }}>Cada borrador incluye las ofertas para su tipo de cliente. Al enviar, las ofertas quedan vinculadas al chat.</p>
             {offerProductsLoading && <p role="status">Cargando productos…</p>}
             {offerProductsError && <p role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}
-            {!offerProductsLoading && !offerProductsError && !offerProducts.length && <p role="status">No hay productos disponibles para vender.</p>}
+            {!offerProductsLoading && !offerProductsError && !campaignOfferProducts.length && <p role="status">No hay productos disponibles para este público.</p>}
             {campaignOffers.map((offer, index) => {
-              const product = offerProducts.find(p => String(p.id) === offer.product_id);
+              const product = campaignOfferProducts.find(p => String(p.id) === offer.product_id);
               const updateOffer = patch => setCampaignOffers(current => current.map((item, k) => k === index
                 ? { ...item, ...patch, ...(('product_id' in patch || 'offer_price' in patch) ? { margin_confirmed: false } : {}) }
                 : item));
               return (
                 <div key={index} style={{ marginBottom: 12 }}>
-                  <CampaignOfferFields offer={offer} number={index + 1} products={offerProducts}
+                  <CampaignOfferFields offer={offer} number={index + 1} products={campaignOfferProducts}
                     disabled={offerProductsLoading}
                     excludedProducts={campaignOffers.filter((_, k) => k !== index).map(item => item.product_id)}
                     onChange={updateOffer} />
@@ -3062,7 +3080,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 </div>
               );
             })}
-            <button type="button" disabled={offerProductsLoading || !offerProducts.length || campaignOffers.length >= MAX_OFFERS_PER_RECIPIENT}
+            <button type="button" disabled={offerProductsLoading || !campaignOfferProducts.length || campaignOffers.length >= MAX_OFFERS_PER_RECIPIENT}
               onClick={() => setCampaignOffers(current => [...current, { product_id: '', offer_price: null, expires_at: null, scope: 'all_units', margin_confirmed: false }])}>
               Agregar oferta
             </button>
@@ -3707,17 +3725,18 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 {reviewPlan.sendingProvider === 'evolution' && (() => {
                   const offers = offersList(entry);
                   const duplicates = duplicateOfferProducts(entry);
+                  const recipientProducts = offerProductsForAudience(offerProducts, entry.contact?.client_type === 'empresa' ? 'empresa' : 'natural');
                   return (
                   <div style={{ marginTop: 12, padding: 12, borderRadius: 10, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                       <strong style={{ fontSize: 12, color: colors.textPrimary }}>Ofertas de campaña ({offers.length}/{MAX_OFFERS_PER_RECIPIENT})</strong>
-                      <button type="button" disabled={sending || offers.length >= MAX_OFFERS_PER_RECIPIENT} onClick={() => addEntryOffer(idx)} style={{ fontSize: 12 }}>Agregar oferta</button>
+                      <button type="button" disabled={sending || !recipientProducts.length || offers.length >= MAX_OFFERS_PER_RECIPIENT} onClick={() => addEntryOffer(idx)} style={{ fontSize: 12 }}>Agregar oferta</button>
                     </div>
                     {offerProductsLoading && <div role="status" style={{ fontSize: 12 }}>Cargando productos…</div>}
                     {offerProductsError && <div role="alert" style={{ fontSize: 12 }}>
                       {offerProductsError} <button type="button" disabled={offerProductsLoading} onClick={loadOfferProducts}>Reintentar productos</button>
                     </div>}
-                    {!offerProductsLoading && !offerProductsError && !offerProducts.length && <div style={{ fontSize: 12 }}>No hay productos disponibles para vender.</div>}
+                    {!offerProductsLoading && !offerProductsError && !recipientProducts.length && <div style={{ fontSize: 12 }}>No hay productos disponibles para este tipo de cliente.</div>}
                     {entry.requireOffer && !offers.length && <div style={{ fontSize: 12, color: colors.textSecondary }}>Completa las ofertas de este borrador recuperado antes de marcarlo revisado.</div>}
                     {duplicates.length > 0 && <div style={{ fontSize: 12, color: colors.red || '#c0392b', marginBottom: 8 }}>Hay dos ofertas del mismo producto. Deja una por producto.</div>}
                     {offers.length === 0 && <div style={{ fontSize: 12, color: colors.textSecondary }}>Sin oferta para este destinatario.</div>}
@@ -3731,7 +3750,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                           <span style={{ fontSize: 12, color: colors.textSecondary }}>Oferta {k + 1}</span>
                           <button type="button" disabled={sending} onClick={() => removeEntryOffer(idx, k)} style={{ fontSize: 12 }}>Quitar</button>
                         </div>
-                        <CampaignOfferFields offer={offer} number={k + 1} products={offerProducts}
+                        <CampaignOfferFields offer={offer} number={k + 1} products={recipientProducts}
                           excludedProducts={usedElsewhere} disabled={sending} onChange={patch => updateEntryOffer(idx, k, patch)} />
                         {(check?.warnings || []).some(w => w.includes('margen')) && (
                           <label style={{ fontSize: 12, display: 'flex', gap: 6, marginTop: 8 }}>
@@ -3740,8 +3759,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                           </label>
                         )}
                         <div style={{ marginTop: 8, fontSize: 12, color: ready ? colors.green : colors.textSecondary }}>{offerStatusText(entry, k)}</div>
-                        <button type="button" disabled={sending || !ready} onClick={() => applyOfferEverywhere(idx, k)} style={{ marginTop: 8, fontSize: 12 }}>
-                          Aplicar esta oferta a todos ({reviewPlan.entries.length})
+                        <button type="button" disabled={sending || !ready || !recipientProducts.some(product => String(product.id) === String(offer.product_id))} onClick={() => applyOfferEverywhere(idx, k)} style={{ marginTop: 8, fontSize: 12 }}>
+                          Aplicar al mismo tipo de cliente
                         </button>
                       </div>
                       );
