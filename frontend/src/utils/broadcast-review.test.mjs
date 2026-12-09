@@ -14,10 +14,19 @@ test('draft batches account for each selected customer exactly once, including e
   }
 });
 
-test('catalog accepts the actual products envelope and excludes inactive or retired products', () => {
-  const rows = [{ id: 1, active: true }, { id: 2, active: false }, { id: 3, active: true, deprecated_at: '2026-10-01' }];
-  assert.deepEqual(offerCatalog({ products: rows }), [rows[0]]);
-  assert.deepEqual(offerCatalog(rows), [rows[0]]);
+test('offer catalog includes active products with stock or unlimited inventory', () => {
+  const inStock = { id: 1, active: true, stock: 10 };
+  const unlimited = { id: 2, active: true, stock: -1 };
+  const rows = [
+    inStock, unlimited,
+    { id: 3, active: true, stock: 0 },
+    { id: 4, active: false, stock: 10 },
+    { id: 5, active: true, stock: 10, deprecated_at: '2026-10-01' },
+    { id: 6, active: true, stock: null },
+  ];
+  assert.deepEqual(offerCatalog({ products: rows }), [inStock, unlimited]);
+  assert.deepEqual(offerCatalog(rows), [inStock, unlimited]);
+  assert.deepEqual(offerCatalog(rows.slice(2)), []);
   assert.throws(() => offerCatalog({ data: [] }), /catálogo/);
 });
 
