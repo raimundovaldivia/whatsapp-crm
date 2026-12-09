@@ -62,6 +62,33 @@ test('la ventana de 25 a 30 minutos reclama una sola vez y revalida respuestas, 
     assert.equal((await findCandidates(pool, now, 2)).length, 0);
     await pool.exec("DELETE FROM contacts; UPDATE settings SET value = '2026-11-30T14:36:00Z'");
     assert.equal((await findCandidates(pool, now, 2)).length, 0);
+
+    // 22:26 in Santiago, followed by the next local morning at 09:00.
+    const reopenedAt = new Date('2026-12-09T12:00:00Z');
+    await pool.exec(`
+      DELETE FROM ad_quote_follow_ups;
+      UPDATE conversations SET last_message_at = '2026-12-09 01:26:00', last_inbound_at = '2026-12-09 01:25:00';
+      UPDATE messages SET created_at = '2026-12-09 01:25:00' WHERE id = 1;
+      UPDATE messages SET created_at = '2026-12-09 01:26:00' WHERE id = 2;
+      UPDATE whatsapp_attributions SET last_seen_at = '2026-12-09T01:25:00Z';
+    `);
+    assert.equal((await findCandidates(pool, new Date('2026-12-09T01:52:00Z'))).length, 0);
+    assert.equal((await findCandidates(pool, new Date('2026-12-09T11:59:59Z'))).length, 0);
+    assert.deepEqual((await findCandidates(pool, reopenedAt)).map(row => row.quote_id), [2]);
+
+    await pool.exec("INSERT INTO messages VALUES (3, 1, 'inbound', 'client', NULL, 'text', 'read', 'Sí', '2026-12-09 11:00:00')");
+    assert.equal((await findCandidates(pool, reopenedAt)).length, 0);
+    await pool.exec(`
+      INSERT INTO conversations (id, organization_id, phone_number, source_channel) VALUES (2, 7, '911111111', 'whatsapp');
+      UPDATE messages SET conversation_id = 2 WHERE id = 3;
+    `);
+    assert.equal((await findCandidates(pool, reopenedAt)).length, 0);
+    await pool.exec("DELETE FROM messages WHERE id = 3; INSERT INTO orders VALUES (7, 2, '+56 9 1111 1111', 'confirmed', '2026-12-09 11:30:00')");
+    assert.equal((await findCandidates(pool, reopenedAt)).length, 0);
+    await pool.exec('DELETE FROM orders');
+    assert.equal((await findCandidates(pool, new Date('2026-12-10T12:00:00Z'))).length, 0);
+    assert.equal(await claim(pool, 2), true);
+    assert.equal((await findCandidates(pool, reopenedAt)).length, 0);
   } finally {
     await pool.close();
   }
