@@ -230,6 +230,34 @@ test('campaign offers are validated before drafting and attached to each eligibl
   });
 });
 
+test('mixed campaigns attach only the offers for each customer type', async () => {
+  const { drafts, database } = setup();
+  database.getProducts = async () => [
+    { id: 14, title: 'Caja familiar', unit_cost: 1000, min_margin_pct: 10 },
+    { id: 15, title: 'Caja empresa', is_business: true, unit_cost: 1000, min_margin_pct: 10 },
+  ];
+  const phones = ['56911111111', '56922222222'];
+  const campaignOffers = ['14', '15'].map(product_id => ({
+    product_id, offer_price: 2000, expires_at: '2099-12-08', scope: 'all_units',
+  }));
+  const ai = { messages: { create: async request => {
+    const context = JSON.parse(request.messages[0].content);
+    const business = context.cliente.tipo === 'empresa';
+    const title = business ? 'Caja empresa' : 'Caja familiar';
+    assert.deepEqual(context.ofertasConfiguradas.map(offer => offer.producto), [title]);
+    assert.deepEqual(context.catalogoProductos.map(product => product.title), [title]);
+    return { content: [{ type: 'tool_use', name: 'customer_draft', input: {
+      decision: 'draft', reason: 'Oferta configurada', message: `¿Te interesa la ${title} por $2.000?`, offers: [],
+    } }] };
+  } } };
+  const body = { instruction: 'Presenta las ofertas configuradas.', phones, campaignOffers };
+  const mixed = await drafts.generateDrafts(7, body, ai);
+  assert.deepEqual(Array.from(mixed.drafts, draft => draft.offers[0].fields.product_id), ['14', '15']);
+  const business = await drafts.generateDrafts(7, { ...body, campaignOffers: [campaignOffers[1]] }, ai);
+  assert.equal(business.drafts[0].reasonCode, 'offer_audience');
+  assert.equal(business.drafts[1].offers[0].fields.product_id, '15');
+});
+
 test('purchase cycle uses distinct Chile business dates and excludes cancelled orders', () => {
   const { drafts } = setup();
   const result = drafts.purchaseSummary([
