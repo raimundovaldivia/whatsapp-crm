@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateDraftBatch } from './broadcast-drafts.mjs';
-import { summarizeDraftAudience, offerCatalog, offerExpiryInput, restoreDraftEntries, canApproveDrafts, setEntryOffers, setEntryOfferChecks, offersSnapshot } from './broadcast-drafts.mjs';
+import { summarizeDraftAudience, offerCatalog, offerProductsForAudience, offerExpiryInput, restoreDraftEntries, canApproveDrafts, setEntryOffers, setEntryOfferChecks, offersSnapshot } from './broadcast-drafts.mjs';
 
 test('draft batches account for each selected customer exactly once, including explicit exclusions', () => {
   const phones = ['56911111111', '56922222222'];
@@ -28,6 +28,16 @@ test('offer catalog includes active products with stock or unlimited inventory',
   assert.deepEqual(offerCatalog(rows), [inStock, unlimited]);
   assert.deepEqual(offerCatalog(rows.slice(2)), []);
   assert.throws(() => offerCatalog({ data: [] }), /catálogo/);
+});
+
+test('campaign offer products follow the configured audience and retain legacy consumer products', () => {
+  const person = { id: 1, is_business: false };
+  const business = { id: 2, is_business: true };
+  const legacy = { id: 3 };
+  const products = [person, business, legacy];
+  assert.deepEqual(offerProductsForAudience(products, 'natural'), [person, legacy]);
+  assert.deepEqual(offerProductsForAudience(products, 'empresa'), [business]);
+  assert.deepEqual(offerProductsForAudience(products, 'all'), products);
 });
 
 test('expiry editor displays Chile time independently of host timezone', () => {
