@@ -1661,6 +1661,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     if (planAudience.type === 'empresa' && contact.client_type !== 'empresa') return false;
     const orders = Number(contact.total_orders || 0);
     if (planAudience.segment === 'lead' && (contact.contact_type === 'customer' || orders > 0)) return false;
+    if (planAudience.segment === 'buyer' && !(orders >= 1)) return false;
     if (planAudience.segment === 'new' && orders !== 1) return false;
     if (planAudience.segment === 'repeat' && (orders < 2 || orders > 4)) return false;
     if (planAudience.segment === 'loyal' && orders < 5) return false;
@@ -2193,6 +2194,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     if (audienceType === 'empresa' && c.client_type !== 'empresa') return false;
     const totalOrders = Number(c.total_orders || 0);
     if (audienceSegment === 'lead' && (c.contact_type === 'customer' || totalOrders > 0)) return false;
+    if (audienceSegment === 'buyer' && !(totalOrders >= 1)) return false;
     if (audienceSegment === 'new' && totalOrders !== 1) return false;
     if (audienceSegment === 'repeat' && (totalOrders < 2 || totalOrders > 4)) return false;
     if (audienceSegment === 'loyal' && totalOrders < 5) return false;
@@ -2760,7 +2762,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
               <div style={{ marginTop: 14, padding: '11px 13px', borderRadius: 10, backgroundColor: `${colors.blue}10`, border: `1px solid ${colors.blue}2d`, color: colors.textSecondary, fontSize: 12 }}>
                 <strong style={{ color: colors.textPrimary }}>Público actual: {audience.length} contacto(s).</strong>{' '}
-                Se guarda una fotografía exacta de los seleccionados y de estos filtros: {audienceType === 'natural' ? 'personas naturales' : audienceType === 'empresa' ? 'empresas' : 'personas y empresas'} · {({ all: 'todos los segmentos', lead: 'sin compras', new: '1 pedido', repeat: '2 a 4 pedidos', loyal: '5 o más pedidos' })[audienceSegment]} · {purchaseAgeLabel(purchaseDays)}{promotionalPricing === 'with' ? ' · con precio promocional' : promotionalPricing === 'without' ? ' · sin precio promocional' : ''}{productLabel ? ` · productos: ${productLabel}` : ''}{deliveryPhones ? ' · no entregados ayer' : ''}.
+                Se guarda una fotografía exacta de los seleccionados y de estos filtros: {audienceType === 'natural' ? 'personas naturales' : audienceType === 'empresa' ? 'empresas' : 'personas y empresas'} · {({ all: 'todos los segmentos', lead: 'sin compras', buyer: '1 o más pedidos', new: '1 pedido', repeat: '2 a 4 pedidos', loyal: '5 o más pedidos' })[audienceSegment]} · {purchaseAgeLabel(purchaseDays)}{promotionalPricing === 'with' ? ' · con precio promocional' : promotionalPricing === 'without' ? ' · sin precio promocional' : ''}{productLabel ? ` · productos: ${productLabel}` : ''}{deliveryPhones ? ' · no entregados ayer' : ''}.
               </div>
 
               <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -2985,6 +2987,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
             <option value="all">Todos</option>
             <option value="lead">Sin compras</option>
+            <option value="buyer">1 o más pedidos</option>
             <option value="new">1 pedido</option>
             <option value="repeat">2 a 4 pedidos</option>
             <option value="loyal">5 o más pedidos</option>
