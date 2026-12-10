@@ -3292,6 +3292,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                       {campaign.sending_provider === 'evolution' && campaign.pacing_settings?.generationMode === 'instruction' && (
                         String(editingCampaign) === String(campaign.id)
                           ? <PendingCampaignEditor key={campaign.id} campaignId={campaign.id} colors={colors}
+                              initialInstruction={campaign.pacing_settings?.instruction}
                               OfferFields={CampaignOfferFields} products={offerProducts} offersLoading={offerProductsLoading}
                               offersError={offerProductsError} onRetryProducts={loadOfferProducts}
                               canEditOffers={campaign.pacing_settings?.purpose !== 'repurchase'} onClose={() => setEditingCampaign(null)} onSaved={count => {

@@ -107,4 +107,71 @@ async function savePendingMessages({ pool, orgId, campaignId, userId, edits, get
   }
 }
 
-module.exports = { pendingMessages, savePendingMessages };
+async function regeneratePendingMessages({ pool, orgId, campaignId, instruction, targets, generate }) {
+  const ids = new Set();
+  if (typeof instruction !== 'string' || instruction.trim().length < 10 || instruction.length > 6000
+    || !Array.isArray(targets) || !targets.length || targets.length > 12 || targets.some(target => {
+      if (!target || typeof target.id !== 'string' || !/^[1-9]\d{0,18}$/.test(target.id)
+        || ids.has(target.id) || typeof target.version !== 'string' || !/^[a-f\d]{32}$/.test(target.version)
+        || (target.offers !== undefined && !Array.isArray(target.offers))) return true;
+      ids.add(target.id);
+      return false;
+    })) throw httpError('Revisa la instrucción y selecciona entre 1 y 12 borradores pendientes.', 400);
+
+  const campaign = await editableCampaign(pool, orgId, campaignId);
+  const { rows } = await pool.query(`SELECT id::text AS id, item, md5(item::text) AS version
+    FROM broadcast_jobs WHERE campaign_id = $1 AND organization_id = $2
+      AND state = 'pending' AND id::text = ANY($3::text[])`, [campaignId, orgId, [...ids]]);
+  const jobs = new Map(rows.map(row => [row.id, row]));
+  if (targets.some(target => jobs.get(target.id)?.version !== target.version)) {
+    throw httpError('Algún borrador cambió. Cierra y vuelve a abrir los pendientes.');
+  }
+
+  const repurchase = campaign.pacing_settings?.purpose === 'repurchase';
+  const groups = new Map();
+  for (const target of targets) {
+    const { item } = jobs.get(target.id);
+    const offers = repurchase ? [] : (target.offers ?? offerRules.offerListFrom(item));
+    const withoutOffers = !repurchase && target.offers?.length === 0;
+    // Recipient lists belong to the old snapshots, so group by the offer terms.
+    const terms = offers.map(offer => offer && ({
+      product_id: offer.product_id, offer_price: offer.offer_price, expires_at: offer.expires_at,
+      scope: offer.scope, margin_confirmed: offer.margin_confirmed,
+    }));
+    const key = JSON.stringify([terms, withoutOffers]);
+    if (!groups.has(key)) groups.set(key, { terms, withoutOffers, recipients: [] });
+    groups.get(key).recipients.push({ id: target.id, phone: campaign.test_mode ? item.originalPhone || item.phone : item.phone });
+  }
+
+  const byId = new Map();
+  for (const { terms, withoutOffers, recipients } of groups.values()) {
+    try {
+      const { drafts } = await generate(orgId, {
+        instruction: instruction.trim(),
+        phones: recipients.map(({ phone }) => phone),
+        ...(repurchase ? { contextSource: 'repurchase_ai' } : { campaignOffers: terms }),
+      }, { withoutOffers });
+      const byPhone = new Map(drafts.map(draft => [draft.phone, draft]));
+      for (const { id, phone } of recipients) {
+        const draft = byPhone.get(phone);
+        if (draft?.decision !== 'draft') {
+          byId.set(id, { id, decision: 'skip', reason: draft?.reason || 'La IA no devolvió un borrador válido.' });
+          continue;
+        }
+        const generatedOffers = (draft.offers || []).map(offer => offer.fields);
+        if ((withoutOffers && generatedOffers.length) || (terms.length && generatedOffers.length !== terms.length)) {
+          byId.set(id, { id, decision: 'skip', reason: 'El borrador no incluye las ofertas configuradas para este cliente.' });
+          continue;
+        }
+        byId.set(id, { id, decision: 'draft', message: draft.message,
+          ...(terms.length || withoutOffers ? {} : { offers: generatedOffers }) });
+      }
+    } catch (error) {
+      const reason = error.status && error.status < 500 ? error.message : 'No se pudo regenerar este borrador. Reintenta o edita el texto.';
+      for (const { id } of recipients) byId.set(id, { id, decision: 'skip', reason });
+    }
+  }
+  return targets.map(({ id }) => byId.get(id));
+}
+
+module.exports = { pendingMessages, savePendingMessages, regeneratePendingMessages };
