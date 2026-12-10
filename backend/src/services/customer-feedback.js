@@ -59,11 +59,16 @@ function parseFeedbackReply(message) {
   const text = normalizeText(raw);
   if (/\b(bandejas?|cajas?|huevos?|queso|quiero|pedido\s+nuevo|mandame|enviame)\b/.test(text)) return null;
 
-  const scoreMatch = text.match(/^([1-5])(?:\s*\/\s*5|\s*estrellas?)?(?:\s|[.,!]|$)/);
+  const rating = text
+    .replace(/^(?:[¡¿]?\s*(?:hola|buen[oa]s?\s+(?:dias?|tardes?|noches?))[\s,.!¡?¿]+)+/, '')
+    .replace(/^(?:(?:les?|te) (?:doy|pongo) )?(?:un )?/, '');
+  const scoreMatch = rating.match(/^([1-5])(?:\s*\/\s*5\b|\s+de\s+5\b|\s*estrellas?\b)?(?![.,]\d|\s+(?:\d|(?:mil|lucas|pesos)\b))(?=$|\s|[.,!?]|\p{Extended_Pictographic})/u);
   if (scoreMatch) {
     const score = Number(scoreMatch[1]);
     return { score, sentiment: score >= 4 ? 'positive' : 'negative', text: raw };
   }
+
+  if (/\b(pague|transferi|comprobante|saldo|deuda|cobro|cuanto debo)\b/.test(text)) return null;
 
   const negative = /\b(mala?|pesim[oa]|regular|decepcionad[oa]|no\s+me\s+gusto|no\s+quede\s+conforme|podria\s+mejorar|llego\s+mal|venia\s+mal)\b/.test(text);
   const positive = /\b(excelente|muy\s+bien|todo\s+bien|buena\s+experiencia|me\s+encanto|feliz|conforme|impecable)\b/.test(text);
@@ -201,8 +206,8 @@ async function handleInboundFeedback(orgId, conversationId, message, pool = db.g
         SELECT id FROM customer_feedback_requests
          WHERE organization_id = $4 AND conversation_id = $5
            AND status = 'sent' AND sent_at > NOW() - INTERVAL '7 days'
-         ORDER BY sent_at DESC LIMIT 1
-      )
+         ORDER BY sent_at DESC, id DESC LIMIT 1
+      ) AND status = 'sent'
       RETURNING *`,
     [parsed.score, parsed.sentiment, parsed.text, orgId, conversationId]
   );
