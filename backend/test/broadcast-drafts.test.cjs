@@ -188,7 +188,7 @@ test('individual drafting uses scoped history and never queues or sends; unknown
   assert.ok(calls.every(call => /^SELECT/.test(call.sql)));
 });
 
-test('invalid inputs and malformed AI outputs fail closed', async () => {
+test('invalid inputs and malformed draft fields fail validation', () => {
   const { drafts } = setup();
   for (const body of [null, { instruction: 'ok', phones: [] }, { instruction: 'Oferta de mañana', phones: ['56911111111', '+56911111111'] },
     { instruction: 'Oferta de mañana', phones: ['phone; SELECT'] }, { instruction: 'Oferta de mañana', phones: Array(13).fill('56911111111') }]) {
@@ -198,7 +198,42 @@ test('invalid inputs and malformed AI outputs fail closed', async () => {
     { decision: 'draft', reason: 'bien', message: '' }, { decision: 'draft', reason: 'bien', message: 'x'.repeat(1201) }]) {
     assert.throws(() => drafts.validateDraft(raw, {}));
   }
-  await assert.rejects(drafts.generateDrafts(7, { instruction: 'Reponer huevos mañana', phones: ['56911111111'] }, { messages: { create: async () => ({ content: [] }) } }), /incompleto/);
+});
+
+test('invalid AI responses omit only their recipients and leave valid drafts ready for review', async () => {
+  const { drafts, database } = setup();
+  const phones = Array.from({ length: 12 }, (_, index) => String(56910000100 + index));
+  database.getContact = async (_org, phone) => ({ name: phone });
+  const valid = { decision: 'draft', message: 'Hola, ¿quieres pedir huevos?', reason: 'Consulta de recompra.' };
+  const toolResponse = input => ({ content: [{ type: 'tool_use', name: 'customer_draft', input }] });
+  const invalidResponses = [
+    [{ content: [{ type: 'text', text: 'Hola' }] }, 'ai_missing_draft'],
+    [{ ...toolResponse(valid), stop_reason: 'max_tokens' }, 'ai_truncated_draft'],
+    [toolResponse({ ...valid, decision: 'send' }), 'ai_invalid_decision'],
+    [toolResponse({ ...valid, reason: ' ' }), 'ai_missing_reason'],
+    [toolResponse({ ...valid, message: 'Hola {{nombre}}' }), 'ai_invalid_message'],
+  ];
+  const ai = { messages: { create: async request => {
+    const { nombre } = JSON.parse(request.messages[0].content).cliente;
+    return invalidResponses[phones.indexOf(nombre)]?.[0] ?? toolResponse(valid);
+  } } };
+  const request = { instruction: 'Consultar por la próxima compra.', phones };
+  const result = await drafts.generateDrafts(7, request, ai);
+  assert.equal(result.requiresApproval, true);
+  assert.deepEqual(Array.from(result.drafts, draft => draft.phone), phones);
+  invalidResponses.forEach(([, reasonCode], index) => {
+    const draft = result.drafts[index];
+    assert.equal(draft.decision, 'skip');
+    assert.equal(draft.reasonCode, reasonCode);
+    assert.ok(draft.reason);
+    assert.equal(draft.message, undefined);
+  });
+  for (const draft of result.drafts.slice(invalidResponses.length)) {
+    assert.equal(draft.decision, 'draft');
+    assert.equal(draft.message, valid.message);
+  }
+  const single = await drafts.generateDrafts(7, { ...request, phones: [phones[0]] }, ai);
+  assert.equal(single.drafts[0].reasonCode, 'ai_missing_draft');
 });
 
 test('campaign offers are validated before drafting and attached to each eligible chat', async () => {
