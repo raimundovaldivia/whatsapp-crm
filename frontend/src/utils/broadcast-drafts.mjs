@@ -54,6 +54,30 @@ export function offerProductsForAudience(products, audience) {
   return products.filter(product => (product.is_business === true) === (audience === 'empresa'));
 }
 
+export function offerProductIds(offer) {
+  return offer.scope?.product_ids ?? (offer.product_id ? [String(offer.product_id)] : []);
+}
+
+export function groupedEggOffers(products) {
+  const groups = new Map();
+  for (const product of products) {
+    const title = String(product.title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    const match = /^huevos (m|l|xl|jumbo) (blancos|cafes|mixtos) · (bandeja|caja) de ([1-9]\d*)$/.exec(title);
+    if (!match) continue;
+    const [, size, color, pack, units] = match;
+    const key = [size, pack, units].join(':');
+    if (!groups.has(key)) {
+      const label = (pack === 'caja' ? 'Caja' : 'Bandeja') + ' ' + (size === 'jumbo' ? 'Jumbo' : size.toUpperCase()) + ' de ' + units;
+      groups.set(key, { title: label + ' · Todos los colores', colors: new Map() });
+    }
+    const { colors } = groups.get(key);
+    if (!colors.has(color)) colors.set(color, []);
+    colors.get(color).push(String(product.id));
+  }
+  return [...groups.values()].filter(group => group.colors.size > 1 && [...group.colors.values()].every(ids => ids.length === 1))
+    .map(({ title, colors }) => ({ title, ids: [...colors.values()].flat().sort() }));
+}
+
 export function offerExpiryInput(value) {
   if (!value) return '';
   const raw = String(value);
@@ -122,7 +146,7 @@ export function editReviewedEntry(plan, index, message) {
 
 // Dos ofertas del mismo producto para un destinatario no se pueden autorizar.
 export function duplicateOfferProducts(entry) {
-  const ids = offersList(entry).map(o => String(o.product_id ?? ''));
+  const ids = offersList(entry).flatMap(offerProductIds);
   return ids.filter((id, i) => id !== '' && ids.indexOf(id) !== i);
 }
 
@@ -162,10 +186,10 @@ export function setEntryOfferChecks(plan, index, results, snapshot) {
 
 // Pone la oferta en cada destinatario, reemplazando la del mismo producto si ya existía.
 export function applyOfferToAll(plan, fields, matchesAudience = () => true) {
-  const productId = String(fields.product_id ?? '');
+  const productIds = offerProductIds(fields);
   return { ...plan, entries: plan.entries.map(entry => {
     if (!matchesAudience(entry.contact)) return entry;
-    const others = offersList(entry).filter(o => String(o.product_id ?? '') !== productId);
+    const others = offersList(entry).filter(o => !offerProductIds(o).some(id => productIds.includes(id)));
     const offers = [...others, { ...fields, recipients: [entry.item.phone] }];
     return { ...entry, item: { ...entry.item, offers }, offerChecks: [] };
   }) };

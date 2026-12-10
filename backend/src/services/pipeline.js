@@ -601,6 +601,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     }
   }
   const savedPromotion = orderDraft?.promotion?.templateName === keywordOffers.TEMPLATE
+    || orderDraft?.promotion?.offers?.some(offer => offer.campaignGroupId != null)
     ? null : orderDraft?.promotion;
   let promotionContext = promotionsEnabled
     ? promotions.fromHistory(promotionHistory, products, nowCl) || promotions.restore(savedPromotion, nowCl)
@@ -616,8 +617,8 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     : [];
   const sentCampaignOffers = campaignOfferRows.filter(o => o.status === 'sent' && !campaignOffers.isExpiredOffer(o));
   const personalizedBoxCampaign = previousXlContext.enabled && !isEmpresa && sentCampaignOffers.some(offer =>
-    products.some(product => String(product.id) === String(offer.product_id)
-      && /^DR-EGG-BOX-(XL|JUMBO)-120$/.test(product.sku)));
+    products.some(product => campaignOffers.offerProductIds(offer).includes(String(product.id))
+      && (/^DR-EGG-BOX-(XL|JUMBO)-120$/.test(product.sku) || (offer.scope?.product_ids && /\bcaja de 120\b/i.test(product.title)))));
   if (sentCampaignOffers.length) {
     personalOffer = null;
     promotionContext = campaignOffers.toPromotionContextMany(sentCampaignOffers);
@@ -666,7 +667,11 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     promotionContext = eggBoxTransition.transitionPromotion(promotionContext, products);
   }
   const baseSpecialPrices = { ...specialPrices };
-  if (promotionContext?.active) Object.assign(specialPrices, promotionContext.specialPrices);
+  if (promotionContext?.active) {
+    for (const [id, rule] of Object.entries(promotionContext.specialPrices)) {
+      specialPrices[id] = rule?.campaignGroup ? { ...rule, previousPrice: baseSpecialPrices[id] } : rule;
+    }
+  }
   productosTexto = promotions.alignPromotedAvailability(productosTexto, promotionContext);
   const promotionSection = promotions.promptSection(promotionContext);
   const leadSection = personalOffer
@@ -3374,6 +3379,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       name: it.name, title: it.name, quantity: it.quantity, price: it.price,
       product_id: it.product_id || null, variant_id: it.variant_id || null,
       ...(it.locked_quote ? { locked_quote: true } : {}),
+      ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}),
       ...(it.free_gift ? { free_gift: true, promotion_offer: true } : {}),
     }));
     const shippingAddress = { address: updatedDraft.address, city: updatedDraft.city, ...addressDetails(updatedDraft),
@@ -3489,7 +3495,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
         const pendingCampaigns = promotionContext?.templateName === keywordOffers.TEMPLATE ? []
           : await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => []);
         for (const pending of pendingCampaigns) {
-          if (pending.status !== 'sent' || campaignOffers.isExpiredOffer(pending)) continue;
+          if (pending.status !== 'sent' || campaignOffers.isExpiredOffer(pending) || Array.isArray(pending.scope?.product_ids)) continue;
           if (!priced.items.some(it => String(it.product_id) === String(pending.product_id))) continue;
           try { await campaignOffersStore.redeem(getPool(), orgId, pending.id, order.id); }
           catch (error) { console.warn('[Campaign offers] no se pudo canjear la oferta:', error.message); }
@@ -3672,9 +3678,10 @@ async function createShopifyOrder(orgId, conversationId, draft) {
     // Use the existing custom-priced line path for items from a keyword quote.
     const keywordQuote = draft.promotion?.templateName === keywordOffers.TEMPLATE &&
       draft.promotion.offers.some(o => String(o.productId) === String(it.product_id) && String(o.variantId || '') === String(it.variant_id || ''));
-    let variantId = keywordQuote ? null : it.variant_id || null;
+    const customPrice = keywordQuote || it.campaign_group_id != null;
+    let variantId = customPrice ? null : it.variant_id || null;
     let price = it.price || null;
-    if (!variantId && !it.locked_quote && !keywordQuote) {
+    if (!variantId && !it.locked_quote && !customPrice) {
       const resolved = await resolveVariantId(ds, it.name || it.product_name);
       variantId = resolved.variantId;
       price = price || resolved.price;
@@ -3710,7 +3717,7 @@ async function createShopifyOrder(orgId, conversationId, draft) {
   const order = await db.createOrder({
     conversationId,
     organizationId: orgId,
-    items: items.map(it => ({ name: it.name || it.product_name, title: it.name || it.product_name, quantity: it.quantity, price: it.price, product_id: it.product_id || null, variant_id: it.variant_id || null })),
+    items: items.map(it => ({ name: it.name || it.product_name, title: it.name || it.product_name, quantity: it.quantity, price: it.price, product_id: it.product_id || null, variant_id: it.variant_id || null, ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}) })),
     customerName: draft.customer_name,
     customerPhone,
     shippingAddress: { address: draft.address, city: draft.city, ...addressDetails(draft) },
@@ -3746,4 +3753,3 @@ module.exports = {
   _customerNoteContext: customerNoteContext,
   _effectiveOrderNote: effectiveOrderNote,
 };
-

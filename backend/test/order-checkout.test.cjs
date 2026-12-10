@@ -106,3 +106,10 @@ test('distingue retiro y consulta de precio durante el cierre', () => {
   assert.equal(checkout.matchesReview(reviewed, reviewed, priced, [...history, { direction: 'outbound', content: priceAnswer }]), true);
   assert.equal(checkout.matchesReview(reviewed, reviewed, { ...priced, total: 12990 }, history), false);
 });
+
+test('verifica el stock total si el mismo producto tiene líneas promocionadas y a precio habitual', () => {
+  const item = { name: 'Huevos XL cafés', product_id: '1', matched: true, quantity: 2, price: 9000 };
+  const split = { items: [item, { ...item, price: 12000 }] };
+  assert.match(checkout.catalogIssue(split, [{ id: '1', stock: 3 }]), /No hay disponibilidad suficiente/);
+  assert.equal(checkout.catalogIssue(split, [{ id: '1', stock: 4 }]), null);
+});

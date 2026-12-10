@@ -1095,7 +1095,7 @@ router.post('/offers/validate', async (req, res) => {
     const offers = Array.isArray(req.body?.offers) ? req.body.offers.slice(0, 500) : [];
     const campaignOffers = require('../services/campaign-offers');
     const catalog = (await db.getProducts(req.orgId, true)).map(p => ({
-      product_id: String(p.id), title: p.title, available: !p.deprecated_at, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct,
+      product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business,
     }));
     res.json({ results: offers.map(offer => campaignOffers.validateOfferDraft(offer || {}, { catalog })) });
   } catch (error) {
@@ -2072,12 +2072,12 @@ router.post('/campaigns/:id/start', async (req, res) => {
       }
       if (offerList.length) {
         // Validación al iniciar: si una oferta no está completa o se repite un producto, no se aprueba ni se envía el lote.
-        if (new Set(offerList.map(o => String(o.product_id))).size !== offerList.length) {
+        if (campaignOffers.duplicateOfferProducts(offerList)) {
           throw Object.assign(new Error(`Ofertas repetidas por producto para ${phone}`), { status: 400 });
         }
         if (!offerCatalog) {
           offerCatalog = (await db.getProducts(req.orgId, true)).map(p => ({
-            product_id: String(p.id), title: p.title, available: !p.deprecated_at, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business,
+            product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business,
           }));
         }
         const sourcePhone = campaign.test_mode && item.originalPhone ? db.normalizePhone(item.originalPhone) : phone;
@@ -2825,7 +2825,7 @@ async function sendBulk(req, res) {
         } else if (require('../services/campaign-offers').offerListFrom(item).length) {
           const offerList = require('../services/campaign-offers').offerListFrom(item);
           const products = await db.getProducts(req.orgId, true);
-          const catalog = products.map(p => ({ product_id: String(p.id), title: p.title, available: !p.deprecated_at, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct }));
+          const catalog = products.map(p => ({ product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business }));
           const reasons = [];
           for (const entry of offerList) {
             const check = require('../services/campaign-offers').validateOfferDraft(entry, { catalog });
@@ -3100,5 +3100,3 @@ router.get('/accuracy', async (req, res) => {
 
 module.exports = router;
 module.exports.setSocketIO = setSocketIO;
-
-

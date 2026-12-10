@@ -221,7 +221,8 @@ function matchProduct(name, catalog) {
  * Prioridad: precio especial del contacto > precio por volumen > lista.
  */
 function unitPriceFor(candidate, qty, specialPrices = {}) {
-  const sp = specialPrices[candidate.key] ?? specialPrices[candidate.product_id] ?? specialPrices[norm(candidate.product_title)] ?? specialPrices[norm(candidate.title)];
+  const rule = specialPrices[candidate.key] ?? specialPrices[candidate.product_id] ?? specialPrices[norm(candidate.product_title)] ?? specialPrices[norm(candidate.title)];
+  const sp = rule?.campaignGroup ? rule.previousPrice : rule;
   if (sp && typeof sp === 'object') {
     const total = Number(sp.quantities?.[String(qty)]);
     if (total > 0) return { price: total / qty, source: 'promocion_cantidad' };
@@ -310,7 +311,28 @@ function priceItems(items = [], products = [], opts = {}) {
   // Reprice AFTER merging: "one tray + another tray" uses the two-tray tier.
   const quantityPricing = require('./quantity-pricing');
   const scaled = quantityPricing.apply(merged, products, specialPrices);
-  merged.splice(0, merged.length, ...scaled);
+  const remainingByGroup = new Map();
+  const allocated = scaled.flatMap(item => {
+    const group = specialPrices[item.product_id]?.campaignGroup;
+    if (!group || !item.matched || item.locked_quote || item.free_gift) return [item];
+    const remaining = remainingByGroup.get(group.id) ?? group.cap ?? Infinity;
+    const units = Math.min(remaining, item.quantity);
+    if (units <= 0) return [item];
+    remainingByGroup.set(group.id, remaining - units);
+    const promoted = { ...item, quantity: units, price: group.price,
+      campaign_group_id: group.id, unit_source: 'promocion', promotion_offer: true };
+    if (units === item.quantity) return [promoted];
+    const ordinary = { ...item, quantity: item.quantity - units };
+    const candidate = catalog.find(p => String(p.product_id) === String(item.product_id)
+      && String(p.variant_id || '') === String(item.variant_id || ''));
+    if (candidate) {
+      const { price, source } = unitPriceFor(candidate, ordinary.quantity, specialPrices);
+      ordinary.price = price;
+      ordinary.unit_source = source;
+    }
+    return [promoted, ...quantityPricing.apply([ordinary], products, specialPrices)];
+  });
+  merged.splice(0, merged.length, ...allocated);
 
   const subtotal = merged.reduce((s, it) => s + it.price * it.quantity, 0);
   const categoryDiscounts = Array.isArray(opts.categoryDiscounts) ? opts.categoryDiscounts : [];

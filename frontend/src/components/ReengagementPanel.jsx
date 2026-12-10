@@ -12,7 +12,7 @@ import {
 import { api, reengagementAPI } from '../utils/api.js';
 import { useTheme } from '../theme.js';
 import { matchesPurchaseAge, selectedAudience, purchaseAgeLabel, limitToMostRecent } from '../utils/broadcast-audience.mjs';
-import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, duplicateOfferProducts, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
+import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, duplicateOfferProducts, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
 import { crmOrderLabel } from '../utils/order-reference.js';
 import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel } from '../utils/purchase-frequency.mjs';
 import { fromChileInput, formatChile } from '../utils/social-schedule.mjs';
@@ -1295,16 +1295,30 @@ function FixedTextPreviewEditor({ number, value, onChange, colors }) {
 }
 
 function CampaignOfferFields({ offer, number, products, excludedProducts, disabled, onChange }) {
-  const available = products.filter(product => String(product.id) === String(offer.product_id ?? '') || !excludedProducts.includes(String(product.id)));
+  const currentIds = offerProductIds(offer);
+  const available = products.filter(product => currentIds.includes(String(product.id)) || !excludedProducts.includes(String(product.id)));
+  const cap = offer.scope?.cap_units ?? null;
+  const groupIds = offer.scope?.product_ids;
+  const makeScope = (ids, limit) => ids ? { product_ids: ids, cap_units: limit } : (limit == null ? 'all_units' : { cap_units: limit });
+  const productValue = groupIds ? `grupo:${groupIds.join(',')}` : offer.product_id || '';
+  function changeProduct(value) {
+    const ids = value.startsWith('grupo:') ? value.slice(6).split(',') : null;
+    onChange({ product_id: ids?.[0] || value, scope: makeScope(ids, cap), margin_confirmed: false });
+  }
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
       <label style={{ fontSize: 12 }}>Producto
-        <select value={offer.product_id || ''} disabled={disabled} onChange={event => onChange({ product_id: event.target.value })} style={{ width: '100%' }}>
+        <select value={productValue} disabled={disabled} onChange={event => changeProduct(event.target.value)} style={{ width: '100%' }}>
           <option value="">Selecciona…</option>
           {[['natural', 'Personas naturales'], ['empresa', 'Empresas']].map(([type, label]) => {
             const group = offerProductsForAudience(available, type);
+            const groups = groupedEggOffers(offerProductsForAudience(products, type))
+              .filter(({ ids }) => ids.every(id => !excludedProducts.includes(id)));
             return group.length > 0 && (
               <optgroup key={type} label={label}>
+                {groups.map(({ title, ids }) => (
+                  <option key={ids.join(',')} value={`grupo:${ids.join(',')}`}>{title}</option>
+                ))}
                 {group.map(product => <option key={product.id} value={String(product.id)}>{product.title}</option>)}
               </optgroup>
             );
@@ -1312,14 +1326,15 @@ function CampaignOfferFields({ offer, number, products, excludedProducts, disabl
         </select>
       </label>
       <label style={{ fontSize: 12 }}>Precio por unidad ($)
-        <input type="number" min="1" step="1" disabled={disabled} value={offer.offer_price ?? ''} onChange={event => onChange({ offer_price: event.target.value === '' ? null : Number(event.target.value) })} style={{ width: '100%' }} />
+        <input type="number" min="1" step="1" disabled={disabled} value={offer.offer_price ?? ''} onChange={event => onChange({ offer_price: event.target.value === '' ? null : Number(event.target.value), margin_confirmed: false })} style={{ width: '100%' }} />
       </label>
       <label style={{ fontSize: 12 }}>Vence
         <input type="datetime-local" step="1" aria-label={`Vencimiento de oferta ${number} (hora de Chile)`} disabled={disabled} value={offerExpiryInput(offer.expires_at)} onChange={event => onChange({ expires_at: event.target.value || null })} style={{ width: '100%' }} />
         <span style={{ fontSize: 10 }}>Fecha y hora de Chile</span>
       </label>
       <label style={{ fontSize: 12 }}>Tope por cliente (vacío = sin tope)
-        <input type="number" min="1" step="1" disabled={disabled} value={offer.scope?.cap_units ?? ''} onChange={event => onChange({ scope: event.target.value ? { cap_units: Number(event.target.value) } : 'all_units' })} style={{ width: '100%' }} />
+        <input type="number" min="1" step="1" disabled={disabled} value={offer.scope?.cap_units ?? ''} onChange={event => onChange({ scope: makeScope(groupIds, event.target.value ? Number(event.target.value) : null) })} style={{ width: '100%' }} />
+        {groupIds && <span style={{ display: 'block', fontSize: 10 }}>Tope total entre los colores</span>}
       </label>
     </div>
   );
@@ -2290,7 +2305,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
   async function prepareInstructionReview() {
     if (campaignOffers.length && (offerProductsLoading || campaignOffers.some(offer =>
-      !campaignOfferProducts.some(product => String(product.id) === offer.product_id)))) {
+      !offer.product_id || !offerProductIds(offer).every(id => campaignOfferProducts.some(product => String(product.id) === id))))) {
       showToast('Revisa que cada oferta tenga un producto disponible para el público seleccionado.', 'error');
       return;
     }
@@ -2965,7 +2980,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
               const type = event.target.value;
               setAudienceType(type);
               const allowed = new Set(offerProductsForAudience(offerProducts, type).map(product => String(product.id)));
-              setCampaignOffers(current => current.filter(offer => !offer.product_id || allowed.has(offer.product_id)));
+              setCampaignOffers(current => current.filter(offer => offerProductIds(offer).every(id => allowed.has(id))));
               setPreviewIdx(0);
             }}
             style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
@@ -3110,7 +3125,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             {offerProductsError && <p role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}
             {!offerProductsLoading && !offerProductsError && !campaignOfferProducts.length && <p role="status">No hay productos disponibles para este público.</p>}
             {campaignOffers.map((offer, index) => {
-              const product = campaignOfferProducts.find(p => String(p.id) === offer.product_id);
+              const productsInOffer = campaignOfferProducts.filter(p => offerProductIds(offer).includes(String(p.id)));
               const updateOffer = patch => setCampaignOffers(current => current.map((item, k) => k === index
                 ? { ...item, ...patch, ...(('product_id' in patch || 'offer_price' in patch) ? { margin_confirmed: false } : {}) }
                 : item));
@@ -3118,12 +3133,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 <div key={index} style={{ marginBottom: 12 }}>
                   <CampaignOfferFields offer={offer} number={index + 1} products={campaignOfferProducts}
                     disabled={offerProductsLoading}
-                    excludedProducts={campaignOffers.filter((_, k) => k !== index).map(item => item.product_id)}
+                    excludedProducts={campaignOffers.filter((_, k) => k !== index).flatMap(offerProductIds)}
                     onChange={updateOffer} />
-                  {product && (product.unit_cost == null || product.min_margin_pct == null) && (
+                  {productsInOffer.some(product => product.unit_cost == null || product.min_margin_pct == null) && (
                     <label style={{ display: 'block', fontSize: 12, marginTop: 6 }}>
                       <input type="checkbox" checked={offer.margin_confirmed} onChange={event => updateOffer({ margin_confirmed: event.target.checked })} />
-                      Confirmo el margen de este producto
+                      Confirmo el margen de los productos de esta oferta
                     </label>
                   )}
                   <button type="button" onClick={() => setCampaignOffers(current => current.filter((_, k) => k !== index))}>Quitar oferta</button>
@@ -3795,9 +3810,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     {duplicates.length > 0 && <div style={{ fontSize: 12, color: colors.red || '#c0392b', marginBottom: 8 }}>Hay dos ofertas del mismo producto. Deja una por producto.</div>}
                     {offers.length === 0 && <div style={{ fontSize: 12, color: colors.textSecondary }}>Sin oferta para este destinatario.</div>}
                     {offers.map((offer, k) => {
-                      const usedElsewhere = offers.filter((o, n) => n !== k).map(o => String(o.product_id ?? ''));
+                      const usedElsewhere = offers.filter((o, n) => n !== k).flatMap(offerProductIds);
                       const check = offerCheckAt(entry, k);
-                      const ready = !!check?.ok && !duplicates.includes(String(offer.product_id ?? ''));
+                      const ready = !!check?.ok && !offerProductIds(offer).some(id => duplicates.includes(id));
                       return (
                       <div key={k} style={{ marginTop: k ? 12 : 0, paddingTop: k ? 12 : 0, borderTop: k ? `1px solid ${colors.border}` : 'none' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
@@ -3809,7 +3824,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                         {(check?.warnings || []).some(w => w.includes('margen')) && (
                           <label style={{ fontSize: 12, display: 'flex', gap: 6, marginTop: 8 }}>
                             <input type="checkbox" checked={offer.margin_confirmed === true} disabled={sending} onChange={event => updateEntryOffer(idx, k, { margin_confirmed: event.target.checked })} />
-                            Confirmo el margen de este producto (no tiene costo ni margen cargados)
+                            Confirmo el margen de los productos con datos de costo o margen pendientes
                           </label>
                         )}
                         <div style={{ marginTop: 8, fontSize: 12, color: ready ? colors.green : colors.textSecondary }}>{offerStatusText(entry, k)}</div>
@@ -3863,4 +3878,3 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     </div>
   );
 }
-

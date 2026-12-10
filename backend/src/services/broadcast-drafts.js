@@ -4,7 +4,7 @@ const { modelFor } = require('./ai-provider');
 const { resolveCustomerPhones } = require('./customer-identity');
 const { todayISOChile } = require('./business-date');
 const { createHash } = require('node:crypto');
-const { validateOfferDraft, offerExpiryDate, offerCatalogForAudience } = require('./campaign-offers');
+const { validateOfferDraft, offerExpiryDate, offerCatalogForAudience, offerProductIds, duplicateOfferProducts } = require('./campaign-offers');
 
 const MODE = 'instruction';
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -27,7 +27,7 @@ function validateRequest(body) {
   const campaignOffers = body.campaignOffers ?? [];
   if (!Array.isArray(campaignOffers) || campaignOffers.length > MAX_OFFERS_PER_RECIPIENT
       || campaignOffers.some(offer => !offer || typeof offer !== 'object' || Array.isArray(offer))
-      || new Set(campaignOffers.map(offer => String(offer.product_id ?? ''))).size !== campaignOffers.length) {
+      || duplicateOfferProducts(campaignOffers)) {
     throw fail('Configura hasta cinco ofertas, una por producto.');
   }
   if (body.contextSource && campaignOffers.length) throw fail('Las ofertas configuradas se usan en campañas de redacción individual.');
@@ -320,7 +320,7 @@ async function generateDrafts(orgId, body, aiClient) {
     ? `Cuando ofrezcas bandejas de huevos, incluye despacho gratis automáticamente desde una bandeja, dentro de la cobertura en La Serena y Coquimbo. ${sameDayOpen ? 'Si ofreces despacho para hoy, indica que se debe confirmar hasta las 13:00 hora de Chile y está sujeto a cupo.' : 'El despacho para hoy está cerrado. Ofrece coordinar el próximo reparto disponible sin prometer una fecha.'}`
     : '';
   const catalog = products.map(p => ({
-    product_id: String(p.id), title: text(p.title, 120), available: !p.deprecated_at,
+    product_id: String(p.id), title: text(p.title, 120), available: !p.deprecated_at, stock: p.stock,
     unit_cost: p.unit_cost ?? null, min_margin_pct: p.min_margin_pct ?? null, is_business: p.is_business,
   }));
   const audienceCatalog = offerCatalogForAudience(catalog, request.audienceType);
@@ -342,12 +342,12 @@ async function generateDrafts(orgId, body, aiClient) {
     if (frequencyMode) return frequencyDraft(customer);
     const customerCatalog = offerCatalogForAudience(audienceCatalog, customer.context.tipo);
     const customerProducts = new Map(customerCatalog.filter(product => product.available).map(product => [product.product_id, product.title]));
-    const customerOffers = campaignOffers.filter(({ fields }) => customerProducts.has(fields.product_id));
+    const customerOffers = campaignOffers.filter(({ fields }) => offerProductIds(fields).every(id => customerProducts.has(id)));
     if (campaignOffers.length && !customerOffers.length) {
       return { phone, name: customer.name, decision: 'skip', reasonCode: 'offer_audience', reason: 'La campaña no tiene una oferta para este tipo de cliente.' };
     }
     const offerTerms = customerOffers.map(({ fields }) => ({
-      producto: customerProducts.get(fields.product_id),
+      producto: offerProductIds(fields).map(id => customerProducts.get(id)).join(' / '),
       precioPorUnidad: fields.offer_price, venceHoraChile: fields.expires_at, topePorCliente: fields.scope?.cap_units ?? null,
     }));
     const availableProducts = [...customerProducts].map(([product_id, title]) => ({ product_id, title }));
@@ -366,7 +366,7 @@ Cuando falte un dato del cliente, usa el valor por defecto que indique la instru
 Si la instrucción trae una tabla de precios, copia los totales exactamente de la tabla y calcula el ahorro como precio de 1 bandeja × cantidad − total. No mezcles tallas, colores ni cantidades de huevos.
 Ofertas: si la instrucción define ofertas concretas, llena "offers" con una entrada por producto (máximo 5, un solo precio por producto), sólo con lo que diga textualmente: product_id (exactamente uno de catalogoProductos), offer_price (entero, precio final por unidad en pesos), expires_at (YYYY-MM-DDTHH:mm en hora de Chile cuando se indica hora de cierre; YYYY-MM-DD sólo cuando vale hasta el fin del día) y cap_units (entero si hay tope de unidades, null si no hay tope). Conserva siempre la hora explícita: "hasta las 13:00" no es fin del día. Cada dato que no aparezca va en null: nunca lo inventes ni lo deduzcas. Si la instrucción no define ofertas, usa offers []. El mensaje menciona sólo las ofertas presentes en "offers".
 ${deliveryGuidance}
-Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. No agregues otras ofertas y devuelve offers [] porque Resel vincula las ofertas configuradas por separado.
+Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. Si aparecen varios colores en una misma oferta, indica que pueden combinarse dentro del tope total de esa oferta. No agregues otras ofertas y devuelve offers [] porque Resel las vincula por separado.
 La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa fecha. No reveles cálculos de frecuencia, notas internas ni datos de terceros al cliente.`,
       messages: [{ role: 'user', content: JSON.stringify({
         instruccion: repurchaseMode ? 'Escribe un WhatsApp breve y cordial para consultar si quiere volver a pedir. Usa ultimaEntregaDeHuevos como la unica fuente de producto y cantidad. Si mencionas la compra anterior, conserva presentacion y cantidades exactas. No menciones precios, ofertas, cupos ni fechas de despacho. No presupongas consumo ni necesidad. Devuelve offers [].' : request.instruction, negocio: text(organization?.name, 100),
