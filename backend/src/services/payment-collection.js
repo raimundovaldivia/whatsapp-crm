@@ -303,7 +303,7 @@ async function registerChargeSent(source, orderId, orgId, messageId, pool = getP
   }
 }
 
-async function getCustomerReviewableProofs(orgId, pool = getPool(), normalizePhone = db.normalizePhone, orders = []) {
+async function getCustomerReviewableProofIds(orgId, pool = getPool(), normalizePhone = db.normalizePhone, orders = []) {
   const orderDates = orders.map(order => order.created_at ? new Date(order.created_at).getTime() : NaN);
   const scoped = orderDates.length > 0 && orderDates.every(Number.isFinite);
   const orderIds = orders.filter(order => order.source === 'bot').map(order => order.id);
@@ -320,12 +320,19 @@ async function getCustomerReviewableProofs(orgId, pool = getPool(), normalizePho
   );
   const byPhone = new Map();
   for (const proof of rows) {
-    for (const value of [proof.customer_phone, proof.conversation_phone, proof.order_phone]) {
-      const phone = normalizePhone(value);
-      if (phone && !byPhone.has(phone)) byPhone.set(phone, proof.id);
+    const phones = new Set([proof.customer_phone, proof.conversation_phone, proof.order_phone].map(value => normalizePhone(value)));
+    for (const phone of phones) {
+      if (!phone) continue;
+      if (!byPhone.has(phone)) byPhone.set(phone, []);
+      byPhone.get(phone).push(proof.id);
     }
   }
   return byPhone;
+}
+
+async function getCustomerReviewableProofs(orgId, pool, normalizePhone, orders) {
+  const byPhone = await getCustomerReviewableProofIds(orgId, pool, normalizePhone, orders);
+  return new Map([...byPhone].map(([phone, ids]) => [phone, ids[0]]));
 }
 
 async function hasUnreviewedReceiptAttachment(orgId, phone, orders, pool = getPool()) {
@@ -950,6 +957,7 @@ async function reconcileCharges(orgId, selection, io) {
 module.exports = {
   registerChargeSent,
   getCustomerReviewableProofs,
+  getCustomerReviewableProofIds,
   hasUnreviewedReceiptAttachment,
   getCollectionState,
   reconcileCharges,

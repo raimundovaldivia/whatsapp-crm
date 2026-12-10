@@ -20,6 +20,50 @@ async function database() {
   return { engine, query, db };
 }
 
+test('voucher dismissal applies to one order and keeps the proof under review', async t => {
+  const { engine, query, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','a'), (2,'B','b');
+    INSERT INTO conversations(id,organization_id,phone_number) VALUES
+      (21,1,'56911111111'), (22,2,'56911111111');
+    INSERT INTO orders(id,organization_id,items,customer_phone,total_price,status,payment_method,created_at,delivered_at)
+      VALUES (30,1,'[]','911111111',40000,'entregado','transferencia','2026-12-07','2026-12-07'),
+             (31,1,'[]','56911111111',40000,'entregado','transferencia','2026-12-01','2026-12-01'),
+             (32,2,'[]','56911111111',40000,'entregado','transferencia','2026-12-07','2026-12-07');
+    INSERT INTO shopify_orders(organization_id,shopify_order_id,customer_phone,total_price,crm_status,financial_status,
+                               payment_method,shopify_created_at,delivered_at)
+      VALUES (1,'30','56911111111',40000,'entregado','pending','transferencia','2026-12-07','2026-12-07');
+    INSERT INTO payment_proofs(id,organization_id,conversation_id,order_id,media_id,status,created_at)
+      VALUES (90,1,21,NULL,'older','pending','2026-12-01'),
+             (91,1,21,31,'latest','pre_verified','2026-12-02');
+  `);
+  const collection = load('src/services/payment-collection.js', { '../db/database': db });
+  const { getAccounts, dismissProof } = load('src/services/payment-accounts.js', {
+    '../db/database': db,
+    './payment-collection': collection,
+  });
+  const readOrders = async () => {
+    const data = await getAccounts(1, '2026-12');
+    return Object.fromEntries(data.accounts.flatMap(account => account.orders.map(order => [`${order.source}:${order.id}`, order])));
+  };
+  const wrongProof = { source: 'bot', orderId: '30', proofId: 91 };
+  assert.equal((await readOrders())['bot:30'].customer_reviewable_proof_id, 91);
+  await assert.rejects(dismissProof({ query }, 2, 9, { ...wrongProof, orderId: '32' }), { status: 404 });
+  await assert.rejects(dismissProof({ query }, 1, 9, { ...wrongProof, orderId: '31' }), { status: 409 });
+  await dismissProof({ query }, 1, 9, wrongProof);
+  await dismissProof({ query }, 1, 10, wrongProof);
+  const orders = await readOrders();
+  assert.equal(orders['bot:30'].customer_reviewable_proof_id, 90);
+  assert.equal(orders['bot:30'].customer_proof_dismissed, true);
+  assert.equal(orders['bot:30'].balance, 40000);
+  assert.equal(orders['bot:30'].customer_has_reviewable_proof, true);
+  assert.equal(orders['bot:31'].evidence.voucher_id, 91);
+  assert.equal(orders['shopify:30'].customer_reviewable_proof_id, 91);
+  assert.equal((await collection.getCustomerReviewableProofs(1)).get('56911111111'), 91);
+  assert.deepEqual((await query('SELECT proof_id, created_by FROM account_proof_dismissals')).rows, [{ proof_id: 91, created_by: 9 }]);
+});
+
 test('account orders carry the latest confirmed delivery from their own store and source', async t => {
   const { engine, db } = await database();
   t.after(() => engine.close());

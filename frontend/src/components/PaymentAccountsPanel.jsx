@@ -49,7 +49,7 @@ function canSendReminder(order) {
   // Durante un despliegue, la API anterior todavía no comprueba los vouchers de todo el cliente.
   return Object.hasOwn(order, 'customer_reviewable_proof_id')
     && paymentStatus(order) === 'pending' && Number(order.balance) > 0 && Number(order.transfer_amount) > 0
-    && !order.evidence?.bank_movement_id && !order.customer_reviewable_proof_id
+    && !order.evidence?.bank_movement_id && !(order.customer_has_reviewable_proof ?? order.customer_reviewable_proof_id)
     && !['verified', 'pending', 'pre_verified'].includes(order.evidence?.voucher_status);
 }
 
@@ -107,7 +107,10 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [voucherImageUrl, setVoucherImageUrl] = useState(null);
   const [voucherLoading, setVoucherLoading] = useState(false);
   const [voucherError, setVoucherError] = useState('');
+  const [dismissError, setDismissError] = useState('');
+  const [dismissingVoucher, setDismissingVoucher] = useState(false);
   const voucherRequestRef = useRef(0);
+  const voucherDismissalRef = useRef(false);
   const [sendingReminders, setSendingReminders] = useState(false);
   const [reminderResults, setReminderResults] = useState(null);
   const reminderDialogRef = useRef(null);
@@ -117,18 +120,21 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const busy = savingPayment !== null || sendingReminders;
 
   const closeVoucher = useCallback(() => {
+    if (voucherDismissalRef.current) return;
     voucherRequestRef.current += 1;
     setVoucher(null);
     setVoucherImageUrl(null);
     setVoucherLoading(false);
     setVoucherError('');
+    setDismissError('');
   }, []);
 
-  const openVoucher = useCallback(async ({ id, customerMatch = false }) => {
+  const openVoucher = useCallback(async ({ id, order = null }) => {
     const requestId = ++voucherRequestRef.current;
-    setVoucher({ id, customerMatch });
+    setVoucher({ id, order });
     setVoucherImageUrl(null);
     setVoucherError('');
+    setDismissError('');
     setVoucherLoading(true);
     try {
       const blob = await fetchPaymentProofImage(id);
@@ -173,6 +179,26 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       if (requestId === accountsRequestRef.current) setLoading(false);
     }
   }, [month]);
+
+  const dismissVoucher = async () => {
+    if (!voucher?.order || voucherDismissalRef.current) return;
+    const { id: proofId, order } = voucher;
+    voucherDismissalRef.current = true;
+    setDismissingVoucher(true);
+    setDismissError('');
+    try {
+      await paymentProofsAPI.dismissAccountProof({ proofId, source: order.source, orderId: order.id });
+    } catch (err) {
+      setDismissError(err.response?.data?.error || 'No se pudo guardar la revisión del comprobante.');
+      return;
+    } finally {
+      voucherDismissalRef.current = false;
+      setDismissingVoucher(false);
+    }
+    closeVoucher();
+    setPaymentNotice(`Comprobante descartado para el pedido ${order.label}.`);
+    await load();
+  };
   useEffect(() => { load(); }, [load, refreshKey]);
 
   const markPaid = async selected => {
@@ -353,9 +379,12 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     return <>
       {linkedId && <button type="button" style={style} onClick={() => openVoucher({ id: linkedId })}>Ver voucher</button>}
       {customerId && String(customerId) !== String(linkedId) && (
-        <button type="button" style={style} onClick={() => openVoucher({ id: customerId, customerMatch: true })}>
+        <button type="button" style={style} onClick={() => openVoucher({ id: customerId, order })}>
           Ver voucher del cliente
         </button>
+      )}
+      {order.customer_proof_dismissed && (
+        <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Voucher descartado para este pedido</span>
       )}
     </>;
   };
@@ -699,19 +728,28 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         <div style={{ width:'min(760px, 96vw)', maxHeight:'92vh', overflow:'auto', backgroundColor:colors.bgPanel, border:`1px solid ${colors.border}`, borderRadius:14, boxShadow:'0 24px 70px rgba(0,0,0,.5)' }}>
           <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:12, padding:'13px 16px', borderBottom:`1px solid ${colors.border}` }}>
             <div>
-              <strong style={{ color:colors.textPrimary }}>{voucher.customerMatch ? 'Comprobante del cliente' : 'Comprobante de pago'}</strong>
-              {voucher.customerMatch && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginTop:4 }}>
-                Revisa el monto y la fecha para confirmar a qué pedido corresponde.
+              <strong style={{ color:colors.textPrimary }}>{voucher.order ? 'Comprobante del cliente' : 'Comprobante de pago'}</strong>
+              {voucher.order && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginTop:4 }}>
+                Pedido {voucher.order.label} · {CLP(voucher.order.amount)} · {fmtDate(voucher.order.charge_date)}
               </div>}
             </div>
-            <button aria-label="Cerrar comprobante" onClick={closeVoucher} style={{ border:'none', background:'none', color:colors.textSecondary, cursor:'pointer', display:'flex', padding:5 }}><X size={18} /></button>
+            <button type="button" aria-label="Cerrar comprobante" disabled={dismissingVoucher} onClick={closeVoucher} style={{ border:'none', background:'none', color:colors.textSecondary, cursor:'pointer', display:'flex', padding:5 }}><X size={18} /></button>
           </div>
           <div style={{ minHeight:260, padding:16, display:'flex', alignItems:'center', justifyContent:'center' }}>
             {voucherLoading ? <div style={{ color:colors.textMuted }}>Cargando comprobante…</div>
               : voucherError ? <div style={{ color:colors.dangerSoft, textAlign:'center' }}>{voucherError}<br /><button onClick={() => openVoucher(voucher)} style={{ ...inputStyle, marginTop:12, cursor:'pointer' }}>Reintentar</button></div>
-              : voucherImageUrl ? <img src={voucherImageUrl} alt="Comprobante de pago" style={{ display:'block', maxWidth:'100%', maxHeight:'72vh', objectFit:'contain', borderRadius:8 }} />
+              : voucherImageUrl ? <img src={voucherImageUrl} alt="Comprobante de pago" style={{ display:'block', maxWidth:'100%', maxHeight: voucher.order ? '60vh' : '72vh', objectFit:'contain', borderRadius:8 }} />
               : null}
           </div>
+          {voucher.order && voucherImageUrl && data?.canDismissProof && (
+            <div style={{ padding:'12px 16px', borderTop:`1px solid ${colors.border}`, textAlign:'right' }}>
+              {dismissError && <div role="alert" style={{ color:colors.dangerSoft, marginBottom:8 }}>{dismissError}</div>}
+              <button type="button" disabled={dismissingVoucher} onClick={dismissVoucher}
+                style={{ ...inputStyle, color:colors.dangerSoft, cursor:dismissingVoucher ? 'wait' : 'pointer' }}>
+                {dismissingVoucher ? 'Guardando…' : 'No corresponde a este pedido'}
+              </button>
+            </div>
+          )}
         </div>
       </div>}
     </div>

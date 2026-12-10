@@ -1,5 +1,5 @@
 const { getPool, normalizePhone } = require('../db/database');
-const { getCustomerReviewableProofs, getPendingCharges } = require('./payment-collection');
+const { getCustomerReviewableProofIds, getPendingCharges } = require('./payment-collection');
 
 const OPENING_DATE = '2026-09-01';
 
@@ -17,6 +17,41 @@ function monthBounds(value) {
 }
 
 function inRange(date, start, end) { return date && date >= start && date < end; }
+
+async function dismissProof(pool, orgId, userId, { source, orderId, proofId } = {}) {
+  if (!['bot', 'shopify'].includes(source) || !/^\d{1,20}$/.test(String(orderId))
+    || !Number.isInteger(proofId) || proofId < 1 || proofId > 2147483647) {
+    throw Object.assign(new Error('Pedido o comprobante inválido.'), { status: 400 });
+  }
+  const { rows: [order] } = await pool.query(source === 'bot'
+    ? `SELECT COALESCE(NULLIF(o.customer_phone,''), c.phone_number) AS phone
+         FROM orders o
+         LEFT JOIN conversations c ON c.id=o.conversation_id AND c.organization_id=o.organization_id
+        WHERE o.organization_id=$1 AND o.id::text=$2`
+    : 'SELECT customer_phone AS phone FROM shopify_orders WHERE organization_id=$1 AND shopify_order_id=$2',
+  [orgId, String(orderId)]);
+  const phone = normalizePhone(order?.phone);
+  const proofIds = phone && (await getCustomerReviewableProofIds(orgId, pool)).get(phone);
+  if (!proofIds?.includes(proofId)) {
+    throw Object.assign(new Error('El comprobante ya no está disponible para este pedido.'), { status: 404 });
+  }
+  const result = await pool.query(
+    `WITH candidate AS (
+       SELECT id FROM payment_proofs
+        WHERE organization_id=$1 AND id=$4 AND status IN ('pending','pre_verified')
+          AND ($2 <> 'bot' OR order_id::text IS DISTINCT FROM $3)
+     ), saved AS (
+       INSERT INTO account_proof_dismissals (organization_id, source, order_id, proof_id, created_by)
+       SELECT $1, $2, $3, id, $5 FROM candidate
+       ON CONFLICT (organization_id, source, order_id, proof_id) DO NOTHING
+     )
+     SELECT id FROM candidate`,
+    [orgId, source, String(orderId), proofId, userId]
+  );
+  if (!result.rows.length) {
+    throw Object.assign(new Error('El comprobante ya cambió de estado o está vinculado a este pedido.'), { status: 409 });
+  }
+}
 
 async function getDeliveredRoutes(pool, orgId) {
   const { rows } = await pool.query(
@@ -43,7 +78,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
-  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes, installmentsResult] = await Promise.all([
+  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes, installmentsResult, dismissalsResult] = await Promise.all([
     pool.query(
       `WITH account_orders AS (
        SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
@@ -152,7 +187,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
          ) monthly_orders`,
       [orgId, bounds.start.toISOString(), bounds.end.toISOString()]
     ),
-    getCustomerReviewableProofs(orgId, pool),
+    getCustomerReviewableProofIds(orgId, pool),
     getPendingCharges(orgId, {}, { pool, collectionOnly: true }),
     pool.query("SELECT value FROM settings WHERE organization_id=$1 AND key='daily_collection_latest_report'", [orgId]),
     includeDeliveryRoutes ? getDeliveredRoutes(pool, orgId) : null,
@@ -160,6 +195,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       `SELECT id, source, order_id, amount, method, created_at
            FROM order_installments WHERE organization_id=$1 ORDER BY created_at, id`, [orgId]
     ),
+    pool.query('SELECT source, order_id, proof_id FROM account_proof_dismissals WHERE organization_id=$1', [orgId]),
   ]);
   const collectionStates = new Map(collectionOrders.map(order => [
     `${order.source}:${order.id}`,
@@ -169,6 +205,12 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
   const proofByOrder = new Map();
   for (const proof of proofsResult.rows) {
     if (proof.order_id != null && !proofByOrder.has(String(proof.order_id))) proofByOrder.set(String(proof.order_id), proof);
+  }
+  const dismissedByOrder = new Map();
+  for (const row of dismissalsResult.rows) {
+    const key = `${row.source}:${row.order_id}`;
+    if (!dismissedByOrder.has(key)) dismissedByOrder.set(key, new Set());
+    dismissedByOrder.get(key).add(row.proof_id);
   }
   const bankByOrder = new Map();
   for (const movement of movementsResult.rows) {
@@ -222,6 +264,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       client_type: row.client_type === 'empresa' ? 'empresa' : 'personal', orders: [],
     });
     const route = routes?.get(`${row.source}_${row.id}`);
+    const proofIds = reviewableProofs.get(normalizePhone(row.phone)) || [];
+    const dismissedIds = dismissedByOrder.get(`${row.source}:${row.id}`);
     accounts.get(key).orders.push({
       source: row.source, id: row.id, label: row.label, amount, status: row.status,
       conversation_id: row.conversation_id, customer_phone: row.phone || null,
@@ -230,7 +274,9 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       paid_amount: paidAmount, balance, charge_date: chargeDate,
       installments, payment_parts: paymentParts,
       charge_request_count: Number(row.charge_request_count) || 0,
-      customer_reviewable_proof_id: reviewableProofs.get(normalizePhone(row.phone)) || null,
+      customer_reviewable_proof_id: proofIds.find(id => !dismissedIds?.has(id)) || null,
+      customer_has_reviewable_proof: proofIds.length > 0,
+      customer_proof_dismissed: Boolean(dismissedIds?.size),
       collection_status: collectionStates.get(`${row.source}:${row.id}`) || null,
       cash_payment_date: cashPaymentDate, transfer_payment_date: transferPaymentDate,
       payment_date: transferPaymentDate || cashPaymentDate, paid: balance === 0,
@@ -301,4 +347,4 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
   };
 }
 
-module.exports = { OPENING_DATE, monthBounds, getAccounts };
+module.exports = { OPENING_DATE, monthBounds, getAccounts, dismissProof };

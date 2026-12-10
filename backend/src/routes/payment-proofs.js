@@ -16,6 +16,8 @@ const { recordInstallment } = require('../services/order-installments');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 router.use(requireAuth);
+const proofReviewRoles = ['owner', 'admin', 'supervisor'];
+const canReviewProofs = requireRole(...proofReviewRoles);
 
 // ── GET /api/payment-proofs ──────────────────────────────────────────
 router.get('/', async (req, res) => {
@@ -30,8 +32,9 @@ router.get('/', async (req, res) => {
 // Vista principal de Pagos: cuenta corriente mensual por cliente/empresa.
 router.get('/accounts', async (req, res) => {
   try {
-    const includeDeliveryRoutes = ['owner', 'admin', 'supervisor', 'coordinador'].includes(req.role);
-    res.json({ success: true, ...(await paymentAccounts.getAccounts(req.orgId, req.query.month, { includeDeliveryRoutes })) });
+    const canDismissProof = proofReviewRoles.includes(req.role);
+    const includeDeliveryRoutes = canDismissProof || req.role === 'coordinador';
+    res.json({ success: true, canDismissProof, ...(await paymentAccounts.getAccounts(req.orgId, req.query.month, { includeDeliveryRoutes })) });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, error: err.message });
   }
@@ -47,7 +50,15 @@ router.post('/accounts/installments', requireRole('owner', 'admin', 'supervisor'
   }
 });
 
-const canReviewProofs = requireRole('owner', 'admin', 'supervisor');
+router.post('/accounts/proof-dismissals', canReviewProofs, async (req, res) => {
+  try {
+    await paymentAccounts.dismissProof(db.getPool(), req.orgId, req.userId, req.body || {});
+    res.json({ success: true });
+  } catch (err) {
+    if (!err.status) console.error('[Payments/proof-dismissals]', err.message);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo guardar la revisión del comprobante.' });
+  }
+});
 
 router.get('/chat/:messageId', canReviewProofs, async (req, res) => {
   try {

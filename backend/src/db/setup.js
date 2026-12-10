@@ -40,6 +40,25 @@ async function ensureOrderInstallments(client) {
   `);
 }
 
+async function ensureAccountProofDismissals(client) {
+  await client.query(`
+    DO $$ BEGIN
+      IF to_regclass('account_proof_dismissals') IS NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtext('account_proof_dismissals'));
+        CREATE TABLE IF NOT EXISTS account_proof_dismissals (
+          organization_id integer NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          source text NOT NULL CHECK (source IN ('bot','shopify')),
+          order_id text NOT NULL,
+          proof_id integer NOT NULL REFERENCES payment_proofs(id) ON DELETE CASCADE,
+          created_by integer,
+          created_at timestamptz NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (organization_id, source, order_id, proof_id)
+        );
+      END IF;
+    END $$;
+  `);
+}
+
 async function ensureCollectionHoldColumns(client) {
   await client.query(`
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS collection_phone TEXT;
@@ -2065,6 +2084,7 @@ async function setupDatabase() {
     await ensureOrderNoticeLanes(client);
     await ensureCollectionHoldColumns(client);
     await ensureOrderInstallments(client);
+    await ensureAccountProofDismissals(client);
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);
     console.log('✅ DB PostgreSQL multi-tenant configurada');
@@ -2074,4 +2094,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims };
+module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureAccountProofDismissals };
