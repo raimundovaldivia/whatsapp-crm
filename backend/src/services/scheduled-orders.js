@@ -77,7 +77,7 @@ Responde SOLO JSON: {"desiredDate":"YYYY-MM-DD","productNotes":"texto","confiden
     const json = JSON.parse(text.match(/\{.*\}/s)?.[0] || '{}');
     const modelDate = businessDate.toISODate(json.desiredDate);
     return {
-      desiredDate:  explicitDate.conflict ? null : (explicitDate.date || modelDate),
+      desiredDate:  explicitDate.conflict ? null : (explicitDate.date || (explicitDate.ignoredAddressDate ? null : modelDate)),
       productNotes: json.productNotes || null,
       confidence:   Number(json.confidence) || 0,
       dateConflict: explicitDate.conflict,

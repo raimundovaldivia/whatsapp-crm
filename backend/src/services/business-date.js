@@ -26,6 +26,11 @@ const MONTHS = {
   diciembre: 12,
 };
 
+const CALENDAR_STREET = new RegExp(
+  `\\b(?:avenida|avda|av|calle|pasaje|pje|psje|camino|direccion(?:\\s+es)?)\\.?\\s*:?\\s+\\d{1,2}\\s+de\\s+(?:${Object.keys(MONTHS).join('|')})\\b`,
+  'g',
+);
+
 function normalizeWords(value) {
   return String(value || '')
     .normalize('NFD')
@@ -104,7 +109,9 @@ function dateFromParts(day, month, year, todayISO) {
 function resolveExplicitDeliveryDate(message, todayISO = todayISOChile()) {
   const today = toISODate(todayISO);
   if (!today) return { date: null, explicit: false, conflict: true, reason: 'invalid_reference_date' };
-  const text = normalizeWords(message);
+  const normalized = normalizeWords(message);
+  const text = normalized.replace(CALENDAR_STREET, ' ');
+  const ignoredAddressDate = text !== normalized;
   const weekdayMatch = text.match(/\b(domingo|lunes|martes|miercoles|jueves|viernes|sabado)\b/);
   const namedWeekday = weekdayMatch ? WEEKDAYS[weekdayMatch[1]] : null;
   let date = null;
@@ -155,13 +162,16 @@ function resolveExplicitDeliveryDate(message, todayISO = todayISOChile()) {
     source = 'weekday';
   }
 
-  if (!date) return { date: null, explicit: false, conflict: false, reason: null };
+  if (!date) return {
+    date: null, explicit: false, conflict: false, reason: null,
+    ...(ignoredAddressDate ? { ignoredAddressDate } : {}),
+  };
 
   if (namedWeekday != null && weekdayForISO(date) !== namedWeekday) {
     return { date: null, explicit: true, conflict: true, reason: 'weekday_date_mismatch' };
   }
 
-  return { date, explicit: true, conflict: false, source };
+  return { date, explicit: true, conflict: false, source, ...(ignoredAddressDate ? { ignoredAddressDate } : {}) };
 }
 
 function formatDateEs(value) {
