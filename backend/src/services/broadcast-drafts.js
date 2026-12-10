@@ -311,7 +311,7 @@ function reviewDraftAgainstInstruction(draft, instruction) {
   return { ...draft, message, reason, warnings };
 }
 
-async function generateDrafts(orgId, body, aiClient) {
+async function generateDrafts(orgId, body, aiClient, { withoutOffers = false } = {}) {
   const request = validateRequest(body);
   const today = todayISOChile();
   const frequencyMode = request.contextSource === 'purchase_frequency';
@@ -380,6 +380,7 @@ Si la instrucción trae una tabla de precios, copia los totales exactamente de l
 Ofertas: si la instrucción define ofertas concretas, llena "offers" con una entrada por producto (máximo 5, un solo precio por producto), sólo con lo que diga textualmente: product_id (exactamente uno de catalogoProductos), offer_price (entero, precio final por unidad en pesos), expires_at (YYYY-MM-DDTHH:mm en hora de Chile cuando se indica hora de cierre; YYYY-MM-DD sólo cuando vale hasta el fin del día) y cap_units (entero si hay tope de unidades, null si no hay tope). Conserva siempre la hora explícita: "hasta las 13:00" no es fin del día. Cada dato que no aparezca va en null: nunca lo inventes ni lo deduzcas. Si la instrucción no define ofertas, usa offers []. El mensaje menciona sólo las ofertas presentes en "offers".
 ${deliveryGuidance}
 Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. Si aparecen varios colores en una misma oferta, indica que pueden combinarse dentro del tope total de esa oferta. No agregues otras ofertas y devuelve offers [] porque Resel las vincula por separado.
+${withoutOffers ? 'Se quitaron las ofertas de este borrador. Omite promociones y precios promocionales aunque figuren en la instrucción del operador y devuelve offers [].' : ''}
 La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa fecha. No reveles cálculos de frecuencia, notas internas ni datos de terceros al cliente.`,
       messages: [{ role: 'user', content: JSON.stringify({
         instruccion: repurchaseMode ? 'Escribe un WhatsApp breve y cordial para consultar si quiere volver a pedir. Usa ultimaEntregaDeHuevos como la unica fuente de producto y cantidad. Si mencionas la compra anterior, conserva presentacion y cantidades exactas. No menciones precios, ofertas, cupos ni fechas de despacho. No presupongas consumo ni necesidad. Devuelve offers [].' : request.instruction, negocio: text(organization?.name, 100),

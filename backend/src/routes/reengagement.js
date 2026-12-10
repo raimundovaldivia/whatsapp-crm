@@ -2148,6 +2148,19 @@ router.get('/campaigns/:id/pending-messages', async (req, res) => {
   } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
 });
 
+router.post('/campaigns/:id/pending-messages/regenerate', async (req, res) => {
+  try {
+    await require('../services/commercial').assertModule(req.orgId, 'marketing');
+    const { regeneratePendingMessages } = require('../services/broadcast-pending-edit');
+    const { generateDrafts } = require('../services/broadcast-drafts');
+    const drafts = await regeneratePendingMessages({
+      pool: getPool(), orgId: req.orgId, campaignId: req.params.id, instruction: req.body?.instruction,
+      targets: req.body?.targets, generate: (orgId, body, options) => generateDrafts(orgId, body, aiClient, options),
+    });
+    res.json({ drafts });
+  } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+});
+
 router.patch('/campaigns/:id/pending-messages', async (req, res) => {
   try {
     const { savePendingMessages } = require('../services/broadcast-pending-edit');
