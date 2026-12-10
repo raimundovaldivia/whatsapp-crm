@@ -2140,6 +2140,25 @@ router.post('/campaigns/:id/stop', async (req, res) => {
   } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
+router.get('/campaigns/:id/pending-messages', async (req, res) => {
+  try {
+    const { pendingMessages } = require('../services/broadcast-pending-edit');
+    const messages = await pendingMessages(getPool(), req.orgId, req.params.id);
+    res.json({ messages });
+  } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+});
+
+router.patch('/campaigns/:id/pending-messages', async (req, res) => {
+  try {
+    const { savePendingMessages } = require('../services/broadcast-pending-edit');
+    const updated = await savePendingMessages({
+      pool: getPool(), orgId: req.orgId, campaignId: req.params.id, userId: req.userId, edits: req.body?.edits,
+      getProducts: db.getProducts, getContact: db.getContact,
+    });
+    res.json({ updated });
+  } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+});
+
 router.post('/campaigns/:id/resume', async (req, res) => {
   try {
     if (req.body?.excludeOrdersThisWeek !== undefined && typeof req.body.excludeOrdersThisWeek !== 'boolean') {

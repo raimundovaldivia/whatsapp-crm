@@ -1,4 +1,5 @@
 import CampaignProductFilter from './CampaignProductFilter.jsx';
+import PendingCampaignEditor from './PendingCampaignEditor.jsx';
 import JourneyDetails from './JourneyDetails.jsx';
 import ConversationReviewPanel from './ConversationReviewPanel.jsx';
 import { useState, useEffect, useCallback, useRef } from 'react';
@@ -1378,6 +1379,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [sendProgress, setSendProgress] = useState({ done: 0, total: 0 });
   const [sending,        setSending]        = useState(false);
   const [resumingCampaign, setResumingCampaign] = useState(null);
+  const [editingCampaign, setEditingCampaign] = useState(null);
   const [excludeOrdersOnResume, setExcludeOrdersOnResume] = useState(true);
   const sendingRef = useRef(false);
   const stopSendingRef = useRef(false);
@@ -1462,8 +1464,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     } finally { setOfferProductsLoading(false); }
   }
   useEffect(() => {
-    if (canConfigureOffers || reviewPlan?.sendingProvider === 'evolution') loadOfferProducts();
-  }, [canConfigureOffers, reviewPlan?.sendingProvider]);
+    if (canConfigureOffers || reviewPlan?.sendingProvider === 'evolution' || editingCampaign !== null) loadOfferProducts();
+  }, [canConfigureOffers, reviewPlan?.sendingProvider, editingCampaign]);
   // Valida en tiempo real las ofertas del mensaje que se está revisando (mismas reglas que el envío).
   useEffect(() => {
     if (!reviewNeedsCheck) return undefined;
@@ -3215,7 +3217,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           role="dialog"
           aria-modal="true"
           aria-label="Historial de envíos"
-          onMouseDown={event => { if (event.target === event.currentTarget) setHistoryOpen(false); }}
+          onMouseDown={event => { if (event.target === event.currentTarget) { setEditingCampaign(null); setHistoryOpen(false); } }}
           style={{ position: 'fixed', inset: 0, zIndex: 10000, backgroundColor: 'rgba(3, 10, 15, 0.7)', display: 'flex', justifyContent: 'flex-end', backdropFilter: 'blur(2px)' }}
         >
           <aside style={{ width: 'min(720px, 100vw)', height: '100dvh', backgroundColor: colors.bgPanel, borderLeft: `1px solid ${colors.border}`, boxShadow: '-18px 0 55px rgba(0,0,0,0.38)', display: 'flex', flexDirection: 'column' }}>
@@ -3230,7 +3232,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
               <button onClick={loadCampaigns} disabled={campaignsLoading} style={{ border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: colors.bgCard, color: colors.textSecondary, padding: '7px 10px', cursor: campaignsLoading ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700 }}>
                 <RefreshCw size={13} className={campaignsLoading ? 'spin' : ''} /> <span className="hide-mobile">Actualizar</span>
               </button>
-              <button onClick={() => setHistoryOpen(false)} aria-label="Cerrar historial" style={{ width: 34, height: 34, border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: 'transparent', color: colors.textSecondary, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <button onClick={() => { setEditingCampaign(null); setHistoryOpen(false); }} aria-label="Cerrar historial" style={{ width: 34, height: 34, border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: 'transparent', color: colors.textSecondary, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <X size={17} />
               </button>
             </div>
@@ -3287,11 +3289,24 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   {campaign.status === 'processing' && <button style={{ marginLeft: 12 }} onClick={() => stopServerCampaign(campaign)}>Detener pendientes</button>}
                   {campaign.status === 'interrupted' && Number(campaign.queue_pending_count) > 0 && (
                     <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
+                      {campaign.sending_provider === 'evolution' && campaign.pacing_settings?.generationMode === 'instruction' && (
+                        String(editingCampaign) === String(campaign.id)
+                          ? <PendingCampaignEditor key={campaign.id} campaignId={campaign.id} colors={colors}
+                              OfferFields={CampaignOfferFields} products={offerProducts} offersLoading={offerProductsLoading}
+                              offersError={offerProductsError} onRetryProducts={loadOfferProducts}
+                              canEditOffers={campaign.pacing_settings?.purpose !== 'repurchase'} onClose={() => setEditingCampaign(null)} onSaved={count => {
+                                setEditingCampaign(null);
+                                showToast(`${count} mensajes pendientes actualizados. La campaña sigue detenida.`);
+                                loadCampaigns();
+                              }} />
+                          : <button type="button" disabled={editingCampaign !== null || resumingCampaign !== null || Number(campaign.queue_processing_count) > 0}
+                              onClick={() => setEditingCampaign(campaign.id)}>Editar pendientes</button>
+                      )}
                       <label><input type="checkbox" checked={excludeOrdersOnResume}
                         disabled={resumingCampaign !== null}
                         onChange={event => setExcludeOrdersOnResume(event.target.checked)} /> Excluir pedidos de esta semana (Chile)</label>
                       <button onClick={() => resumeServerCampaign(campaign)}
-                        disabled={resumingCampaign !== null || Number(campaign.queue_unknown_count) > 0 || Number(campaign.queue_processing_count) > 0}>
+                        disabled={editingCampaign !== null || resumingCampaign !== null || Number(campaign.queue_unknown_count) > 0 || Number(campaign.queue_processing_count) > 0}>
                         {String(resumingCampaign) === String(campaign.id) ? 'Reanudando…' : `Reanudar ${campaign.queue_pending_count} pendientes`}
                       </button>
                       <span style={{ color: colors.textMuted }}>Conserva el avance. No reenvía aceptados, fallidos ni omitidos.</span>
