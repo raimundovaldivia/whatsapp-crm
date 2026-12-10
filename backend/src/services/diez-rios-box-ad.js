@@ -7,6 +7,7 @@ const PREVIOUS_AD_ID = '120251917404930010';
 const PREVIOUS_REEL_ID = '120251480763710010';
 const KAPSO_EGG_AD = '120251607371080010';
 const MANUAL_SOURCE = 'manual_customer_promotion';
+const AD_SOURCES = [AD_ID, PREVIOUS_AD_ID, PREVIOUS_REEL_ID, KAPSO_EGG_AD];
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
 const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
 const XL_BOX_SKU = 'DR-EGG-BOX-XL-120';
@@ -76,6 +77,26 @@ async function manualPricingContact(pool, orgId, phone) {
   return customer ? { phone: normalized, active: customer.active } : null;
 }
 
+async function promotionalPricingPhones(pool, orgId) {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT member.phone
+     FROM box_ad_customers member
+     JOIN organizations org ON org.id = member.organization_id
+     WHERE member.organization_id = $1 AND org.slug = $2
+       AND member.entry_message_id <> ''
+       AND (member.ad_id = ANY($3::text[]) OR (
+         member.ad_id = $4 AND NOT EXISTS (
+           SELECT 1 FROM contacts c
+           WHERE c.organization_id = member.organization_id AND c.client_type = 'empresa'
+             AND c.phone IN (member.phone, '+' || member.phone,
+               CASE WHEN member.phone ~ '^569[0-9]{8}$' THEN substr(member.phone, 3) END,
+               CASE WHEN member.phone ~ '^569[0-9]{8}$' THEN '+' || substr(member.phone, 3) END)
+         )
+       ))`,
+    [orgId, STORE_SLUG, AD_SOURCES, MANUAL_SOURCE]);
+  return rows.map(row => row.phone);
+}
+
 async function setManualPricing(pool, orgId, phone, active) {
   if (active) {
     await pool.query(
@@ -91,8 +112,7 @@ async function setManualPricing(pool, orgId, phone, active) {
 async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inbound, draft, products, businessDate, allowEnrollment = true, allowManual = true }) {
   const normalized = promotionPhone(phone);
   if (!isDiezRios || !normalized) return null;
-  const sources = [AD_ID, PREVIOUS_AD_ID, PREVIOUS_REEL_ID, KAPSO_EGG_AD];
-  if (allowManual) sources.push(MANUAL_SOURCE);
+  const sources = allowManual ? [...AD_SOURCES, MANUAL_SOURCE] : AD_SOURCES;
   const {rows: [member]} = await pool.query(
     'SELECT ad_id, entry_message_id FROM box_ad_customers WHERE organization_id=$1 AND phone=$2 AND ad_id=ANY($3::text[]) ORDER BY (ad_id=$4) DESC, ad_id LIMIT 1',
     [orgId, normalized, sources, MANUAL_SOURCE]);
@@ -224,4 +244,4 @@ function concernsBoxes(message, draft, offer) {
     offer.offers.some(product => product.title === (item.product_name || item.name)));
 }
 
-module.exports = { AD_ID, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing };
+module.exports = { AD_ID, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };
