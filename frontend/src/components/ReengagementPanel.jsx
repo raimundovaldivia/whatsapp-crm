@@ -3295,7 +3295,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                               initialInstruction={campaign.pacing_settings?.instruction}
                               OfferFields={CampaignOfferFields} products={offerProducts} offersLoading={offerProductsLoading}
                               offersError={offerProductsError} onRetryProducts={loadOfferProducts}
-                              canEditOffers={campaign.pacing_settings?.purpose !== 'repurchase'} onClose={() => setEditingCampaign(null)} onSaved={count => {
+                              canEditOffers={campaign.pacing_settings?.purpose !== 'repurchase'} onClose={() => { setEditingCampaign(null); loadCampaigns(); }} onSaved={count => {
                                 setEditingCampaign(null);
                                 showToast(`${count} mensajes pendientes actualizados. La campaña sigue detenida.`);
                                 loadCampaigns();

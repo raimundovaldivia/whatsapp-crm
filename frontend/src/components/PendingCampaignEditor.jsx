@@ -5,6 +5,7 @@ import { MAX_OFFERS_PER_RECIPIENT, offerProductIds } from '../utils/broadcast-dr
 export default function PendingCampaignEditor({ campaignId, colors, onClose, onSaved, OfferFields, products,
   offersLoading, offersError, onRetryProducts, canEditOffers, initialInstruction }) {
   const [messages, setMessages] = useState(null);
+  const [recentExclusions, setRecentExclusions] = useState(0);
   const [index, setIndex] = useState(0);
   const [edits, setEdits] = useState({});
   const [saving, setSaving] = useState(false);
@@ -21,8 +22,11 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
 
   useEffect(() => {
     const controller = new AbortController();
-    api.get(url, { signal: controller.signal })
-      .then(({ data }) => setMessages(data.messages))
+    api.post(`${url}/prepare`, {}, { signal: controller.signal })
+      .then(({ data }) => {
+        setMessages(data.messages);
+        setRecentExclusions(data.excluded);
+      })
       .catch(error => {
         if (!controller.signal.aborted) {
           setError(error.response?.data?.error || 'No se pudieron cargar los mensajes pendientes.');
@@ -91,6 +95,12 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
         const ready = batch.map(({ id }) => ({ id, draft: drafts.get(id) }))
           .filter(({ draft }) => draft?.decision === 'draft');
         regenerated += ready.length;
+        const excluded = new Set(batch.filter(({ id }) => drafts.get(id)?.decision === 'excluded').map(({ id }) => id));
+        if (excluded.size) {
+          setMessages(current => current.filter(({ id }) => !excluded.has(id)));
+          setRecentExclusions(current => current + excluded.size);
+          setIndex(0);
+        }
         setEdits(current => {
           const next = { ...current };
           for (const { id, draft } of ready) next[id] = {
@@ -102,7 +112,7 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
           const next = { ...current };
           for (const { id } of batch) {
             const draft = drafts.get(id);
-            if (draft?.decision === 'draft') delete next[id];
+            if (draft?.decision === 'draft' || excluded.has(id)) delete next[id];
             else next[id] = draft?.reason || 'La IA no devolvió un borrador para este cliente.';
           }
           return next;
@@ -134,6 +144,7 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
     <section aria-label="Editar mensajes pendientes" style={{ padding: 10, display: 'grid', gap: 8,
       border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: colors.bgPanel }}>
       <strong>Editar mensajes pendientes</strong>
+      {recentExclusions > 0 && <span role="status">Se omitieron {recentExclusions} destinatarios que ya recibieron una campaña reciente.</span>}
       {messages === null && <span role="status">Cargando mensajes…</span>}
       {messages?.length === 0 && !error && <span>Ya no quedan mensajes pendientes.</span>}
       {selected && <>
