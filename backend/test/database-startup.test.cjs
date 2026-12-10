@@ -87,3 +87,36 @@ test('the repurchase column can be added to an existing database without running
     await engine.close();
   }
 });
+
+test('existing databases can reserve Evolution recipients after startup without full setup', async () => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const { load } = require('./helpers.cjs');
+  const { reserveEvolutionRecipient } = require('../src/services/broadcast-evolution-claims');
+  const engine = new PGlite();
+  try {
+    const { ensureBroadcastEvolutionClaims } = load('src/db/setup.js', { pg: {} });
+    await engine.exec(`
+      CREATE TABLE organizations (id INT PRIMARY KEY);
+      CREATE TABLE conversations (id INT, organization_id INT, phone_number TEXT);
+      CREATE TABLE broadcast_campaigns (id INT, organization_id INT, sending_provider TEXT);
+      CREATE TABLE broadcast_campaign_recipients (
+        campaign_id INT, organization_id INT, destination_phone TEXT, result_status TEXT, created_at TIMESTAMPTZ
+      );
+      CREATE TABLE campaign_offers (
+        conversation_id INT, organization_id INT, product_id TEXT, offer_price INT, scope JSONB,
+        sent_at TIMESTAMPTZ, expires_at TIMESTAMPTZ
+      );
+      INSERT INTO organizations VALUES (1);
+    `);
+    const start = () => prepareDatabase(() => assert.fail('Must skip full setup'), { SKIP_DATABASE_SETUP: '1' },
+      () => ensureBroadcastEvolutionClaims({ query: sql => engine.exec(sql) }));
+    const reserve = () => reserveEvolutionRecipient(engine, 1, '56911111111', []);
+    await assert.rejects(reserve, /relation "broadcast_evolution_claims" does not exist/);
+    await start();
+    assert.ok(await reserve());
+    await start();
+    assert.equal(await reserve(), null);
+  } finally {
+    await engine.close();
+  }
+});
