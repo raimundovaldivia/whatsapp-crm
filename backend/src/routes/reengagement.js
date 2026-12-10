@@ -1827,6 +1827,17 @@ router.get('/active-order-phones', async (req, res) => {
   }
 });
 
+router.get('/promotional-pricing-phones', async (req, res) => {
+  try {
+    const { promotionalPricingPhones } = require('../services/diez-rios-box-ad');
+    const phones = await promotionalPricingPhones(getPool(), req.orgId);
+    res.set('Cache-Control', 'no-store').json({ phones });
+  } catch (error) {
+    console.error('[Broadcast promotional pricing]', error.message);
+    res.status(500).json({ error: 'No se pudieron verificar los precios promocionales' });
+  }
+});
+
 router.get('/sending-methods', async (req, res) => {
   try { res.json({ methods: await require('../services/broadcast-sender').sendingMethods(req.orgId) }); }
   catch (error) { res.status(503).json({ error: 'No se pudieron consultar las conexiones' }); }
