@@ -1342,6 +1342,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [activeOrdersRetry, setActiveOrdersRetry] = useState(0);
   const checkingActiveOrders = !includeActiveOrders && activeOrderPhones === null;
   const [audienceSegment, setAudienceSegment] = useState('all');
+  const [promotionalPricing, setPromotionalPricing] = useState('all');
+  const [promotionalPricingPhones, setPromotionalPricingPhones] = useState(null);
+  const [promotionalPricingError, setPromotionalPricingError] = useState(false);
+  const [promotionalPricingRetry, setPromotionalPricingRetry] = useState(0);
+  const checkingPromotionalPricing = promotionalPricing !== 'all' && promotionalPricingPhones === null;
   const [phoneListText, setPhoneListText] = useState('');
   const [limitCount, setLimitCount] = useState('');
   const [selected,       setSelected]       = useState(new Set());
@@ -1580,7 +1585,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     setReviewPlan(null);
     setReviewedItems(new Set());
   }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, purchaseAge,
-    customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders]);
+    customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders,
+    promotionalPricing, promotionalPricingPhones]);
 
   async function openContactOrders(event, contact) {
     event.stopPropagation();
@@ -1644,7 +1650,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     loadJourneys();
   }
 
+  function matchesPromotionalPricing(contact) {
+    return promotionalPricing === 'all' || (promotionalPricingPhones !== null &&
+      promotionalPricingPhones.has(normPhone(contact.phone)) === (promotionalPricing === 'with'));
+  }
+
   function contactMatchesPlan(contact, planAudience, productPhones = null, incidentPhones = null) {
+    if (!matchesPromotionalPricing(contact)) return false;
     if (planAudience.type === 'natural' && contact.client_type === 'empresa') return false;
     if (planAudience.type === 'empresa' && contact.client_type !== 'empresa') return false;
     const orders = Number(contact.total_orders || 0);
@@ -1759,7 +1771,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       const payload = {
         name: journeyName.trim(), objective: journeyObjective, cooldownHours: Number(journeyCooldown) || 0,
         audienceFilters: {
-          purchaseAge, purchaseDays, audienceType, audienceSegment, product: productLabel || null,
+          purchaseAge, purchaseDays, audienceType, audienceSegment, promotionalPricing, product: productLabel || null,
           products: filterProducts.map(({ id, title }) => ({ id, title })),
           excludeCompanies: audienceType === 'natural', deliveryIncidentsOnly: !!deliveryPhones,
           selectedCount: audience.length,
@@ -2012,6 +2024,22 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     return () => controller.abort();
   }, [activeOrdersRetry]);
 
+  const filterByPromotionalPricing = promotionalPricing !== 'all';
+  useEffect(() => {
+    if (!filterByPromotionalPricing) return;
+    const controller = new AbortController();
+    setPromotionalPricingError(false);
+    setPromotionalPricingPhones(null);
+    api.get('/reengagement/promotional-pricing-phones', { signal: controller.signal }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(data?.phones)) throw new Error('No se recibió la lista de precios promocionales');
+      setPromotionalPricingPhones(new Set(data.phones.map(normPhone)));
+    }).catch(() => {
+      if (!controller.signal.aborted) setPromotionalPricingError(true);
+    });
+    return () => controller.abort();
+  }, [filterByPromotionalPricing, promotionalPricingRetry, audienceRefresh]);
+
   // Cargar contactos y templates en paralelo
   useEffect(() => {
     if (frequencyAudience) {
@@ -2153,6 +2181,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     : [];
   const pool = listPhones ? [...contacts, ...listExtras] : contacts;
   const filtered = pool.filter(c => {
+    if (!matchesPromotionalPricing(c)) return false;
     if (!includeActiveOrders && (!activeOrderPhones || activeOrderPhones.has(normPhone(c.phone)))) return false;
     if (listPhones && !listPhones.has(normPhone(c.phone))) return false;
     if (search) {
@@ -2342,7 +2371,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
   function prepareReview() {
     if (drafting) return;
-    if (loading || audienceError || checkingActiveOrders) { showToast('Espera a que se verifique la selección.', 'error'); return; }
+    if (loading || audienceError || checkingActiveOrders || checkingPromotionalPricing) { showToast('Espera a que se verifique la selección.', 'error'); return; }
     if (selectedCount > 5000) { showToast('Selecciona hasta 5.000 clientes por envío.', 'error'); return; }
     if (frequencyAudience && selectedMethod?.provider !== 'evolution') { showToast('Selecciona una conexión Evolution.', 'error'); return; }
     try { if (scheduledFor) fromChileInput(scheduledFor); }
@@ -2731,7 +2760,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
               <div style={{ marginTop: 14, padding: '11px 13px', borderRadius: 10, backgroundColor: `${colors.blue}10`, border: `1px solid ${colors.blue}2d`, color: colors.textSecondary, fontSize: 12 }}>
                 <strong style={{ color: colors.textPrimary }}>Público actual: {audience.length} contacto(s).</strong>{' '}
-                Se guarda una fotografía exacta de los seleccionados y de estos filtros: {audienceType === 'natural' ? 'personas naturales' : audienceType === 'empresa' ? 'empresas' : 'personas y empresas'} · {({ all: 'todos los segmentos', lead: 'sin compras', new: '1 pedido', repeat: '2 a 4 pedidos', loyal: '5 o más pedidos' })[audienceSegment]} · {purchaseAgeLabel(purchaseDays)}{productLabel ? ` · productos: ${productLabel}` : ''}{deliveryPhones ? ' · no entregados ayer' : ''}.
+                Se guarda una fotografía exacta de los seleccionados y de estos filtros: {audienceType === 'natural' ? 'personas naturales' : audienceType === 'empresa' ? 'empresas' : 'personas y empresas'} · {({ all: 'todos los segmentos', lead: 'sin compras', new: '1 pedido', repeat: '2 a 4 pedidos', loyal: '5 o más pedidos' })[audienceSegment]} · {purchaseAgeLabel(purchaseDays)}{promotionalPricing === 'with' ? ' · con precio promocional' : promotionalPricing === 'without' ? ' · sin precio promocional' : ''}{productLabel ? ` · productos: ${productLabel}` : ''}{deliveryPhones ? ' · no entregados ayer' : ''}.
               </div>
 
               <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -2963,6 +2992,24 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </label>
 
         <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+          Precio promocional
+          <select value={promotionalPricing} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+            onChange={event => {
+              if (!filterByPromotionalPricing) {
+                setPromotionalPricingPhones(null);
+                setPromotionalPricingError(false);
+              }
+              setPromotionalPricing(event.target.value);
+              setPreviewIdx(0);
+            }}
+            style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
+            <option value="all">Todos</option>
+            <option value="with">Con precio promocional</option>
+            <option value="without">Sin precio promocional</option>
+          </select>
+        </label>
+
+        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
           Último pedido
           <select aria-label="Tiempo sin pedir" value={purchaseAge} disabled={sending || !!reviewPlan}
             onChange={e => {
@@ -3098,7 +3145,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </button>}
 
         {/* Enviar */}
-        <button onClick={prepareReview} disabled={sending || drafting || loading || !!audienceError || checkingActiveOrders || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
+        <button onClick={prepareReview} disabled={sending || drafting || loading || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
           display: 'flex', alignItems: 'center', gap: '6px',
           padding: '7px 16px', borderRadius: colors.radiusMd, border: 'none',
           backgroundColor: (selectedCount > 0 && messageReady) ? colors.green : colors.bgHover,
@@ -3513,9 +3560,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           <div role="alert" style={{ padding: '24px', textAlign: 'center', color: colors.textSecondary }}>
             No se pudieron verificar los pedidos vigentes. <button type="button" onClick={() => setActiveOrdersRetry(value => value + 1)}>Reintentar</button>
           </div>
-        ) : loading || checkingActiveOrders ? (
+        ) : checkingPromotionalPricing && promotionalPricingError ? (
+          <div role="alert" style={{ padding: '24px', textAlign: 'center', color: colors.textSecondary }}>
+            No se pudieron verificar los precios promocionales. <button type="button" onClick={() => setPromotionalPricingRetry(value => value + 1)}>Reintentar</button>
+          </div>
+        ) : loading || checkingActiveOrders || checkingPromotionalPricing ? (
           <div role="status" style={{ padding: '60px', textAlign: 'center', color: colors.textMuted }}>
-            {checkingActiveOrders ? 'Verificando pedidos vigentes…' : 'Cargando contactos…'}
+            {checkingActiveOrders ? 'Verificando pedidos vigentes…' : checkingPromotionalPricing ? 'Verificando precios promocionales…' : 'Cargando contactos…'}
           </div>
         ) : filtered.length === 0 ? (
           <div style={{ padding: '60px', textAlign: 'center', color: colors.textMuted }}>
