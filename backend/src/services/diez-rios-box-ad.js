@@ -3,11 +3,13 @@ const { loadPurchases } = require('./broadcast-purchases');
 const { STORE_SLUG } = require('./xl-welcome-pricing');
 
 const AD_ID = '120251921295630010';
+const FRESH_EGGS_REEL_COPY_AD_ID = '120252464672320010';
+const EVOLUTION_AD_IDS = [AD_ID, FRESH_EGGS_REEL_COPY_AD_ID];
 const PREVIOUS_AD_ID = '120251917404930010';
 const PREVIOUS_REEL_ID = '120251480763710010';
 const KAPSO_EGG_AD = '120251607371080010';
 const MANUAL_SOURCE = 'manual_customer_promotion';
-const AD_SOURCES = [AD_ID, PREVIOUS_AD_ID, PREVIOUS_REEL_ID, KAPSO_EGG_AD];
+const AD_SOURCES = [...EVOLUTION_AD_IDS, PREVIOUS_AD_ID, PREVIOUS_REEL_ID, KAPSO_EGG_AD];
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
 const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
 const XL_BOX_SKU = 'DR-EGG-BOX-XL-120';
@@ -118,7 +120,7 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
     [orgId, normalized, sources, MANUAL_SOURCE]);
   const manual = member?.ad_id === MANUAL_SOURCE;
   const kapsoAd = ad?.ad_id === KAPSO_EGG_AD && ad.provider === 'kapso';
-  const directAd = ad?.ad_id === AD_ID && ad.provider === 'evolution' &&
+  const directAd = EVOLUTION_AD_IDS.includes(ad?.ad_id) && ad.provider === 'evolution' &&
     new Date(ad.first_seen_at) >= new Date(PROMO_SWITCH_AT) && normalizePhone(destination) === '56942876413';
   const matchingAd = (kapsoAd || directAd) && ad.source_type !== 'manual_recovery' && ad.message_id != null;
   const fresh = Boolean(!manual && matchingAd && inbound?.id != null && String(inbound.id) === String(ad.message_id));
@@ -142,12 +144,12 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
         JOIN conversations c ON c.id=a.conversation_id AND c.organization_id=a.organization_id
         JOIN whatsapp_channels w ON w.id=c.whatsapp_channel_id AND w.organization_id=c.organization_id
         WHERE a.organization_id=$1 AND a.provider='evolution' AND a.message_id IS NOT NULL
-          AND ((a.ad_id=$2 AND a.first_seen_at >= $5::timestamptz)
+          AND ((a.ad_id=ANY($2::text[]) AND a.first_seen_at >= $5::timestamptz)
             OR (a.ad_id=$6 AND a.first_seen_at < $5::timestamptz))
           AND a.source_type IS DISTINCT FROM 'manual_recovery'
           AND w.phone_number=ANY($3::text[]) AND c.phone_number=ANY($4::text[])
         ORDER BY a.first_seen_at, a.id LIMIT 1`,
-        [orgId, AD_ID, phoneVariants('56942876413'), phoneVariants(normalized), PROMO_SWITCH_AT, PREVIOUS_AD_ID]);
+        [orgId, EVOLUTION_AD_IDS, phoneVariants('56942876413'), phoneVariants(normalized), PROMO_SWITCH_AT, PREVIOUS_AD_ID]);
     const entry = rows[0] || currentEntry;
     if (!entry?.message_id) return null;
     const purchases = await loadPurchases(pool, orgId, [normalized]);
@@ -244,4 +246,4 @@ function concernsBoxes(message, draft, offer) {
     offer.offers.some(product => product.title === (item.product_name || item.name)));
 }
 
-module.exports = { AD_ID, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };
+module.exports = { AD_ID, EVOLUTION_AD_IDS, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };
