@@ -621,7 +621,7 @@ function promptSection(promotion) {
       ? `Oferta citada de la tienda: ${label} a $${price.toLocaleString('es-CL')} cada una. Retoma la compra con la cantidad y los datos que falten.`
       : `La oferta de ${label} corresponde al ${promotion.sentDay}. Confirma el precio vigente antes de continuar el pedido.`;
   }
-  const options = promotion.offers.map(offer => `- ${offer.label}: $${offer.price.toLocaleString('es-CL')}`).join('\n');
+  const options = promotion.offers.map(offer => `- ${offer.label}: $${offer.price.toLocaleString('es-CL')}${offer.sharedCap ? ` por unidad, máximo ${offer.sharedCap} en total entre los colores de este formato` : ''}`).join('\n');
   if (!promotion.active) {
     const reason = promotion.orderCutoffOnlyToday
       ? `el horario para pedir terminó a las ${promotion.cutoff}`
@@ -705,15 +705,17 @@ function selectedOffer(message, promotion) {
   const numberedChoice = text.match(/^(?:la\s+)?(?:opcion\s+)?(\d{1,2})$/iu);
   if (numberedChoice) {
     const index = Number(numberedChoice[1]) - 1;
-    return promotion.offers[index] || null;
+    const selected = promotion.offers[index];
+    return selected?.campaignGroupId == null ? selected || null : null;
   }
   // "Por 25000" identifica el combo por su precio total, sin autorizar a
   // repartir ese total inventando un precio para cada producto del pack.
   const mentionedAmounts = [...String(message || '').matchAll(/(?:\$\s*)?(\d{1,3}(?:[.\s]\d{3})+|\d{4,6})/g)]
     .map(match => money(match[1]));
-  const byPrice = promotion.offers.filter(offer => mentionedAmounts.includes(Number(offer.price)));
+  const byPrice = promotion.offers.filter(offer => offer.campaignGroupId == null && mentionedAmounts.includes(Number(offer.price)));
   if (byPrice.length === 1) return byPrice[0];
   const matches = promotion.offers.filter(offer => {
+    if (offer.campaignGroupId != null) return false;
     if (offer.direct) {
       const trayQuantity = text.match(/\b(\d+|un|uno|una|dos|tres|cuatro|cinco|seis)\s+bandejas?\b/);
       if (!trayQuantity || quantityNumber(trayQuantity[1]) !== offer.quantity) return false;

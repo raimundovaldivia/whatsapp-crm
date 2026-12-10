@@ -94,3 +94,24 @@ test('100 selected recipients are accounted for and exclusions group by stable r
   assert.equal(summarizeDraftAudience(0, []).total, 0);
   assert.equal(summarizeDraftAudience(0, [{ reason: 'Motivo anterior sin código' }]).reasons[0].label, 'Motivo anterior sin código');
 });
+
+test('agrupa colores por calibre, presentación y cantidad, y conserva las opciones individuales', async () => {
+  const { groupedEggOffers, duplicateOfferProducts } = await import('./broadcast-drafts.mjs');
+  const products = [
+    { id: '1', title: 'Huevos XL blancos · Bandeja de 30' },
+    { id: '2', title: 'Huevos XL cafés · Bandeja de 30' },
+    { id: '3', title: 'Huevos XL mixtos · Bandeja de 30' },
+    { id: '4', title: 'Huevos XL blancos · Caja de 120' },
+    { id: '5', title: 'Huevos XL cafés · Caja de 120' },
+    { id: '6', title: 'Huevos XL mixtos · Caja de 120' },
+    { id: '7', title: 'Huevos XL · Caja de 120' },
+    { id: '8', title: 'Huevos XL cafés · Caja de 180' },
+  ];
+  assert.deepEqual(groupedEggOffers(products), [
+    { title: 'Bandeja XL de 30 · Todos los colores', ids: ['1', '2', '3'] },
+    { title: 'Caja XL de 120 · Todos los colores', ids: ['4', '5', '6'] },
+  ]);
+  assert.deepEqual(duplicateOfferProducts({ item: { offers: [
+    { product_id: '4', scope: { product_ids: ['4', '5', '6'], cap_units: 2 } }, { product_id: '5' },
+  ] } }), ['5']);
+});

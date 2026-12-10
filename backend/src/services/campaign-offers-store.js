@@ -26,16 +26,33 @@ async function latestForConversation(pool, orgId, conversationId) {
 /** Última oferta enviada por cada producto de la conversación (una vigente por producto). */
 async function activeForConversation(pool, orgId, conversationId) {
   const { rows } = await pool.query(
-    `SELECT * FROM (
-       SELECT DISTINCT ON (po.product_id) po.*, pr.title AS product_title FROM campaign_offers po
-         LEFT JOIN products pr ON pr.id::text = po.product_id
-        WHERE po.organization_id = $1 AND po.conversation_id = $2
-          AND po.status IN ('sent', 'redeemed', 'expired', 'superseded')
-        ORDER BY po.product_id, COALESCE(po.sent_at, po.created_at) DESC, po.id DESC
-     ) latest_per_product`,
+    `SELECT DISTINCT ON (member.product_id) po.*, member.product_id AS eligible_product_id,
+            pr.title AS product_title
+       FROM campaign_offers po
+       CROSS JOIN LATERAL jsonb_array_elements_text(
+         COALESCE(po.scope->'product_ids', jsonb_build_array(po.product_id))
+       ) member(product_id)
+       LEFT JOIN products pr ON pr.id::text = member.product_id AND pr.organization_id = po.organization_id
+      WHERE po.organization_id = $1 AND po.conversation_id = $2
+        AND po.status IN ('sent', 'redeemed', 'expired', 'superseded')
+      ORDER BY member.product_id, COALESCE(po.sent_at, po.created_at) DESC, po.id DESC`,
     [orgId, conversationId],
   );
-  return rows;
+  const offers = new Map();
+  for (const row of rows) {
+    const { eligible_product_id: member, ...offer } = row;
+    if (!Array.isArray(offer.scope?.product_ids)) {
+      offers.set(offer.id, offer);
+      continue;
+    }
+    if (!offers.has(offer.id)) {
+      offers.set(offer.id, { ...offer, scope: { ...offer.scope, product_ids: [] }, product_titles: {} });
+    }
+    const grouped = offers.get(offer.id);
+    grouped.scope.product_ids.push(member);
+    grouped.product_titles[member] = offer.product_title;
+  }
+  return [...offers.values()];
 }
 
 /** Crea la oferta como borrador, antes del envío. Los campos ya fueron validados. */
@@ -58,7 +75,8 @@ async function markSent(pool, orgId, offerId, messageId, now = new Date()) {
   if (!current) throw new Error('Oferta no encontrada');
   await pool.query(
     `UPDATE campaign_offers SET status = 'superseded', superseded_at = $3::timestamptz
-      WHERE organization_id = $1 AND conversation_id = $2 AND product_id = $5 AND status = 'sent' AND id <> $4`,
+      WHERE organization_id = $1 AND conversation_id = $2 AND product_id = $5 AND status = 'sent' AND id <> $4
+        AND scope->'product_ids' IS NULL`,
     [orgId, current.conversation_id, now.toISOString(), offerId, current.product_id],
   );
   const { rows } = await pool.query(
@@ -83,19 +101,44 @@ async function redeem(pool, orgId, offerId, orderId, now = new Date()) {
   return rows[0];
 }
 
-/** Cancelación del pedido canjeado: vuelve a `sent` o queda `expired` según la vigencia. */
+/** Canjea cada oferta por colores una vez dentro de la transacción del pedido. */
+async function redeemGroups(client, orgId, conversationId, orderId, items) {
+  const groupedItems = items.filter(item => item.campaign_group_id != null);
+  if (!groupedItems.length) return;
+  const offers = await activeForConversation(client, orgId, conversationId);
+  const ids = [...new Set(groupedItems.map(item => String(item.campaign_group_id)))].sort();
+  for (const id of ids) {
+    const offer = offers.find(candidate => String(candidate.id) === id);
+    const lines = groupedItems.filter(item => String(item.campaign_group_id) === id);
+    const units = lines.reduce((sum, item) => sum + Number(item.quantity), 0);
+    const members = offer && rules.offerProductIds(offer);
+    if (!offer || offer.status !== 'sent' || !Array.isArray(offer.scope?.product_ids)
+      || (offer.scope.cap_units != null && units > offer.scope.cap_units)
+      || lines.some(item => !members.includes(String(item.product_id)) || Number(item.price) !== Number(offer.offer_price))) {
+      throw new Error('La oferta por colores cambió. Hay que cotizar el pedido nuevamente.');
+    }
+    const updated = await client.query(
+      `UPDATE campaign_offers SET status = 'redeemed', redeemed_order_id = $4, redeemed_at = NOW()
+        WHERE organization_id = $1 AND conversation_id = $2 AND id = $3
+          AND status = 'sent' AND expires_at > clock_timestamp() RETURNING id`,
+      [orgId, conversationId, id, orderId],
+    );
+    if (!updated.rows.length) throw new Error('La oferta por colores venció o ya fue utilizada.');
+  }
+}
+
+/** Cancelación del pedido canjeado: vuelve a sent si la oferta sigue vigente. */
 async function releaseOnCancel(pool, orgId, orderId, now = new Date()) {
-  const { rows: [offer] } = await pool.query(
-    `SELECT ${COLUMNS} FROM campaign_offers WHERE redeemed_order_id = $1 AND ($2::integer IS NULL OR organization_id = $2)`, [orderId, orgId]);
-  if (!offer) return null;
-  const next = rules.onOrderCancelled(offer, now);
   const { rows } = await pool.query(
-    `UPDATE campaign_offers SET status = $2, redeemed_order_id = NULL, redeemed_at = NULL,
-            expired_at = CASE WHEN $2::text = 'expired' THEN $3::timestamptz ELSE expired_at END
-      WHERE id = $1 RETURNING ${COLUMNS}`,
-    [offer.id, next.status, now.toISOString()],
+    `UPDATE campaign_offers
+        SET status = CASE WHEN expires_at > $3::timestamptz THEN 'sent' ELSE 'expired' END,
+            expired_at = CASE WHEN expires_at > $3::timestamptz THEN expired_at ELSE $3::timestamptz END,
+            redeemed_order_id = NULL, redeemed_at = NULL
+      WHERE redeemed_order_id = $1 AND ($2::integer IS NULL OR organization_id = $2)
+        AND status = 'redeemed' RETURNING ${COLUMNS}`,
+    [orderId, orgId, now.toISOString()],
   );
-  return rows[0];
+  return rows[0] || null;
 }
 
 /** Marca como `expired` las ofertas enviadas cuya vigencia ya pasó. */
@@ -109,4 +152,4 @@ async function expireDue(pool, orgId, now = new Date()) {
   return rows;
 }
 
-module.exports = { activeForConversation, latestForConversation, createDraft, markSent, redeem, releaseOnCancel, expireDue };
+module.exports = { activeForConversation, latestForConversation, createDraft, markSent, redeem, redeemGroups, releaseOnCancel, expireDue };

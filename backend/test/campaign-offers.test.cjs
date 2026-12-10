@@ -125,3 +125,29 @@ test('una oferta vencida no se puede usar para un pedido nuevo', () => {
   assert.equal(offers.applyOfferToItems(items, expired, null, now).applied, false);
   assert.equal(offers.expireDue([expired], now)[0].status, 'expired');
 });
+
+test('las ofertas por colores comparten cupo y conservan el precio habitual del excedente', () => {
+  const pricing = require('../src/services/order-pricing');
+  const products = [
+    { id: '91', title: 'Huevos XL blancos · Caja de 120', price: 39060 },
+    { id: '92', title: 'Huevos XL cafés · Caja de 120', price: 39060 },
+    { id: '93', title: 'Huevos XL mixtos · Caja de 120', price: 39060 },
+    { id: '94', title: 'Huevos XL cafés · Caja de 180', price: 55000 },
+  ];
+  const scope = { product_ids: ['91', '92', '93'], cap_units: 2 };
+  const group = { ...complete, product_id: '91', scope, offer_price: 33000, margin_confirmed: true,
+    id: 71, status: 'sent' };
+  const available = products.map(p => ({ ...p, product_id: p.id }));
+  assert.equal(offers.validateOfferDraft(group, { catalog: available, now }).ok, true);
+  assert.equal(offers.validateOfferDraft({ ...group, scope: { ...scope, product_ids: ['91', '94'] } }, { catalog: available, now }).ok, false);
+  assert.equal(offers.duplicateOfferProducts([group, { product_id: '92' }]), true);
+  const cart = [{ title: products[0].title, quantity: 1 }, { title: products[1].title, quantity: 2 }];
+  const { specialPrices } = offers.toPromotionContext(group, now);
+  const quote = pricing.priceItems(cart, products, { specialPrices });
+  assert.equal(quote.total, 33000 * 2 + 39060);
+  assert.deepEqual(quote.items.map(item => [item.product_id, item.quantity, item.campaign_group_id]), [
+    ['91', 1, 71], ['92', 1, 71], ['92', 1, undefined],
+  ]);
+  const unlimited = offers.toPromotionContext({ ...group, scope: { ...scope, cap_units: null } }, now);
+  assert.equal(pricing.priceItems(cart, products, unlimited).total, 33000 * 3);
+});

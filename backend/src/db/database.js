@@ -2170,6 +2170,8 @@ async function createOrder({ conversationId, organizationId, items, customerName
     ? require('../services/order-creation-policy').persistBotOrder(pool, {
         orgId: organizationId, conversationId, additionalOrderId: creationGuard.additionalOrderId || null,
         beforeInsert: client => assertCanPlaceOrder(client, organizationId, customerPhone),
+        afterInsert: (client, order) => require('../services/campaign-offers-store')
+          .redeemGroups(client, organizationId, conversationId, order.id, items),
       }, sql, params)
     : withCollectionPurchase(organizationId, customerPhone, async client => (await client.query(sql, params)).rows[0]);
   const order = await insert(
@@ -3295,4 +3297,3 @@ module.exports = {
   // Agentes WA
   getUserByWhatsappPhone, updateUserWaPhone, updateUserNotifications, getAgentsWithNotification, touchUserWaWindow,
 };
-

@@ -17,8 +17,8 @@ async function setup() {
     CREATE TABLE conversations (id INTEGER PRIMARY KEY, organization_id INTEGER);
     CREATE TABLE messages (id INTEGER PRIMARY KEY, conversation_id INTEGER);
     CREATE TABLE orders (id INTEGER PRIMARY KEY, organization_id INTEGER);
-    CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT);
-    INSERT INTO products VALUES (51,'Huevos Jumbo cafés · Bandeja de 20');
+    CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT, organization_id INTEGER DEFAULT 1);
+    INSERT INTO products (id, title) VALUES (51,'Huevos Jumbo cafés · Bandeja de 20');
     INSERT INTO organizations VALUES (1,'A');
     INSERT INTO conversations VALUES (10,1),(11,1);
     INSERT INTO messages VALUES (100,10),(101,10),(102,10);
@@ -142,4 +142,24 @@ test('toPromotionContextMany ignora ofertas vencidas y no mezcla precios de otro
   assert.deepEqual(Object.keys(promo.specialPrices), ['50']);
   assert.equal(promo.specialPrices['50'].unitPrice, 6000);
   assert.equal(rules.toPromotionContextMany([], T0), null);
+});
+
+test('una oferta por colores se canjea una vez y se recupera al cancelar', async () => {
+  const { engine, pool } = await setup();
+  try {
+    const expires_at = new Date(Date.now() + 86400000).toISOString();
+    const scope = { product_ids: ['51', '52', '53'], cap_units: 2 };
+    const offer = await store.createDraft(pool, 1, 10, { ...fields, expires_at, scope });
+    await store.markSent(pool, 1, offer.id, 100);
+    const items = [
+      { product_id: '52', quantity: 1, price: 8000, campaign_group_id: offer.id },
+      { product_id: '53', quantity: 1, price: 8000, campaign_group_id: offer.id },
+    ];
+    await assert.rejects(() => store.redeemGroups(pool, 1, 11, 500, items), /cotizar/);
+    await assert.rejects(() => store.redeemGroups(pool, 1, 10, 500, [...items, items[0]]), /cotizar/);
+    await store.redeemGroups(pool, 1, 10, 500, items);
+    await assert.rejects(() => store.redeemGroups(pool, 1, 10, 501, items), /cotizar/);
+    assert.equal((await store.releaseOnCancel(pool, 1, 500)).status, 'sent');
+    await store.redeemGroups(pool, 1, 10, 501, items);
+  } finally { await engine.close(); }
 });

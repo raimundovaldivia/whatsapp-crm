@@ -41,7 +41,14 @@ function canonicalReview(reviewed) {
 // Se usa antes del modelo y de cualquier cotización del historial. Un resumen
 // anterior nunca puede volver disponible un producto retirado del catálogo.
 function catalogIssue(priced, products) {
-  for (const item of priced.items || []) {
+  const items = priced.items || [];
+  const quantities = new Map();
+  const itemKey = item => JSON.stringify([String(item.product_id), String(item.variant_id || '')]);
+  for (const item of items) {
+    const key = itemKey(item);
+    quantities.set(key, (quantities.get(key) || 0) + Number(item.quantity));
+  }
+  for (const item of items) {
     if (!item.matched) {
       return item.ambiguous
         ? `Para "${item.name}", ¿cuál prefieres: ${item.alternatives.join(' o ')}?`
@@ -55,7 +62,7 @@ function catalogIssue(priced, products) {
     const variant = item.variant_id == null ? null : product.variants?.find(v => String(v.id) === String(item.variant_id));
     const stock = variant ? (variant.inventoryQuantity ?? variant.stock) : (product.inventoryQuantity ?? product.stock);
     if (product.active === false || product.available === false || variant?.available === false
-        || (stock != null && Number(stock) !== -1 && (!Number.isFinite(Number(stock)) || Number(stock) < item.quantity))) {
+        || (stock != null && Number(stock) !== -1 && (!Number.isFinite(Number(stock)) || Number(stock) < quantities.get(itemKey(item))))) {
       return `No hay disponibilidad suficiente de "${item.name}" para esa cantidad. Todavía no he creado el pedido. ¿Quieres ajustar la cantidad o consultar otra opción?`;
     }
   }

@@ -54,7 +54,31 @@ function toDate(value) {
   return new Date(instant + (local[2] == null ? 999 : 0));
 }
 
+function offerProductIds(offer = {}) {
+  return Array.isArray(offer.scope?.product_ids)
+    ? offer.scope.product_ids
+    : offer.product_id ? [String(offer.product_id)] : [];
+}
+
+function duplicateOfferProducts(offers) {
+  const ids = offers.flatMap(offerProductIds);
+  return new Set(ids).size !== ids.length;
+}
+
+function eggOfferVariant(title) {
+  const text = String(title || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return /^huevos (m|l|xl|jumbo) (blancos|cafes|mixtos) · (bandeja|caja) de ([1-9]\d*)$/.exec(text);
+}
+
 function validateScope(scope) {
+  if (Array.isArray(scope?.product_ids)) {
+    const ids = scope.product_ids;
+    if (ids.length < 2 || ids.length > 3 || ids.some(id => typeof id !== 'string' || !/^[1-9]\d*$/.test(id))
+      || new Set(ids).size !== ids.length || (scope.cap_units != null && (!Number.isSafeInteger(scope.cap_units) || scope.cap_units < 1))) {
+      return 'Los colores o el tope de la oferta no son válidos';
+    }
+    return null;
+  }
   if (scope === 'all_units') return null;
   if (scope && typeof scope === 'object' && Number.isInteger(scope.cap_units) && scope.cap_units > 0) return null;
   return 'scope debe ser "all_units" o { cap_units: entero > 0 }';
@@ -76,19 +100,34 @@ function validateOfferDraft(fields = {}, { catalog = [], now = new Date() } = {}
   const warnings = [];
 
   if (!missing.includes('product_id')) {
-    const matches = catalog.filter(p => p.available !== false && String(p.product_id) === String(fields.product_id));
-    if (matches.length !== 1) errors.push('product_id debe corresponder a exactamente un producto disponible');
-    else if (!missing.includes('offer_price')) {
-      const product = matches[0];
-      const price = Number(fields.offer_price);
-      if (!Number.isInteger(price) || price <= 0) errors.push('offer_price debe ser un entero mayor que cero');
-      else if (product.unit_cost != null && product.min_margin_pct != null) {
-        const floor = Math.ceil(Number(product.unit_cost) * (1 + Number(product.min_margin_pct) / 100));
-        if (price < floor) errors.push(`offer_price ${price} está bajo el mínimo con margen (${floor})`);
-      } else {
-        // Sin costo o margen no hay nada que comparar: el operador debe confirmarlo.
-        warnings.push('margen sin verificar: el producto no tiene costo o margen mínimo');
-        if (fields.margin_confirmed !== true) missing.push('margin_confirmed');
+    const ids = offerProductIds(fields);
+    const grouped = Array.isArray(fields.scope?.product_ids);
+    const matches = ids.map(id => catalog.find(p => p.available !== false && String(p.product_id) === id
+      && (!grouped || p.stock == null || Number(p.stock) === -1 || Number(p.stock) > 0)));
+    if (!matches.length || matches.some(p => !p)) errors.push(grouped ? 'Cada producto de la oferta debe estar disponible' : 'product_id debe corresponder a exactamente un producto disponible');
+    else {
+      if (grouped) {
+        const variants = matches.map(p => eggOfferVariant(p.title));
+        const format = v => [v[1], v[3], v[4]].join(':');
+        if (!ids.includes(String(fields.product_id)) || variants.some(v => !v)
+          || new Set(variants.map(v => v?.[2])).size !== ids.length
+          || variants.some(v => v && variants[0] && format(v) !== format(variants[0]))
+          || matches.some(p => Boolean(p.is_business) !== Boolean(matches[0].is_business))) {
+          errors.push('Selecciona colores distintos del mismo calibre, formato y tipo de cliente');
+        }
+      }
+      if (!missing.includes('offer_price')) {
+        const price = Number(fields.offer_price);
+        if (!Number.isSafeInteger(price) || price <= 0) errors.push('offer_price debe ser un entero mayor que cero');
+        else for (const product of matches) {
+          if (product.unit_cost != null && product.min_margin_pct != null) {
+            const floor = Math.ceil(Number(product.unit_cost) * (1 + Number(product.min_margin_pct) / 100));
+            if (price < floor) errors.push(`${product.title}: offer_price ${price} está bajo el mínimo con margen (${floor})`);
+          } else {
+            warnings.push(`margen sin verificar: ${product.title} no tiene costo o margen mínimo`);
+            if (fields.margin_confirmed !== true && !missing.includes('margin_confirmed')) missing.push('margin_confirmed');
+          }
+        }
       }
     }
   }
@@ -139,7 +178,7 @@ function applyOfferToItems(items, offer, orderId = null, now = new Date()) {
   const next = [];
   for (const item of items) {
     const quantity = Number(item.quantity) || 0;
-    if (String(item.product_id) !== String(offer.product_id) || remaining <= 0 || quantity <= 0) { next.push(item); continue; }
+    if (!offerProductIds(offer).includes(String(item.product_id)) || remaining <= 0 || quantity <= 0) { next.push(item); continue; }
     const units = Math.min(quantity, remaining);
     remaining -= units;
     next.push({ ...item, quantity: units, price: Number(offer.offer_price), unit_price: Number(offer.offer_price), offer_id: offer.id, offer_units: units, offer_applied: true });
@@ -180,23 +219,28 @@ function expireDue(offers, now = new Date()) {
  */
 function toPromotionContext(offer, now = new Date()) {
   if (!offer || offer.product_id == null || offer.offer_price == null) return null;
-  const key = String(offer.product_id);
+  const ids = offerProductIds(offer);
+  const grouped = Array.isArray(offer.scope?.product_ids);
   const price = Number(offer.offer_price);
   const cap = offer.scope && typeof offer.scope === 'object' ? offer.scope.cap_units : null;
   const quantities = {};
-  if (cap) for (let q = 1; q <= cap; q += 1) quantities[String(q)] = price * q;
+  if (cap && !grouped) for (let q = 1; q <= cap; q += 1) quantities[String(q)] = price * q;
   const expiresAt = toDate(offer.expires_at)?.toISOString() || null;
   const active = offer.status === 'sent' && !isExpired(offer, now);
   return {
     templateName: 'oferta_personal_campana',
     offerId: offer.id ?? null,
     body: '',
-    offers: [{ units: null, quantity: cap || null, descriptor: key, label: offer.product_title || key, price, named: true, direct: true, productId: key }],
+    offers: ids.map(key => ({ units: null, quantity: cap || null, descriptor: key,
+      label: offer.product_titles?.[key] || offer.product_title || key, price, named: true, direct: true,
+      productId: key, ...(grouped ? { sharedCap: cap, campaignGroupId: offer.id } : {}) })),
     discountPct: 0,
     categoryDiscounts: [],
     secondUnitDiscounts: [],
     freeGift: null,
-    specialPrices: { [key]: { unitPrice: cap ? 0 : price, quantities } },
+    specialPrices: Object.fromEntries(ids.map(key => [key, grouped
+      ? { campaignGroup: { id: offer.id, cap, price } }
+      : { unitPrice: cap ? 0 : price, quantities }])),
     sentDay: null,
     validUntil: expiresAt ? expiresAt.slice(0, 10) : null,
     validOnlyToday: false,
@@ -241,6 +285,8 @@ function offerCatalogForAudience(catalog, audience) {
 
 module.exports = {
   offerCatalogForAudience,
+  offerProductIds,
+  duplicateOfferProducts,
   offerExpiryDate: toDate,
   offerListFrom,
   toPromotionContextMany,
