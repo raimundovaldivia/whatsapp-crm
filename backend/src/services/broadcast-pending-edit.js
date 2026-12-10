@@ -22,6 +22,10 @@ async function editableCampaign(client, orgId, campaignId, lock = false) {
 
 async function pendingMessages(pool, orgId, campaignId) {
   await editableCampaign(pool, orgId, campaignId);
+  return listPendingMessages(pool, orgId, campaignId);
+}
+
+async function listPendingMessages(pool, orgId, campaignId) {
   const { rows } = await pool.query(`
     SELECT id::text AS id, item->>'phone' AS phone, item->>'contactName' AS name,
            item->>'message' AS message, md5(item::text) AS version,
@@ -29,6 +33,56 @@ async function pendingMessages(pool, orgId, campaignId) {
     FROM broadcast_jobs WHERE campaign_id = $1 AND organization_id = $2 AND state = 'pending'
     ORDER BY position`, [campaignId, orgId]);
   return rows;
+}
+
+// Mark omissions in the existing queue and campaign audit together.
+async function excludeRecentCampaigns(pool, orgId, campaignId, detected = null) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await editableCampaign(client, orgId, campaignId, true);
+    const { rows } = await client.query(`
+      WITH candidates AS (
+        SELECT j.id, CASE WHEN $3::jsonb IS NULL
+          THEN 'Ya recibió una campaña comercial hoy o ayer'
+          ELSE $4::text END AS reason
+        FROM broadcast_jobs j
+        WHERE j.campaign_id = $1 AND j.organization_id = $2 AND j.state = 'pending'
+          AND CASE WHEN $3::jsonb IS NULL THEN EXISTS (
+            SELECT 1 FROM broadcast_campaign_recipients r
+            JOIN broadcast_campaigns c ON c.id = r.campaign_id AND c.organization_id = r.organization_id
+            LEFT JOIN whatsapp_channels wc ON wc.id = c.sending_channel_id AND wc.organization_id = r.organization_id
+            WHERE r.organization_id = j.organization_id AND r.destination_phone = j.item->>'phone'
+              AND r.result_status IN ('accepted', 'unknown') AND wc.assigned_user_id IS NULL
+              AND COALESCE(r.template_name, '') !~* '^(cobro|cobranza|pedido_salio|pedido_en_camino|payment|delivery)'
+              AND r.created_at >= ((DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Santiago') - INTERVAL '1 day')
+                AT TIME ZONE 'America/Santiago')
+          ) ELSE EXISTS (
+            SELECT 1 FROM jsonb_to_recordset($3::jsonb) AS hit(id text, version text)
+            WHERE j.id::text = hit.id AND md5(j.item::text) = hit.version
+          ) END
+      ), omitted AS (
+        UPDATE broadcast_jobs j SET state = 'done', result = jsonb_build_object(
+          'phone', j.item->>'phone', 'success', false, 'skipped', true, 'error', candidates.reason)
+        FROM candidates WHERE j.id = candidates.id AND j.state = 'pending'
+        RETURNING j.id::text AS job_id, j.item, j.result
+      ), audit AS (
+        INSERT INTO broadcast_campaign_recipients
+          (campaign_id, organization_id, destination_phone, original_phone, contact_name, result_status, error_message)
+        SELECT $1, $2, item->>'phone', COALESCE(item->>'originalPhone', item->>'phone'),
+          item->>'contactName', 'skipped', result->>'error' FROM omitted
+      ) SELECT job_id FROM omitted`, [campaignId, orgId, detected === null ? null : JSON.stringify(detected),
+      'Se omitió porque ya recibió una campaña comercial reciente']);
+    if (detected !== null && rows.length !== detected.length) {
+      throw httpError('Cambió la cola. Cierra y vuelve a abrir los pendientes.');
+    }
+    const messages = detected === null ? await listPendingMessages(client, orgId, campaignId) : undefined;
+    await client.query('COMMIT');
+    return detected === null ? { messages, excluded: rows.length } : rows.map(row => row.job_id);
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally { client.release(); }
 }
 
 async function savePendingMessages({ pool, orgId, campaignId, userId, edits, getProducts, getContact }) {
@@ -155,7 +209,7 @@ async function regeneratePendingMessages({ pool, orgId, campaignId, instruction,
       for (const { id, phone } of recipients) {
         const draft = byPhone.get(phone);
         if (draft?.decision !== 'draft') {
-          byId.set(id, { id, decision: 'skip', reason: draft?.reason || 'La IA no devolvió un borrador válido.' });
+          byId.set(id, { id, decision: 'skip', reason: draft?.reason || 'La IA no devolvió un borrador válido.', reasonCode: draft?.reasonCode });
           continue;
         }
         const generatedOffers = (draft.offers || []).map(offer => offer.fields);
@@ -171,7 +225,15 @@ async function regeneratePendingMessages({ pool, orgId, campaignId, instruction,
       for (const { id } of recipients) byId.set(id, { id, decision: 'skip', reason });
     }
   }
-  return targets.map(({ id }) => byId.get(id));
+  const recent = targets.filter(({ id }) => byId.get(id)?.reasonCode === 'recent_campaign');
+  if (recent.length) {
+    const excluded = await excludeRecentCampaigns(pool, orgId, campaignId, recent.map(({ id, version }) => ({ id, version })));
+    for (const id of excluded) byId.set(id, { id, decision: 'excluded', reason: byId.get(id).reason });
+  }
+  return targets.map(({ id }) => {
+    const { reasonCode, ...draft } = byId.get(id);
+    return draft;
+  });
 }
 
-module.exports = { pendingMessages, savePendingMessages, regeneratePendingMessages };
+module.exports = { pendingMessages, savePendingMessages, regeneratePendingMessages, excludeRecentCampaigns };

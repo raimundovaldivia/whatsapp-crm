@@ -2148,6 +2148,13 @@ router.get('/campaigns/:id/pending-messages', async (req, res) => {
   } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
 });
 
+router.post('/campaigns/:id/pending-messages/prepare', async (req, res) => {
+  try {
+    const { excludeRecentCampaigns } = require('../services/broadcast-pending-edit');
+    res.json(await excludeRecentCampaigns(getPool(), req.orgId, req.params.id));
+  } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+});
+
 router.post('/campaigns/:id/pending-messages/regenerate', async (req, res) => {
   try {
     await require('../services/commercial').assertModule(req.orgId, 'marketing');
