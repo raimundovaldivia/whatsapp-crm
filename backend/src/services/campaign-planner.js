@@ -2,7 +2,7 @@ const { client: activeAIClient, modelFor, responseText } = require('./ai-provide
 
 const OBJECTIVES = new Set(['promocion', 'reactivacion', 'seguimiento', 'cobranza', 'despacho', 'informativo']);
 const AUDIENCE_TYPES = new Set(['all', 'natural', 'empresa']);
-const SEGMENTS = new Set(['all', 'lead', 'new', 'repeat', 'loyal']);
+const SEGMENTS = new Set(['all', 'lead', 'buyer', 'new', 'repeat', 'loyal']);
 const TRIGGERS = new Set(['always', 'no_reply', 'read_no_reply', 'delivered_no_reply']);
 const VARIABLE_MODES = new Set(['first_name', 'full_name', 'city', 'phone', 'fixed']);
 
@@ -110,7 +110,7 @@ ${JSON.stringify(catalog)}
 Reglas:
 - objetivo: promocion|reactivacion|seguimiento|cobranza|despacho|informativo.
 - audience.type: all|natural|empresa.
-- audience.segment: all|lead|new|repeat|loyal (lead=sin compras, new=1, repeat=2-4, loyal=5+).
+- audience.segment: all|lead|buyer|new|repeat|loyal (lead=sin compras, buyer=1 o más pedidos, new=exactamente 1, repeat=2-4, loyal=5+).
 - purchaseDays es entero o null. product es texto de búsqueda o null.
 - Si currentAudience.products contiene productos seleccionados, usa keepSelectedProducts=true y product=null para conservar la selección, salvo que el administrador pida cambiarla o quitarla. Para reemplazarla o quitarla usa keepSelectedProducts=false.
 - Cada paso usa un templateName exacto del catálogo. Máximo 5 pasos salvo petición explícita.
