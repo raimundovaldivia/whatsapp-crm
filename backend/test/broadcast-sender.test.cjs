@@ -242,6 +242,33 @@ test('Evolution checks campaign history across sender lines and atomically reser
     assert.deepEqual([first.body.skipped, second.body.skipped].sort(), [0, 1]);
     assert.equal(sends, 1);
 
+    // Both the persisted claim and older audit-only sends cover the next Chilean calendar day.
+    const { rows: [claim] } = await engine.query(`
+      SELECT blocked_until = ((DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Santiago')
+        + INTERVAL '2 days') AT TIME ZONE 'America/Santiago') AS covers_tomorrow
+      FROM broadcast_evolution_claims WHERE destination_phone = '56987654321'
+    `);
+    assert.equal(claim.covers_tomorrow, true);
+
+    await engine.exec(`
+      UPDATE broadcast_campaign_recipients
+      SET created_at = ((DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Santiago')
+        - INTERVAL '1 day') AT TIME ZONE 'America/Santiago')
+      WHERE destination_phone = '56912345678'
+    `);
+    req.body.items[0].message = 'Una campaña distinta';
+    res = response(); await send(req,res);
+    assert.equal(res.body.skipped, 1);
+    assert.equal(sends, 1);
+
+    await engine.exec(`
+      UPDATE broadcast_campaign_recipients SET created_at = created_at - INTERVAL '1 second'
+      WHERE destination_phone = '56912345678'
+    `);
+    res = response(); await send(req,res);
+    assert.equal(res.body.sent, 1);
+    assert.equal(sends, 2);
+
     // The earlier promotion may have been sent on another day, under another sender.
     await engine.exec(`
       INSERT INTO conversations VALUES (2,1,'56955555555',3);
