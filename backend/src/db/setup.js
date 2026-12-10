@@ -64,6 +64,21 @@ async function ensureRepurchaseIntervalColumn(client) {
   `);
 }
 
+async function ensureBroadcastEvolutionClaims(client) {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS broadcast_evolution_claims (
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      destination_phone TEXT NOT NULL,
+      token UUID NOT NULL,
+      blocked_until TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY (organization_id, destination_phone)
+    );
+    CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_destination
+      ON broadcast_campaign_recipients(organization_id, destination_phone, created_at DESC)
+      WHERE result_status IN ('accepted', 'unknown');
+  `);
+}
+
 async function ensureDispatchAddressColumns(client) {
   await client.query(`
     DO $$ BEGIN
@@ -1316,13 +1331,6 @@ async function setupDatabase() {
         next_send_at TIMESTAMPTZ NOT NULL,
         PRIMARY KEY (organization_id, channel_id)
       );
-      CREATE TABLE IF NOT EXISTS broadcast_evolution_claims (
-        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        destination_phone TEXT NOT NULL,
-        token UUID NOT NULL,
-        blocked_until TIMESTAMPTZ NOT NULL,
-        PRIMARY KEY (organization_id, destination_phone)
-      );
       CREATE TABLE IF NOT EXISTS broadcast_direct_pacing (
         organization_id INTEGER PRIMARY KEY REFERENCES organizations(id) ON DELETE CASCADE,
         next_send_at TIMESTAMPTZ NOT NULL
@@ -1347,9 +1355,6 @@ async function setupDatabase() {
       );
       CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_campaign
         ON broadcast_campaign_recipients(campaign_id, id);
-      CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_destination
-        ON broadcast_campaign_recipients(organization_id, destination_phone, created_at DESC)
-        WHERE result_status IN ('accepted', 'unknown');
       CREATE INDEX IF NOT EXISTS idx_broadcast_recipients_message
         ON broadcast_campaign_recipients(whatsapp_message_id)
         WHERE whatsapp_message_id IS NOT NULL;
@@ -2061,6 +2066,7 @@ async function setupDatabase() {
     await ensureCollectionHoldColumns(client);
     await ensureOrderInstallments(client);
     await ensureRepurchaseIntervalColumn(client);
+    await ensureBroadcastEvolutionClaims(client);
     console.log('✅ DB PostgreSQL multi-tenant configurada');
   } finally {
     client.release();
@@ -2068,4 +2074,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments };
+module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims };
