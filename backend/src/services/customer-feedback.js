@@ -53,23 +53,40 @@ function normalizeText(value = '') {
   return String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
 
+function isSeparateRequest(text) {
+  return /\b(no me (?:escriban|contacten)|no quiero (?:mas )?mensajes|no me manden (?:mas )?(?:mensajes|encuestas)|dejen de escribir|dar de baja)\b/.test(text)
+    || /\b(?:quiero|quisiera|necesito|puedo)\s+(?:comprar|pedir|encargar|cotizar|hacer un pedido)\b/.test(text)
+    || /\b(?:quiero|quisiera|dame|deme|mandame|enviame|anotame|agregame)\s+(?:\d+|un[ao]?|dos|tres|cuatro|cinco|seis)\s*(?:bandejas?|cajas?|huevos?|quesos?|manjar(?:es)?)\b/.test(text)
+    || /^(?:\d+\s*(?:bandejas?|cajas?|huevos?|quesos?|manjar(?:es)?))(?:\s+(?:por favor|porfa|xl|l|m|jumbo|extra|blancos?|caf[eé]s?))*[.!\s]*$/.test(text)
+    || /\b(?:cuanto(?:s)?\s+(?:cuesta(?:n)?|vale(?:n)?|sale(?:n)?|esta(?:n)?)|a cuanto)\b.{0,45}\b(?:bandejas?|cajas?|huevos?|queso|manjar|aceitunas|despacho|reparto)\b/.test(text)
+    || /\b(?:precio|valor|stock|tienen|les queda)\s+(?:de\s+)?(?:(?:los?|las?|el|una?)\s+)?(?:bandejas?|cajas?|huevos?|queso|manjar|aceitunas)\b/.test(text)
+    || /^(?:cuando (?:entregan|reparten|despachan|llega|llegaria)|donde (?:entregan|reparten|despachan)|hacen (?:despacho|reparto)|pueden (?:despachar|entregar)|me (?:mandas|envias|muestras) (?:una )?foto)\b/.test(text.replace(/^[¿?]+/, ''))
+    || /\b(?:comprobante|transferencia|deposito)\b.{0,35}\b(?:adjunto|enviado|realizado|bancario)\b|\b(?:ya pague|ya transferi|adjunto el comprobante|datos de transferencia)\b/.test(text);
+}
+
 function parseFeedbackReply(message) {
   const raw = String(message || '').trim();
-  if (!raw || raw.length > 500) return null;
+  if (!raw) return null;
   const text = normalizeText(raw);
-  if (/\b(bandejas?|cajas?|huevos?|queso|quiero|pedido\s+nuevo|mandame|enviame)\b/.test(text)) return null;
-
-  const scoreMatch = text.match(/^([1-5])(?:\s*\/\s*5|\s*estrellas?)?(?:\s|[.,!]|$)/);
-  if (scoreMatch) {
+  if (isSeparateRequest(text)) return null;
+  const answer = text.replace(/^(?:hola|(?:muchas )?gracias)[!,.:\s]+/u, '');
+  const scoreMatch = answer.match(/^(?:(?:mi nota es|les? doy|les? pongo|nota)\s*[:=]?\s*)?(?:un\s+)?([1-5])(?:\s*(?:\/\s*5|de\s+5|estrellas?))?(?=$|[\s.,!⭐★])/u);
+  const afterScore = scoreMatch ? answer.slice(scoreMatch[0].length).trimStart() : '';
+  if (scoreMatch && !/^(?:[.,/]\s*\d|\d|bandejas?\b|cajas?\b|huevos?\b|quesos?\b)/.test(afterScore)) {
     const score = Number(scoreMatch[1]);
-    return { score, sentiment: score >= 4 ? 'positive' : 'negative', text: raw };
+    return { score, sentiment: score >= 4 ? 'positive' : 'negative', text: raw.slice(0, 500) };
   }
 
-  const negative = /\b(mala?|pesim[oa]|regular|decepcionad[oa]|no\s+me\s+gusto|no\s+quede\s+conforme|podria\s+mejorar|llego\s+mal|venia\s+mal)\b/.test(text);
-  const positive = /\b(excelente|muy\s+bien|todo\s+bien|buena\s+experiencia|me\s+encanto|feliz|conforme|impecable)\b/.test(text);
-  if (negative) return { score: null, sentiment: 'negative', text: raw };
-  if (positive) return { score: null, sentiment: 'positive', text: raw };
+  if (/^[¿?]|\?$/.test(text)) return null;
+  const negative = /\b(mal[oa]s?|pesim[oa]s?|regular|decepcionad[oa]s?|rot[oa]s?|quebrad[oa]s?|atrasad[oa]s?|no\s+me\s+gust(?:o|aron)|no\s+quede\s+conforme|podria\s+mejorar|lleg(?:o|aron)\s+(?:mal|tarde)|entrega (?:fue )?lenta|se demoraron|falto la entrega)\b/.test(text);
+  const positive = /\b(excelente(?:s)?|muy\s+bien|todo\s+(?:bien|perfecto)|muy\s+buen[oa]s?|buena\s+experiencia|me\s+encant(?:o|aron)|me\s+gust(?:o|aron)|feliz|conforme|impecable(?:s)?)\b/.test(text);
+  if (negative) return { score: null, sentiment: 'negative', text: raw.slice(0, 500) };
+  if (positive) return { score: null, sentiment: 'positive', text: raw.slice(0, 500) };
   return null;
+}
+
+function isSurveyOutbound(message) {
+  return ['customer_feedback', 'customer_feedback_clarification', 'customer_feedback_ack'].includes(message?.agent_type);
 }
 
 async function discoverFirstPurchaseFeedback(pool = db.getPool()) {
@@ -136,6 +153,7 @@ async function setRequestStatus(pool, id, organizationId, status, error = null, 
     `UPDATE customer_feedback_requests
         SET status = $1, last_error = $2, conversation_id = COALESCE($5, conversation_id),
             sent_at = CASE WHEN $1 = 'sent' THEN NOW() ELSE sent_at END,
+            conversation_id = COALESCE($5, conversation_id),
             updated_at = NOW()
       WHERE id = $3 AND organization_id = $4`,
     [status, error ? String(error).slice(0, 500) : null, id, organizationId, conversationId]
@@ -190,10 +208,70 @@ async function runCustomerFeedback(io = null, now = new Date()) {
   return summary;
 }
 
-async function handleInboundFeedback(orgId, conversationId, message, pool = db.getPool()) {
-  const parsed = parseFeedbackReply(message);
-  if (!parsed) return null;
-  const { rows: [request] } = await pool.query(
+async function handleInboundFeedback(orgId, conversationId, message, pool, history = []) {
+  const lastOutbound = history.slice().reverse().find(entry => entry.direction === 'outbound' && entry.status !== 'failed');
+  if (!isSurveyOutbound(lastOutbound)) return null;
+
+  const text = normalizeText(message || '').replace(/^[🎤🎙️]+\s*/u, '');
+  if (isSeparateRequest(text)) return null;
+  const parsed = parseFeedbackReply(String(message || '').replace(/^[🎤🎙️]+\s*/u, ''));
+  const { isNoResponseNeeded } = require('./inbound-message-policy');
+  const acknowledgement = isNoResponseNeeded(message);
+  const fresh = !lastOutbound.created_at
+    || Date.now() - new Date(lastOutbound.created_at).getTime() < 7 * 86400000;
+  if (!fresh) return null;
+  const answered = lastOutbound.agent_type === 'customer_feedback_ack';
+  if (acknowledgement && (answered || !parsed)) {
+    return { reason: 'SURVEY_ACKNOWLEDGEMENT', response: null };
+  }
+  if (answered && (!parsed || parsed.score != null)) {
+    return parsed ? { reason: 'SURVEY_ALREADY_REPLIED', response: null } : null;
+  }
+
+  const database = pool || db.getPool();
+  if (answered) {
+    const { rows } = await database.query(
+      `UPDATE customer_feedback_requests
+          SET feedback_text = LEFT(CONCAT_WS(E'\\n', NULLIF(feedback_text, ''), $1), 2000),
+              sentiment = CASE WHEN $2 = 'negative' THEN 'negative' ELSE sentiment END,
+              updated_at = NOW()
+        WHERE organization_id = $3 AND conversation_id = $4
+          AND status = 'replied' AND sent_at > NOW() - INTERVAL '7 days'
+          AND STRPOS(COALESCE(feedback_text, ''), $1) = 0
+        RETURNING id`,
+      [parsed.text, parsed.sentiment, orgId, conversationId]
+    );
+    if (!rows.length || parsed.sentiment !== 'negative') {
+      return { reason: 'SURVEY_ACKNOWLEDGEMENT', response: null };
+    }
+    return {
+      ...parsed,
+      needsHuman: true,
+      reason: 'SURVEY_RECORDED',
+      agentType: 'customer_feedback_ack',
+      response: 'Gracias por contarnos. Le pasé tu comentario al equipo para que lo revise contigo por aquí.',
+    };
+  }
+
+  if (!parsed) {
+    const { rows } = await database.query(
+      `SELECT id FROM customer_feedback_requests
+        WHERE organization_id = $1 AND conversation_id = $2
+          AND status = 'sent' AND sent_at > NOW() - INTERVAL '7 days'
+        LIMIT 1`,
+      [orgId, conversationId]
+    );
+    if (!rows.length) return null;
+    return lastOutbound.agent_type === 'customer_feedback_clarification'
+      ? { reason: 'SURVEY_WAITING', response: null }
+      : {
+        reason: 'SURVEY_CLARIFICATION',
+        agentType: 'customer_feedback_clarification',
+        response: 'Te preguntábamos cómo fue tu primera compra 😊 Si quieres responder, puedes enviarnos una nota del 1 al 5 o contarnos cómo te fue.',
+      };
+  }
+
+  const { rows: [request] } = await database.query(
     `UPDATE customer_feedback_requests
         SET status = 'replied', replied_at = NOW(), score = $1,
             sentiment = $2, feedback_text = $3, updated_at = NOW()
@@ -202,19 +280,29 @@ async function handleInboundFeedback(orgId, conversationId, message, pool = db.g
          WHERE organization_id = $4 AND conversation_id = $5
            AND status = 'sent' AND sent_at > NOW() - INTERVAL '7 days'
          ORDER BY sent_at DESC LIMIT 1
-      )
+      ) AND status = 'sent'
       RETURNING *`,
     [parsed.score, parsed.sentiment, parsed.text, orgId, conversationId]
   );
-  if (!request) return null;
+  if (!request) {
+    const { rows } = await database.query(
+      `SELECT id FROM customer_feedback_requests
+        WHERE organization_id = $1 AND conversation_id = $2
+          AND status = 'replied' AND sent_at > NOW() - INTERVAL '7 days'
+        LIMIT 1`,
+      [orgId, conversationId]
+    );
+    return rows.length ? { reason: 'SURVEY_ALREADY_REPLIED', response: null } : null;
+  }
   const negative = parsed.sentiment === 'negative';
   return {
     ...parsed,
-    request,
     needsHuman: negative,
+    reason: 'SURVEY_RECORDED',
+    agentType: 'customer_feedback_ack',
     response: negative
-      ? 'Gracias por contarnos. Lamento que tu primera experiencia no haya sido la esperada. Le paso tu comentario al equipo para que lo revise contigo por aquí.'
-      : '¡Muchas gracias por contarnos! Nos alegra saber que tu primera experiencia fue buena 😊',
+      ? 'Gracias por contarnos cómo fue tu compra. Le pasé tu evaluación al equipo para que la revise contigo por aquí.'
+      : '¡Gracias por evaluar tu primera compra! Ya registramos tu respuesta 😊',
   };
 }
 
