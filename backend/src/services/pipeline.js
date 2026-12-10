@@ -361,6 +361,33 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
   const L = log || noop;
   const conversation = await db.getConversationById(conversationId, orgId);
   if (!conversation) return { response: null, skipped: true, reason: 'CONVERSATION_NOT_FOUND' };
+  if (typeof customerFeedback.handleInboundFeedback === 'function') {
+    const feedback = await customerFeedback.handleInboundFeedback(orgId, conversationId, userMessage).catch(error => {
+      console.warn('[Pipeline] No se pudo registrar feedback:', error.message);
+      return { skipped: true };
+    });
+    if (feedback?.skipped) return { response: null, skipped: true, reason: 'FEEDBACK_WRITE_FAILED' };
+    if (feedback) {
+      if (feedback.needsHuman) {
+        const reason = `Feedback negativo de primera compra${feedback.score ? ` (${feedback.score}/5)` : ''}: ${String(feedback.text).slice(0, 300)}`;
+        await db.setAgentMode(conversationId, 'coordinating');
+        await db.setLastEscalation(conversationId, userMessage, reason);
+        return {
+          response: feedback.response,
+          agentType: 'orchestrator',
+          newState: conversation?.pipeline_state || 'done',
+          switchToHuman: true,
+          escalationReason: reason,
+          adminNotice: `💬 *Feedback primera compra* — ${conversation.contact_name || conversation.phone_number}${feedback.score ? `: ${feedback.score}/5` : ''}. "${String(feedback.text).slice(0, 300)}"`,
+        };
+      }
+      return {
+        response: feedback.response,
+        agentType: 'orchestrator',
+        newState: conversation?.pipeline_state || 'done',
+      };
+    }
+  }
   const collection = await db.getCollectionState(orgId, conversation.phone_number);
   if (collection) return require('./collection-bot').reply(orgId, userMessage, collection);
   const { funnel: salesFunnel, lastPurchase } = await resolveSalesProfile(orgId, conversation);
@@ -422,32 +449,6 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
       agentType: 'orchestrator',
       newState: conversation.pipeline_state || 'exploring',
     };
-  }
-  if (typeof customerFeedback.handleInboundFeedback === 'function') {
-    const feedback = await customerFeedback.handleInboundFeedback(orgId, conversationId, userMessage).catch(error => {
-      console.warn('[Pipeline] No se pudo registrar feedback:', error.message);
-      return null;
-    });
-    if (feedback) {
-      if (feedback.needsHuman) {
-        const reason = `Feedback negativo de primera compra${feedback.score ? ` (${feedback.score}/5)` : ''}: ${String(feedback.text).slice(0, 300)}`;
-        await db.setAgentMode(conversationId, 'coordinating');
-        await db.setLastEscalation(conversationId, userMessage, reason);
-        return {
-          response: feedback.response,
-          agentType: 'orchestrator',
-          newState: conversation?.pipeline_state || 'done',
-          switchToHuman: true,
-          escalationReason: reason,
-          adminNotice: `💬 *Feedback primera compra* — ${conversation.contact_name || conversation.phone_number}${feedback.score ? `: ${feedback.score}/5` : ''}. "${String(feedback.text).slice(0, 300)}"`,
-        };
-      }
-      return {
-        response: feedback.response,
-        agentType: 'orchestrator',
-        newState: conversation?.pipeline_state || 'done',
-      };
-    }
   }
   if (inboundPolicy.isClosingAcknowledgement?.(userMessage, history, conversation?.pipeline_state)) {
     return { response: null, skipped: true, reason: 'CLOSING_ACKNOWLEDGEMENT' };
