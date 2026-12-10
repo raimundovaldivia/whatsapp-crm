@@ -8,14 +8,14 @@ async function reserveEvolutionRecipient(pool, orgId, phone, offers) {
       SELECT DATE_TRUNC('day', NOW() AT TIME ZONE 'America/Santiago') AS starts_at
     )
     INSERT INTO broadcast_evolution_claims (organization_id, destination_phone, token, blocked_until)
-    SELECT $1, $2, $3, (day.starts_at + INTERVAL '1 day') AT TIME ZONE 'America/Santiago'
+    SELECT $1, $2, $3, (day.starts_at + INTERVAL '2 days') AT TIME ZONE 'America/Santiago'
     FROM day
     WHERE NOT EXISTS (
       SELECT 1 FROM broadcast_campaign_recipients r
       JOIN broadcast_campaigns c ON c.id = r.campaign_id AND c.organization_id = r.organization_id
       WHERE r.organization_id = $1 AND r.destination_phone = $2 AND c.sending_provider = 'evolution'
         AND r.result_status IN ('accepted', 'unknown')
-        AND r.created_at >= (day.starts_at AT TIME ZONE 'America/Santiago')
+        AND r.created_at >= ((day.starts_at - INTERVAL '1 day') AT TIME ZONE 'America/Santiago')
     ) AND NOT EXISTS (
       SELECT 1 FROM campaign_offers previous
       JOIN conversations c ON c.id = previous.conversation_id AND c.organization_id = previous.organization_id

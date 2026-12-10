@@ -2888,7 +2888,7 @@ async function sendBulk(req, res) {
         evolutionClaim = await reserveEvolutionRecipient(getPool(), req.orgId, item.phone,
           require('../services/campaign-offers').offerListFrom(item));
         if (!evolutionClaim) {
-          const error = 'Envío omitido: el contacto ya tiene una campaña de Evolution hoy o recibió esta oferta y sigue vigente';
+          const error = 'Envío omitido: el contacto ya tiene una campaña de Evolution hoy o ayer, o recibió esta oferta y sigue vigente';
           await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: error });
           results.push({ phone: item.phone, success: false, skipped: true, error });
           continue;
