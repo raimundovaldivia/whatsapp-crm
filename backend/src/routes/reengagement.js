@@ -2775,6 +2775,8 @@ async function sendBulk(req, res) {
     item.phone = db.normalizePhone(item.phone);
     let acceptedByProvider = false;
     let acceptedMessageId = null;
+    let evolutionClaim = null;
+    let evolutionAttempted = false;
     try {
       if (pacing.purpose === 'repurchase') {
         const report = await require('../services/egg-repurchase').readForStore(getPool(), req.orgId, { refresh: true });
@@ -2854,8 +2856,8 @@ async function sendBulk(req, res) {
       }
 
       // ── Anti-duplicado: saltar si ya recibió un template hoy ─────
-      if ((isTemplate || direct) && !item.force) {
-        const alreadySent = await templateSentToday(req.orgId, item.phone, direct ? sendingChannelId : null);
+      if (isTemplate && !item.force) {
+        const alreadySent = await templateSentToday(req.orgId, item.phone);
         if (alreadySent) {
           const result = { phone: item.phone, success: false, skipped: true, error: 'Ya recibió una campaña hoy por este canal' };
           await recordBroadcastRecipient(req.orgId, campaignId, item, {
@@ -2882,8 +2884,21 @@ async function sendBulk(req, res) {
       let savedContent;
 
       if (direct) {
+        const { reserveEvolutionRecipient, releaseEvolutionRecipient } = require('../services/broadcast-evolution-claims');
+        evolutionClaim = await reserveEvolutionRecipient(getPool(), req.orgId, item.phone,
+          require('../services/campaign-offers').offerListFrom(item));
+        if (!evolutionClaim) {
+          const error = 'Envío omitido: el contacto ya tiene una campaña de Evolution hoy o recibió esta oferta y sigue vigente';
+          await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: error });
+          results.push({ phone: item.phone, success: false, skipped: true, error });
+          continue;
+        }
         const permit = await require('../services/broadcast-sender').claimDirectSlot(req.orgId, sendingChannelId, pacing, campaignId);
-        if (!permit.allowed) return res.status(429).json({ rateLimited: true, retryAfterSeconds: permit.retryAfterSeconds, outsideSendWindow: Boolean(permit.outsideSendWindow), error: permit.outsideSendWindow ? 'Fuera del horario de envío: 08:00 a 22:30, hora de Chile' : 'Pausa entre mensajes directos' });
+        if (!permit.allowed) {
+          await releaseEvolutionRecipient(getPool(), req.orgId, item.phone, evolutionClaim);
+          evolutionClaim = null;
+          return res.status(429).json({ rateLimited: true, retryAfterSeconds: permit.retryAfterSeconds, outsideSendWindow: Boolean(permit.outsideSendWindow), error: permit.outsideSendWindow ? 'Fuera del horario de envío: 08:00 a 22:30, hora de Chile' : 'Pausa entre mensajes directos' });
+        }
         nextSendDelaySeconds = permit.nextSendDelaySeconds;
         if (pacing.manualReplies === true && campaignId) {
           const recipient = await db.upsertConversation(req.orgId, item.phone, item.contactName || 'Cliente', sendingChannelId);
@@ -2891,6 +2906,7 @@ async function sendBulk(req, res) {
           if (!paused) throw new Error('No se pudo reservar el chat para atención personal');
         }
         savedContent = String(item.message).trim();
+        evolutionAttempted = true;
         sentResult = await require('../services/evolution-whatsapp').sendTextMessage(item.phone, savedContent, wc);
         if (!sentResult?.messageId && !sentResult?.key?.id) {
           const error = new Error('Evolution no confirmó el mensaje; revisa su estado antes de reenviar');
@@ -2953,7 +2969,12 @@ async function sendBulk(req, res) {
       const providerTimedOut = err?.code === 'ECONNABORTED'
         || err?.code === 'ETIMEDOUT'
         || /timeout/i.test(String(err?.message || ''));
-      if (providerTimedOut) {
+      const evolutionUncertain = evolutionAttempted && (providerTimedOut
+        || (!err?.response && Boolean(err?.request)) || Number(err?.response?.status) >= 500);
+      if (evolutionClaim && !evolutionUncertain) {
+        await require('../services/broadcast-evolution-claims').releaseEvolutionRecipient(getPool(), req.orgId, item.phone, evolutionClaim);
+      }
+      if (providerTimedOut || evolutionUncertain) {
         // Kapso puede aceptar el mensaje y demorar o perder la respuesta HTTP.
         // El webhook durable confirmará después el estado real. Marcarlo como
         // fallido induciría al administrador a reenviarlo y duplicarlo.

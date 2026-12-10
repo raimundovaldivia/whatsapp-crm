@@ -87,6 +87,7 @@ test('direct route never falls back to Kapso, enforces opt-out and pauses before
     },
     '../services/commercial': { permitted: async () => true },
     '../services/broadcast-sender': { resolveSender: async () => ({ provider: 'evolution' }), claimDirectSlot: async () => ({ allowed, retryAfterSeconds: 300 }) },
+    '../services/broadcast-evolution-claims': { reserveEvolutionRecipient: async () => 'claim', releaseEvolutionRecipient: async () => {} },
     '../services/evolution-whatsapp': { sendTextMessage: async (_phone, text) => { sends++; assert.equal(text, 'Hola'); return unconfirmed ? {} : { messageId: 'direct-1' }; } },
     '../services/kapso-whatsapp': { sendTemplate: () => { throw new Error('Must not use Kapso'); } },
   }, { setImmediate: fn => fn() });
@@ -188,25 +189,34 @@ test('history restores exact Evolution text into the original channel without re
   assert.equal(saved[0].whatsappMessageId, 'ev-1');
 });
 
-test('daily duplicate checks isolate Kapso and each Evolution channel', async () => {
+test('Evolution checks campaign history across sender lines and atomically reserves a new recipient', async () => {
   const engine = new PGlite();
   try {
     await engine.exec(`
       CREATE TABLE conversations (id INT, organization_id INT, phone_number TEXT, whatsapp_channel_id INT);
       CREATE TABLE messages (conversation_id INT, direction TEXT, type TEXT, status TEXT, created_at TIMESTAMPTZ);
-      CREATE TABLE broadcast_campaigns (id INT, organization_id INT, sending_channel_id INT);
+      CREATE TABLE organizations (id INT PRIMARY KEY);
+      INSERT INTO organizations VALUES (1), (2);
+      CREATE TABLE broadcast_campaigns (id INT, organization_id INT, sending_channel_id INT, sending_provider TEXT);
+      CREATE TABLE campaign_offers (
+        conversation_id INT, organization_id INT, product_id TEXT, offer_price INT, scope JSONB,
+        sent_at TIMESTAMPTZ, expires_at TIMESTAMPTZ
+      );
+      ${require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/db/setup.js'), 'utf8')
+        .match(/CREATE TABLE IF NOT EXISTS broadcast_evolution_claims \([\s\S]+?\);/)[0]}
       CREATE TABLE broadcast_campaign_recipients (campaign_id INT, organization_id INT, destination_phone TEXT, result_status TEXT, created_at TIMESTAMPTZ);
       INSERT INTO conversations VALUES (1,1,'56912345678',NULL);
       INSERT INTO messages VALUES (1,'outbound','template','sent',NOW());
-      INSERT INTO broadcast_campaigns VALUES (2,1,3);
+      INSERT INTO broadcast_campaigns VALUES (2,1,3,'evolution');
       INSERT INTO broadcast_campaign_recipients VALUES (2,1,'56912345678','accepted',NOW());
     `);
+    const claims = require('../src/services/broadcast-evolution-claims');
     let sends = 0;
     const router = load('src/routes/reengagement.js', {
       '@anthropic-ai/sdk': class Anthropic {},
       '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
       '../db/database': {
-        getPool: () => ({query: async (sql, params) => sql.includes('SELECT 1 WHERE EXISTS') ? engine.query(sql, params) : { rows: [] }}),
+        getPool: () => ({query: async (sql, params) => engine.query(sql, params)}),
         normalizePhone: p => p, getContact: async () => null,
         upsertConversation: async () => ({ id: 90 }), saveMessage: async () => ({id: 90}),
         updateConversationLastMessage: async () => {}, getConversationById: async () => ({id:90}),
@@ -214,16 +224,43 @@ test('daily duplicate checks isolate Kapso and each Evolution channel', async ()
       '../services/commercial': { permitted: async () => true },
       '../services/campaign-journeys': { activeJourneyForPhone: async () => null },
       '../services/broadcast-sender': { resolveSender: async () => ({}), claimDirectSlot: async () => ({allowed:true}) },
+      '../services/broadcast-evolution-claims': claims,
       '../services/evolution-whatsapp': {sendTextMessage: async () => { sends++; return {messageId:'ev-1'}; }},
     });
     const send = handler(router, 'post', '/send-bulk');
     const req = {orgId:1, body:{sendingProvider:'evolution', sendingChannelId:4, items:[{phone:'56912345678',message:'Hola'}]}};
     let res = response(); await send(req,res);
-    assert.equal(res.body.sent, 1); // Neither Kapso nor Evolution channel 3 blocks channel 4.
-    req.body.sendingChannelId = 3;
-    res = response(); await send(req,res);
     assert.equal(res.body.skipped, 1);
+    assert.equal(sends, 0);
+    const concurrent = (channel, result) => send({ orgId: 1, body: {
+      sendingProvider: 'evolution', sendingChannelId: channel,
+      items: [{ phone: '56987654321', message: channel === 3 ? 'Hola' : 'Buen día', force: true }],
+    } }, result);
+    const first = response(), second = response();
+    await Promise.all([concurrent(3, first), concurrent(4, second)]);
+    assert.deepEqual([first.body.sent, second.body.sent].sort(), [0, 1]);
+    assert.deepEqual([first.body.skipped, second.body.skipped].sort(), [0, 1]);
     assert.equal(sends, 1);
+
+    // The earlier promotion may have been sent on another day, under another sender.
+    await engine.exec(`
+      INSERT INTO conversations VALUES (2,1,'56955555555',3);
+      INSERT INTO campaign_offers VALUES
+        (2,1,'10',8000,'{"product_ids":["10","11"]}',NOW()-INTERVAL '1 day',NOW()+INTERVAL '1 day');
+    `);
+    const sameOffer = { product_id: '11', offer_price: '8000', scope: { product_ids: ['11', '10'] } };
+    assert.equal(await claims.reserveEvolutionRecipient(engine, 1, '56955555555', [sameOffer]), null);
+    const differentOffer = { ...sameOffer, offer_price: 7900 };
+    const released = await claims.reserveEvolutionRecipient(engine, 1, '56955555555', [differentOffer]);
+    assert.ok(released);
+    await claims.releaseEvolutionRecipient(engine, 1, '56955555555', released);
+    assert.ok(await claims.reserveEvolutionRecipient(engine, 1, '56955555555', [differentOffer]));
+    assert.ok(await claims.reserveEvolutionRecipient(engine, 2, '56955555555', [sameOffer]));
+    await engine.exec(`
+      UPDATE campaign_offers SET expires_at = NOW()-INTERVAL '1 second';
+      UPDATE broadcast_evolution_claims SET blocked_until = NOW()-INTERVAL '1 second';
+    `);
+    assert.ok(await claims.reserveEvolutionRecipient(engine, 1, '56955555555', [sameOffer]));
     req.body.sendingProvider = 'kapso'; req.body.sendingChannelId = null;
     req.body.items[0].templateName = 'promo';
     res = response(); await send(req,res);
