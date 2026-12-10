@@ -10,6 +10,14 @@ const MODE = 'instruction';
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
 
+class InvalidDraftResponse extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.status = 502;
+  }
+}
+
 function validateRequest(body) {
   if (typeof body?.instruction !== 'string' || body.instruction.trim().length < 10 || body.instruction.length > 6000) {
     throw fail('Describe el objetivo y las condiciones en 10 a 6.000 caracteres.');
@@ -167,11 +175,16 @@ function offerFrom(input, phone, catalog, now) {
 }
 
 function validateDraft(raw, customer, { catalog = [], now = new Date(), campaignOffers = [] } = {}) {
-  if (!raw || !['draft', 'skip'].includes(raw.decision) || typeof raw.reason !== 'string' || !raw.reason.trim()) throw fail('La IA devolvió un borrador incompleto. Vuelve a prepararlo.', 502);
+  if (!raw || !['draft', 'skip'].includes(raw.decision)) {
+    throw new InvalidDraftResponse('ai_invalid_decision', 'La IA no indicó una decisión válida para el borrador.');
+  }
+  if (typeof raw.reason !== 'string' || !raw.reason.trim()) {
+    throw new InvalidDraftResponse('ai_missing_reason', 'La IA devolvió el borrador sin indicar el motivo.');
+  }
   const reason = text(raw.reason, 600);
   if (raw.decision === 'skip') return { phone: customer.phone, name: customer.name, decision: 'skip', reasonCode: 'instruction', reason };
   if (typeof raw.message !== 'string' || !raw.message.trim() || raw.message.length > 1200 || /\{\{|\}\}/.test(raw.message)) {
-    throw fail('La IA devolvió un mensaje inválido. No se preparó ningún envío.', 502);
+    throw new InvalidDraftResponse('ai_invalid_message', 'La IA devolvió un texto vacío, demasiado largo o con campos sin completar.');
   }
   const offers = campaignOffers.length
     ? campaignOffers.map(({ fields, ...check }) => ({ ...check, fields: { ...fields, recipients: [customer.phone] } }))
@@ -385,9 +398,27 @@ La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa f
       } }],
       tool_choice: { type: 'tool', name: 'customer_draft' },
     });
-    const raw = response.content?.find(part => part.type === 'tool_use' && part.name === 'customer_draft')?.input;
-    if (repurchaseMode && raw?.offers?.length) throw fail('La IA propuso una oferta fuera del seguimiento de recompra.', 502);
-    const draft = reviewDraftAgainstInstruction(validateDraft(raw, customer, { catalog: customerCatalog, campaignOffers: customerOffers }), request.instruction);
+    let validatedDraft;
+    try {
+      if (response?.stop_reason === 'max_tokens') {
+        throw new InvalidDraftResponse('ai_truncated_draft', 'La respuesta de la IA se cortó al alcanzar el límite de generación.');
+      }
+      const tool = Array.isArray(response?.content)
+        ? response.content.find(part => part?.type === 'tool_use' && part.name === 'customer_draft')
+        : null;
+      if (!tool) {
+        throw new InvalidDraftResponse('ai_missing_draft', 'La IA no devolvió el borrador en el formato esperado.');
+      }
+      const raw = tool.input;
+      if (repurchaseMode && raw?.offers?.length) {
+        throw new InvalidDraftResponse('ai_unexpected_offer', 'La IA propuso una oferta fuera del seguimiento de recompra.');
+      }
+      validatedDraft = validateDraft(raw, customer, { catalog: customerCatalog, campaignOffers: customerOffers });
+    } catch (error) {
+      if (!(error instanceof InvalidDraftResponse)) throw error;
+      return { phone, name: customer.name, decision: 'skip', reasonCode: error.code, reason: error.message };
+    }
+    const draft = reviewDraftAgainstInstruction(validatedDraft, request.instruction);
     return repurchase && draft.decision === 'draft' ? { ...draft, repurchaseDeliveryAt: repurchase.deliveryAt } : draft;
   }
   const drafts = new Array(request.phones.length);
