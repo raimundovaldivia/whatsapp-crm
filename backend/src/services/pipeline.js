@@ -565,7 +565,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     try {
       const ad = await db.getLatestWhatsappAttribution(orgId, conversationId);
       if (boxCustomer) {
-        const channel = ad?.ad_id === boxCampaign.AD_ID && conversation.whatsapp_channel_id
+        const channel = boxCampaign.EVOLUTION_AD_IDS.includes(ad?.ad_id) && conversation.whatsapp_channel_id
           ? await db.getWhatsappChannel(orgId, conversation.whatsapp_channel_id) : null;
         customerPrices = await boxCampaign.resolve({
           pool: getPool(), orgId, isDiezRios: previousXlContext.enabled,
@@ -588,7 +588,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
         }
       }
       const adCopy = [ad?.headline, ad?.body].filter(Boolean).join('\n').trim();
-      if (adCopy && ![boxCampaign.AD_ID, boxCampaign.PREVIOUS_AD_ID, boxCampaign.KAPSO_EGG_AD].includes(ad.ad_id)) {
+      if (adCopy && ![...boxCampaign.EVOLUTION_AD_IDS, boxCampaign.PREVIOUS_AD_ID, boxCampaign.KAPSO_EGG_AD].includes(ad.ad_id)) {
         promotionHistory = [...history, {
           direction: 'outbound',
           content: `[Template: promocion_anuncio_whatsapp]\n${adCopy}`,

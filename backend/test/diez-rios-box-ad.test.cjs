@@ -172,6 +172,23 @@ test('la tarifa queda por teléfono y tienda; distingue compras anteriores y pos
     await pool.exec("INSERT INTO conversations VALUES(5,1,'56955555555',7)");
     await pool.query("INSERT INTO whatsapp_attributions VALUES(2,20,5,1,$1,'evolution','ad','2026-10-12')",['120251480763710010']);
     assert.equal(await resolve({...organic,phone:'56955555555'}),null);
+
+    const reelCopy = { ...ad, ad_id: '120252464672320010', message_id: 21, first_seen_at: '2026-12-10T14:30:00Z' };
+    const tray = { id: '4', sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', priceMin: 9990 };
+    const { openingReply, directPriceReply } = require('../src/services/diez-rios-box-ad');
+    await pool.exec("INSERT INTO conversations VALUES(6,1,'56966666666',7)");
+    await pool.query("INSERT INTO whatsapp_attributions VALUES(3,21,6,1,$1,'evolution','ad',$2)", [reelCopy.ad_id, reelCopy.first_seen_at]);
+    const recovered = await resolve({ ...organic, phone: '56966666666', products: [tray] });
+    assert.equal(recovered.messageId, '21');
+    assert.match(directPriceReply('Precio de dos bandejas L', recovered), /16\.000/);
+    assert.equal(priceItems([{ product_name: tray.title, quantity: 2 }], recovered.products, {
+      specialPrices: recovered.specialPrices,
+    }).total, 16000);
+    const firstReply = await resolve({ ...incoming, pool, phone: '56966666666', ad: reelCopy,
+      inbound: { id: 21 }, products: [tray] });
+    assert.match(openingReply('Hola, quiero más información', firstReply), /16\.000/);
+    assert.equal(await resolve({ ...incoming, pool, ad: reelCopy, inbound: { id: 21 },
+      phone: '56977777777', destination: '56900000000', products: [tray] }), null);
   } finally {await pool.close();}
 });
 
