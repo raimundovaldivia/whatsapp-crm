@@ -156,7 +156,7 @@ async function customerContext(orgId, phone, audienceType, today, outreachDays, 
   } };
 }
 
-const OFFER_KEYS = ['product_id', 'offer_price', 'expires_at', 'cap_units'];
+const OFFER_KEYS = ['product_id', 'offer_price', 'expires_at', 'cap_units', 'min_units'];
 const MAX_OFFERS_PER_RECIPIENT = 5;
 
 // The model proposes only values stated in the instruction; anything else stays null
@@ -167,7 +167,10 @@ function offerFrom(input, phone, catalog, now) {
     product_id: input.product_id == null ? null : String(input.product_id),
     offer_price: input.offer_price == null ? null : Number(input.offer_price),
     expires_at: offerExpiryDate(input.expires_at)?.toISOString() ?? input.expires_at ?? null,
-    scope: input.cap_units == null ? 'all_units' : { cap_units: Number(input.cap_units) },
+    scope: input.cap_units == null && input.min_units == null ? 'all_units' : {
+      ...(input.cap_units != null ? { cap_units: Number(input.cap_units) } : {}),
+      ...(input.min_units != null ? { min_units: input.min_units } : {}),
+    },
     recipients: [phone],
     margin_confirmed: false,
   };
@@ -362,6 +365,7 @@ async function generateDrafts(orgId, body, aiClient, { withoutOffers = false } =
     const offerTerms = customerOffers.map(({ fields }) => ({
       producto: offerProductIds(fields).map(id => customerProducts.get(id)).join(' / '),
       precioPorUnidad: fields.offer_price, venceHoraChile: fields.expires_at, topePorCliente: fields.scope?.cap_units ?? null,
+      ...(fields.scope?.min_units != null ? { compraMinima: fields.scope.min_units } : {}),
     }));
     const availableProducts = [...customerProducts].map(([product_id, title]) => ({ product_id, title }));
     if (repurchase) customer.context.ultimaEntregaDeHuevos = { fecha: repurchase.lastDelivery, productos: repurchase.product };
@@ -377,9 +381,9 @@ No presentes como frecuencia una compra única. Si compró recientemente, no pre
 Incluye los complementos que pida el operador, con preferencia conocida si existe. No inventes preferencias, cantidades, precios, descuentos, disponibilidad ni compromisos de entrega. Un precio histórico no es una oferta vigente.
 Cuando falte un dato del cliente, usa el valor por defecto que indique la instrucción; no devuelvas skip por datos opcionales faltantes. Los controles de baja, rechazo reciente, reclamo y pausa comercial ya se aplicaron antes de redactar. Devuelve skip sólo si la instrucción del operador excluye expresamente a esta persona. No inventes exclusiones por probabilidad de compra, falta de historial, mensajes de atención o envíos fallidos. Un «no gracias» antiguo a una oferta puntual no es una baja permanente. La falta de respuesta a campañas antiguas NO es rechazo, baja, desinterés confirmado ni conversación pendiente: no la uses para devolver skip. Los mensajes salientes sin respuesta de al menos ${outreachDays} día(s) pueden recibir un reenganche prudente.
 Si la instrucción trae una tabla de precios, copia los totales exactamente de la tabla y calcula el ahorro como precio de 1 bandeja × cantidad − total. No mezcles tallas, colores ni cantidades de huevos.
-Ofertas: si la instrucción define ofertas concretas, llena "offers" con una entrada por producto (máximo 5, un solo precio por producto), sólo con lo que diga textualmente: product_id (exactamente uno de catalogoProductos), offer_price (entero, precio final por unidad en pesos), expires_at (YYYY-MM-DDTHH:mm en hora de Chile cuando se indica hora de cierre; YYYY-MM-DD sólo cuando vale hasta el fin del día) y cap_units (entero si hay tope de unidades, null si no hay tope). Conserva siempre la hora explícita: "hasta las 13:00" no es fin del día. Cada dato que no aparezca va en null: nunca lo inventes ni lo deduzcas. Si la instrucción no define ofertas, usa offers []. El mensaje menciona sólo las ofertas presentes en "offers".
+Ofertas: si la instrucción define ofertas concretas, llena "offers" con una entrada por producto (máximo 5, un solo precio por producto), sólo con lo que diga textualmente: product_id (exactamente uno de catalogoProductos), offer_price (entero, precio final por unidad en pesos), expires_at (YYYY-MM-DDTHH:mm en hora de Chile cuando se indica hora de cierre; YYYY-MM-DD sólo cuando vale hasta el fin del día), cap_units (entero si hay tope de unidades, null si no hay tope) y min_units (entero si hay compra mínima, null si no se indica). Conserva siempre la hora explícita: "hasta las 13:00" no es fin del día. Cada dato que no aparezca va en null: nunca lo inventes ni lo deduzcas. Si la instrucción no define ofertas, usa offers []. El mensaje menciona sólo las ofertas presentes en "offers".
 ${deliveryGuidance}
-Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. Si aparecen varios colores en una misma oferta, indica que pueden combinarse dentro del tope total de esa oferta. No agregues otras ofertas y devuelve offers [] porque Resel las vincula por separado.
+Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. Si hay compraMinima, menciona que el precio sólo aplica desde esa cantidad. Si aparecen varios colores en una misma oferta, indica que pueden combinarse. Si hay compra mínima o tope, aclara que se cuentan en total entre esos colores. No agregues otras ofertas y devuelve offers [] porque Resel las vincula por separado.
 ${withoutOffers ? 'Se quitaron las ofertas de este borrador. Omite promociones y precios promocionales aunque figuren en la instrucción del operador y devuelve offers [].' : ''}
 La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa fecha. No reveles cálculos de frecuencia, notas internas ni datos de terceros al cliente.`,
       messages: [{ role: 'user', content: JSON.stringify({
@@ -393,7 +397,7 @@ La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa f
           decision: { type: 'string', enum: ['draft', 'skip'] }, reason: { type: 'string' }, message: { type: 'string' },
           offers: { type: 'array', maxItems: MAX_OFFERS_PER_RECIPIENT, items: { type: 'object', additionalProperties: false, required: OFFER_KEYS, properties: {
             product_id: { type: ['string', 'null'] }, offer_price: { type: ['integer', 'null'] },
-            expires_at: { type: ['string', 'null'] }, cap_units: { type: ['integer', 'null'] },
+            expires_at: { type: ['string', 'null'] }, cap_units: { type: ['integer', 'null'] }, min_units: { type: ['integer', 'null'] },
           } } },
         },
       } }],

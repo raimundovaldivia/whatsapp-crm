@@ -3496,7 +3496,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
         const pendingCampaigns = promotionContext?.templateName === keywordOffers.TEMPLATE ? []
           : await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => []);
         for (const pending of pendingCampaigns) {
-          if (pending.status !== 'sent' || campaignOffers.isExpiredOffer(pending) || Array.isArray(pending.scope?.product_ids)) continue;
+          if (pending.status !== 'sent' || campaignOffers.isExpiredOffer(pending)
+            || Array.isArray(pending.scope?.product_ids) || pending.scope?.min_units != null) continue;
           if (!priced.items.some(it => String(it.product_id) === String(pending.product_id))) continue;
           try { await campaignOffersStore.redeem(getPool(), orgId, pending.id, order.id); }
           catch (error) { console.warn('[Campaign offers] no se pudo canjear la oferta:', error.message); }

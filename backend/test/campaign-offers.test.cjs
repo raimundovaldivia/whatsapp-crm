@@ -151,3 +151,32 @@ test('las ofertas por colores comparten cupo y conservan el precio habitual del 
   const unlimited = offers.toPromotionContext({ ...group, scope: { ...scope, cap_units: null } }, now);
   assert.equal(pricing.priceItems(cart, products, unlimited).total, 33000 * 3);
 });
+
+test('la compra mínima admite combinar los colores de la oferta', () => {
+  const { priceItems } = require('../src/services/order-pricing');
+  const products = [
+    { id: '91', title: 'Huevos M blancos · Bandeja de 30', price: 8500 },
+    { id: '92', title: 'Huevos M cafés · Bandeja de 30', price: 8600 },
+    { id: '93', title: 'Huevos L blancos · Bandeja de 30', price: 9500 },
+  ];
+  const scope = { product_ids: ['91', '92'], min_units: 2, cap_units: 2 };
+  const offer = { ...complete, product_id: '91', scope, offer_price: 7000, margin_confirmed: true, id: 71, status: 'sent' };
+  const catalog = products.map(p => ({ ...p, product_id: p.id }));
+  const validate = scope => offers.validateOfferDraft({ ...offer, scope }, { catalog, now });
+  assert.equal(validate(scope).ok, true);
+  for (const minimum of [0, 1.5, '2', 3]) assert.equal(validate({ ...scope, min_units: minimum }).ok, false);
+  assert.equal(validate({ min_units: 2 }).ok, true);
+
+  const quote = (quantities, campaign = offer) => priceItems(
+    quantities.map(([index, quantity]) => ({ title: products[index].title, quantity })),
+    products, offers.toPromotionContext(campaign, now)
+  );
+  assert.equal(quote([[0, 1]]).total, 8500);
+  assert.equal(quote([[0, 1], [2, 1]]).total, 18000);
+  assert.equal(quote([[0, 1], [1, 1]]).total, 14000);
+  assert.equal(quote([[0, 1], [0, 1]]).total, 14000);
+  assert.equal(quote([[0, 1], [1, 2]]).total, 22600);
+  assert.equal(quote([[0, 1], [1, 1]], { ...offer, scope: { min_units: 2 } }).total, 17100);
+  assert.equal(quote([[0, 3]], { ...offer, scope: { min_units: 2 } }).total, 21000);
+  assert.equal(offers.applyOfferToItems([{ product_id: '91', quantity: 1 }], offer, null, now).applied, false);
+});
