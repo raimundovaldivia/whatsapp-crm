@@ -114,6 +114,43 @@
 
 .new-order-prepare { background: var(--order-surface); color: var(--order-text); border: 1px solid var(--order-strong); }
 .new-order-search { margin-bottom: 12px; }
+.new-order-product-views {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 12px;
+  border: 1px solid var(--order-line);
+  border-radius: 10px;
+  background: var(--order-surface);
+}
+.new-order-product-views button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--order-muted);
+  font: inherit;
+  font-size: 13px;
+}
+.new-order-product-views button[aria-pressed="true"] {
+  border-color: var(--order-strong);
+  background: var(--order-panel);
+  color: var(--order-text);
+  font-weight: 650;
+}
+.new-order-history { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.new-order-history > li { padding: 10px 12px; border: 1px solid var(--order-line); border-radius: 10px; }
+.new-order-history-order { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; font-size: 12px; }
+.new-order-history-order time { color: var(--order-muted); }
+.new-order-history-items { display: grid; gap: 6px; margin: 8px 0 0; padding: 8px 0 0; list-style: none; border-top: 1px solid var(--order-line); }
+.new-order-history-items li { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.new-order-history-items li span + span { flex: none; color: var(--order-muted); font-variant-numeric: tabular-nums; }
+.new-order-history-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--order-error); font-size: 13px; }
 .new-order-product-list { display: grid; gap: 6px; }
 .new-order-product {
   display: flex;
@@ -186,7 +223,7 @@
   .new-order-body { display: block; overflow: auto; overscroll-behavior: contain; }
   .new-order-catalog, .new-order-delivery { padding: 14px; overflow: visible; }
   .new-order-delivery { border-left: 0; border-top: 1px solid var(--order-line); }
-  .new-order-product-list { max-height: min(36dvh, 280px); overflow: auto; scrollbar-gutter: stable; }
+  .new-order-product-list, .new-order-history { max-height: min(36dvh, 280px); overflow: auto; scrollbar-gutter: stable; }
   .new-order-product { gap: 8px; }
   .new-order-quantity button { width: 32px; height: 36px; }
   .new-order-total { flex-direction: column; }
