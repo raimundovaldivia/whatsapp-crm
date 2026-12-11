@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { load, handler, response, noop } = require('./helpers.cjs');
+const { addDays, todayISOChile } = require('../src/services/business-date');
 
 const conversation = { id: 8, phone_number: '56900000000', whatsapp_channel_id: 4, contact_name: 'Cliente de prueba' };
 const channel = { id: 4, provider: 'evolution' };
@@ -34,18 +35,19 @@ function setup(t, { queued = null, send = () => ({ key: { id: 'wa42' } }), save 
     }),
   });
   router.setSocketIO(io);
-  async function submit(body = {}) {
+  async function submit(body = {}, code = 200) {
     const res = response();
     await handler(router, 'post', '/8/orders')({
       orgId: 3, userId: 6, params: { id: '8' }, body: { items: [item], ...body },
     }, res);
-    assert.equal(res.code, 200);
+    assert.equal(res.code, code);
+    if (code !== 200) return res.body;
     assert.equal(res.body.success, true);
     assert.equal(res.body.order, order);
     assert.equal(create.mock.callCount(), 1);
     return res.body;
   }
-  return { submit, defer, transport, saveMessage, emit, io };
+  return { submit, create, defer, transport, saveMessage, emit, io };
 }
 
 test('pedido del chat: envía un resumen por el WhatsApp del chat y publica el mensaje confirmado', async t => {
@@ -110,6 +112,48 @@ test('pedido sin resumen: omite la cola y el envío', async t => {
   await submit({ sendSummary: false });
   assert.equal(defer.mock.callCount(), 0);
   assert.equal(transport.mock.callCount(), 0);
+});
+
+test('la fecha programada se guarda al crear el pedido y se añade al resumen del chat', async t => {
+  const deliveryDate = addDays(todayISOChile(), 3);
+  const { submit, create, transport } = setup(t);
+  await submit({ deliveryDate });
+  assert.equal(create.mock.calls[0].arguments[0].deliveryDate, deliveryDate);
+  const formattedDate = new Date(`${deliveryDate}T12:00:00Z`).toLocaleDateString('es-CL', { dateStyle: 'long', timeZone: 'UTC' });
+  assert.ok(transport.mock.calls[0].arguments[1].includes(`Entrega programada para el ${formattedDate}.`));
+});
+
+test('una fecha pasada o inválida no crea un pedido', async t => {
+  const { submit, create, transport } = setup(t);
+  for (const deliveryDate of [addDays(todayISOChile(), -1), '2099-02-30']) {
+    assert.match((await submit({ deliveryDate }, 400)).error, /fecha de entrega válida/);
+  }
+  assert.equal(create.mock.callCount() + transport.mock.callCount(), 0);
+});
+
+test('preparar desde el chat excluye mensajes anteriores al último pedido guardado', async t => {
+  const messages = [
+    { id: 1, created_at: '2026-12-10T18:00:00Z' },
+    { id: 2, created_at: '2026-12-11T18:00:00Z' },
+  ];
+  const prepareFromChat = t.mock.fn(async () => ({ items: [] }));
+  const createOrder = t.mock.fn();
+  const router = load('src/routes/conversations.js', {
+    '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    './whatsapp-history-import': noop,
+    '../db/database': {
+      getConversationById: async () => conversation, getMessagesByConversation: async () => messages, createOrder,
+      getPool: () => ({ query: async () => ({ rows: [{ created_at: '2026-12-11T16:00:00Z' }] }) }),
+    },
+    '../services/order-product-catalog': { getOrderProductCatalog: async () => [item] },
+    '../services/manual-order-chat': { prepareFromChat },
+  });
+  const res = response();
+  await handler(router, 'post', '/8/orders/prepare-from-chat')({ orgId: 3, params: { id: '8' } }, res);
+  assert.equal(res.code, 200);
+  assert.equal(prepareFromChat.mock.calls[0].arguments[0].length, 1);
+  assert.equal(prepareFromChat.mock.calls[0].arguments[0][0].id, 2);
+  assert.equal(createOrder.mock.callCount(), 0);
 });
 
 test('WhatsApp rechaza el resumen: confirma el pedido y avisa sin registrar un envío exitoso', async t => {

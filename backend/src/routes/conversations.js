@@ -19,6 +19,7 @@ const { reconcilePendingMessages } = require('../services/message-status-recover
 const { isTrackableDestination, extractTrackingTokens } = require('../services/lead-journey');
 const { client: aiClient, modelFor, responseText } = require('../services/ai-provider');
 const inboundPolicy = require('../services/inbound-message-policy');
+const { todayISOChile } = require('../services/business-date');
 
 let io;
 function setSocketIO(socketIO) { io = socketIO; }
@@ -648,6 +649,29 @@ router.get('/:id/orders', async (req, res) => {
 const manualPricing = require('../services/manual-order-pricing');
 const campaignOffers = require('../services/campaign-offers');
 const campaignOffersStore = require('../services/campaign-offers-store');
+const { getOrderProductCatalog } = require('../services/order-product-catalog');
+
+router.post('/:id/orders/prepare-from-chat', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
+  try {
+    const conv = await db.getConversationById(Number(req.params.id), req.orgId);
+    if (!conv) return res.status(404).json({ error: 'Conversación no encontrada.' });
+    const pool = db.getPool();
+    const [messages, products, lastOrder] = await Promise.all([
+      db.getMessagesByConversation(conv.id, 40),
+      getOrderProductCatalog(pool, req.orgId, conv.phone_number),
+      pool.query(`SELECT created_at FROM orders WHERE conversation_id = $1 AND organization_id = $2
+        ORDER BY created_at DESC LIMIT 1`, [conv.id, req.orgId]),
+    ]);
+    const cutoff = lastOrder.rows[0]?.created_at;
+    const history = cutoff ? messages.filter(message => new Date(message.created_at) > new Date(cutoff)) : messages;
+    const { prepareFromChat } = require('../services/manual-order-chat');
+    const draft = await prepareFromChat(history, products);
+    res.json({ draft });
+  } catch (err) {
+    console.warn('[Conversations/prepareOrder]', err.code || err.name);
+    res.status(503).json({ error: 'No se pudo preparar la orden desde el chat. Puedes completar el formulario manualmente.' });
+  }
+});
 
 router.post('/:id/orders', async (req, res) => {
   let order;
@@ -657,8 +681,11 @@ router.post('/:id/orders', async (req, res) => {
     const conv   = await db.getConversationById(convId, req.orgId);
     if (!conv) return res.status(404).json({ success: false, error: 'Conversación no encontrada' });
 
-    const { items: rawItems = [], offerId = null, sendSummary = true, shippingAddress = {}, discount = 0, discountType = 'percent', note = '' } = req.body;
+    const { items: rawItems = [], offerId = null, sendSummary = true, shippingAddress = {}, discount = 0, discountType = 'percent', note = '', deliveryDate = null } = req.body;
     if (!rawItems.length) return res.status(400).json({ success: false, error: 'Agrega al menos un producto' });
+    if (deliveryDate !== null && (!validDate(deliveryDate) || deliveryDate < todayISOChile())) {
+      return res.status(400).json({ success: false, error: 'Selecciona una fecha de entrega válida desde hoy.' });
+    }
     if (typeof note !== 'string' || note.trim().length > 1000) {
       return res.status(400).json({ success: false, error: 'La nota del pedido no puede superar 1000 caracteres' });
     }
@@ -715,6 +742,7 @@ router.post('/:id/orders', async (req, res) => {
       shippingAddress: finalAddress,
       totalPrice,
       note: note.trim() || null,
+      deliveryDate,
     });
     for (const offer of offersToRedeem) {
       await campaignOffersStore.redeem(db.getPool(), req.orgId, offer.id, order.id)
@@ -723,7 +751,7 @@ router.post('/:id/orders', async (req, res) => {
 
     // Guardar mensaje de resumen en el chat y enviarlo al cliente
     if (sendSummary) {
-      const details = quote ? manualPricing.summary(quote) : (() => {
+      const itemDetails = quote ? manualPricing.summary(quote) : (() => {
         const lines = items.map(i => `• ${i.title} x${i.quantity || 1} — $${(parseFloat(i.price) * parseInt(i.quantity || 1)).toLocaleString('es-CL')}`);
         const discountLine = discountAmount > 0
           ? `\n_Descuento (${discountType === 'percent' ? `${discountNum}%` : `$${Math.round(discountAmount).toLocaleString('es-CL')}`}): -$${Math.round(discountAmount).toLocaleString('es-CL')}_`
@@ -732,6 +760,9 @@ router.post('/:id/orders', async (req, res) => {
           ? `\nSubtotal: $${subtotal.toLocaleString('es-CL')}` : '';
         return `${lines.join('\n')}${subtotalLine}${discountLine}\nTotal: $${totalPrice.toLocaleString('es-CL')}`;
       })();
+      const details = deliveryDate
+        ? `${itemDetails}\nEntrega programada para el ${new Date(`${deliveryDate}T12:00:00Z`).toLocaleDateString('es-CL', { dateStyle: 'long', timeZone: 'UTC' })}.`
+        : itemDetails;
       const wc = conv.whatsapp_channel_id
         ? await db.getWhatsappChannel(req.orgId, conv.whatsapp_channel_id)
         : await db.getWhatsappConfig(req.orgId);
@@ -741,7 +772,7 @@ router.post('/:id/orders', async (req, res) => {
       if (conv.whatsapp_channel_id && wc.provider === 'evolution' && !wc.assigned_user_id && await orderNotices.enabled(req.orgId)) {
         const notice = await orderNotices.send(req.orgId, { phone: conv.phone_number, customerName, orderName: `#DR-${order.id}` }, {
           kind: 'order_summary', details, respectSendingHours: true, chat: { conversation: conv, config: wc },
-          queueRef: { key: 'summary:' + order.id, summaryOrderId: order.id }, io,
+          queueRef: { key: 'summary:' + order.id, summaryOrderId: order.id, manualOrder: true, deliveryDate }, io,
         });
         return res.json({ success: true, order, queued: !!notice.queued });
       }
