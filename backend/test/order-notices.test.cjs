@@ -73,6 +73,29 @@ test('ningún identificador de redes sociales se transforma en un número de cli
   assert.equal(sends.length + requests.length, 0);
 });
 
+test('el resumen conserva el chat original aunque la tienda tenga otra línea predeterminada', async () => {
+  const queued = [];
+  const { notices } = fixture({ compose: () => 'Registramos tu pedido PEDIDO.', defer: input => queued.push(input) });
+  await notices.send(1, { phone: '56911112222', orderName: '#DR-42' }, {
+    kind: 'order_summary',
+    chat: { conversation: { id: 21 }, config: { id: 6, provider: 'evolution' } },
+  });
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].conversationId, 21);
+  assert.equal(queued[0].channelId, 6);
+});
+
+test('si falla la redacción, el resumen del chat usa los datos del pedido guardado', async () => {
+  const { notices } = fixture({ compose: () => { throw new Error('IA no disponible'); } });
+  const result = await notices.send(1, { phone: '56911112222', orderName: '#DR-42' }, {
+    kind: 'order_summary', details: 'Total: $14.000',
+    chat: { conversation: { id: 21 }, config: { id: 6, provider: 'evolution' } },
+  });
+  assert.equal(result.conversationId, 21);
+  assert.match(result.text, /pedido #DR-42/);
+  assert.match(result.text, /Total: \$14\.000/);
+});
+
 async function noticeDatabase(t) {
   const { PGlite } = require('@electric-sql/pglite');
   const engine = new PGlite();

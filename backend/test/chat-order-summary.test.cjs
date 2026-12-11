@@ -7,7 +7,8 @@ const channel = { id: 4, provider: 'evolution' };
 const item = { productId: 2, title: 'Bandeja', price: 3000, quantity: 2 };
 const order = { id: 42 };
 
-function setup(t, { queued = null, send = () => ({ key: { id: 'wa42' } }), save = message => message } = {}) {
+function setup(t, { queued = null, send = () => ({ key: { id: 'wa42' } }), save = message => message,
+  chatChannel = channel, orderNotices } = {}) {
   const create = t.mock.fn(async () => order);
   const defer = t.mock.fn(async () => queued);
   const transport = t.mock.fn(send);
@@ -16,16 +17,18 @@ function setup(t, { queued = null, send = () => ({ key: { id: 'wa42' } }), save 
   const io = { to: room => { assert.equal(room, 'org_3'); return { emit }; } };
   const router = load('src/routes/conversations.js', {
     '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    './whatsapp-history-import': noop,
     '../db/database': {
       getPool: () => ({}),
       getConversationById: async () => conversation, getContact: async () => null,
       getWhatsappChannel: async (orgId, channelId) => {
         assert.deepEqual([orgId, channelId], [3, channel.id]);
-        return channel;
+        return chatChannel;
       },
       createOrder: create, saveMessage, updateConversationLastMessage: async () => {},
     },
     '../services/outbound-message-queue': { deferOutsideHours: defer },
+    ...(orderNotices && { '../services/order-notices': orderNotices }),
     '../services/whatsapp-provider': load('src/services/whatsapp-provider.js', {
       './evolution-whatsapp': { sendTextMessage: transport },
     }),
@@ -76,6 +79,30 @@ test('pedido fuera de horario: programa un solo resumen para el canal del chat',
   assert.match(input.text, /Pedido #DR-42/);
   assert.equal(transport.mock.callCount(), 0);
   assert.equal(saveMessage.mock.callCount(), 0);
+});
+
+test('el aviso transaccional recibe el canal y la conversación donde se creó el pedido', async t => {
+  const sendNotice = t.mock.fn(async () => ({ queued: true }));
+  const { submit, defer, transport } = setup(t, { orderNotices: { enabled: async () => true, send: sendNotice } });
+  assert.equal((await submit()).queued, true);
+  assert.equal(sendNotice.mock.callCount(), 1);
+  const [orgId, recipient, options] = sendNotice.mock.calls[0].arguments;
+  assert.equal(orgId, 3);
+  assert.equal(recipient.phone, conversation.phone_number);
+  assert.equal(options.chat.conversation, conversation);
+  assert.equal(options.chat.config, channel);
+  assert.equal(options.queueRef.key, 'summary:42');
+  assert.equal(options.respectSendingHours, true);
+  assert.match(options.details, /Total: \$6\.000/);
+  assert.equal(defer.mock.callCount() + transport.mock.callCount(), 0);
+});
+
+test('si falta la línea del chat, el pedido se guarda y se informa que el resumen sigue pendiente', async t => {
+  const sendNotice = t.mock.fn();
+  const { submit, defer, transport } = setup(t, { chatChannel: null,
+    orderNotices: { enabled: async () => true, send: sendNotice } });
+  assert.match((await submit()).summaryWarning, /canal de WhatsApp de este chat/);
+  assert.equal(sendNotice.mock.callCount() + defer.mock.callCount() + transport.mock.callCount(), 0);
 });
 
 test('pedido sin resumen: omite la cola y el envío', async t => {

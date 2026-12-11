@@ -995,6 +995,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   // ── Order modal handlers ────────────────────────────────────────
   const openOrderModal = async () => {
     setShowOrderModal(true);
+    setSendSummary(true);
     setEditingOrderProduct(null);
     setOrderItems({});
     setOrderProductSearch('');
@@ -2465,7 +2466,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
 
               <label style={{ display:'flex', alignItems:'center', gap:'8px', marginBottom:'12px', cursor:'pointer', fontSize:'13px', color:colors.textSecondary }}>
                 <input type="checkbox" checked={sendSummary} onChange={e => setSendSummary(e.target.checked)} />
-                Enviar resumen por WhatsApp al cliente
+                Enviar resumen por el WhatsApp de este chat
               </label>
               {orderError && <div style={{ color:colors.red, fontSize:'12px', marginBottom:'8px' }}>{orderError}</div>}
               <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between' }}>

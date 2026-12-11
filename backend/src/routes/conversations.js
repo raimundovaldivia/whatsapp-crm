@@ -732,16 +732,21 @@ router.post('/:id/orders', async (req, res) => {
           ? `\nSubtotal: $${subtotal.toLocaleString('es-CL')}` : '';
         return `${lines.join('\n')}${subtotalLine}${discountLine}\nTotal: $${totalPrice.toLocaleString('es-CL')}`;
       })();
+      const wc = conv.whatsapp_channel_id
+        ? await db.getWhatsappChannel(req.orgId, conv.whatsapp_channel_id)
+        : await db.getWhatsappConfig(req.orgId);
+      if (!wc) return res.json({ success: true, order, summaryWarning: 'El canal de WhatsApp de este chat no está disponible para enviar el resumen.' });
+
       const orderNotices = require('../services/order-notices');
-      if (await orderNotices.enabled(req.orgId)) {
-        const notice = await orderNotices.send(req.orgId, { phone: order.customer_phone || conv.phone_number, customerName, orderName: `#DR-${order.id}` },
-          { kind: 'order_summary', details, respectSendingHours: true, queueRef: { key: 'summary:' + order.id, summaryOrderId: order.id }, io });
+      if (conv.whatsapp_channel_id && wc.provider === 'evolution' && !wc.assigned_user_id && await orderNotices.enabled(req.orgId)) {
+        const notice = await orderNotices.send(req.orgId, { phone: conv.phone_number, customerName, orderName: `#DR-${order.id}` }, {
+          kind: 'order_summary', details, respectSendingHours: true, chat: { conversation: conv, config: wc },
+          queueRef: { key: 'summary:' + order.id, summaryOrderId: order.id }, io,
+        });
         return res.json({ success: true, order, queued: !!notice.queued });
       }
       const summary = `🛒 *Pedido #DR-${order.id} generado*\n\n${details}\n\nTe contactaremos para coordinar la entrega y el pago.`;
 
-      const wc = await outboundConfig(req.orgId, conv);
-      if (!wc) return res.json({ success: true, order, summaryWarning: 'Falta configurar WhatsApp para enviar el resumen.' });
       const queued = await require('../services/outbound-message-queue').deferOutsideHours({
         orgId: req.orgId, conversationId: convId, text: summary, sentBy: 'human', createdBy: req.userId,
         sendingProvider: wc.provider || 'meta', io,
