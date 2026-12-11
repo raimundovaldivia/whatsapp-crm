@@ -157,3 +157,43 @@ test('a route from another organization cannot be inspected or reoptimized', asy
     await f.engine.close();
   }
 });
+
+test('an owner can move a draft stop pin and reoptimize using the saved point', async () => {
+  const f = await fixture();
+  try {
+    const address = { address: 'Dirección de prueba 2', city: 'La Serena', address2: 'Casa 4' };
+    await f.query("UPDATE delivery_routes SET status = 'draft', stop_statuses = '{}'::jsonb WHERE id = 41");
+    await f.query("INSERT INTO conversations(id, organization_id, phone_number) VALUES (20, 1, '56900000000')");
+    await f.query("INSERT INTO orders(id, conversation_id, organization_id, items, shipping_address) VALUES (2, 20, 1, '[]', $1)",
+      [JSON.stringify(address)]);
+
+    const update = handler(f.router, 'patch', '/routes/41/stops/address');
+    const req = { params: { id: '41' }, orgId: 1, userId: 1, body: { stopKey: 'bot_2', coordinates: '-29.93, -71.27' } };
+    const driver = response();
+    await update({ ...req, role: 'repartidor' }, driver);
+    assert.equal(driver.code, 409, JSON.stringify(driver.body));
+
+    const owner = response();
+    await update({ ...req, role: 'owner' }, owner);
+    assert.equal(owner.code, 200, JSON.stringify(owner.body));
+    assert.equal(owner.body.stop.fullAddress, 'Dirección de prueba 2, La Serena');
+    const point = { lat: -29.93, lng: -71.27 };
+    const order = (await f.query('SELECT shipping_address, manual_delivery_point FROM orders WHERE id = 2')).rows[0];
+    assert.deepEqual(JSON.parse(order.shipping_address), address);
+    assert.deepEqual(order.manual_delivery_point, point);
+    const saved = (await f.query('SELECT orders, optimized_route, maps_url FROM delivery_routes WHERE id = 41')).rows[0];
+    assert.equal(saved.maps_url, null);
+    for (const stops of [saved.orders, saved.optimized_route]) {
+      const stop = stops.find(item => String(item.id) === '2');
+      assert.equal(stop.manualLocation, true);
+      assert.equal(stop.lat, point.lat);
+      assert.equal(stop.lng, point.lng);
+    }
+
+    const optimized = await reoptimize(f);
+    assert.equal(optimized.code, 200, JSON.stringify(optimized.body));
+    assert.match(optimized.body.route.maps_url, /-29\.93%2C-71\.27/);
+  } finally {
+    await f.engine.close();
+  }
+});
