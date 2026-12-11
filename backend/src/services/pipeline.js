@@ -549,6 +549,11 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     : null;
 
   let currentState = conversation.pipeline_state || 'exploring';
+  const eggWeightReply = previousXlContext.enabled && postSaleResolution.eggWeightReply(userMessage, history);
+  if (eggWeightReply) {
+    L.step('egg_weight_question', 'peso individual por calibre');
+    return { response: eggWeightReply, agentType: 'sales', newState: currentState };
+  }
   let orderDraft = await db.getOrderDraft(conversationId);
   if (['facebook', 'instagram'].includes(conversation.source_channel)) {
     orderDraft = { ...(orderDraft || {}), requires_customer_phone: true };
@@ -1213,7 +1218,7 @@ Reglas estrictas:
       return { response: answer.response, agentType: 'sales', newState: answer.close ? 'exploring' : currentState };
     }
   }
-  const storeCustomPrompt = [dateSection, closingSection, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, deliverySection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, currentSalesState].filter(Boolean).join('\n\n---\n\n');
+  const storeCustomPrompt = [dateSection, closingSection, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, deliverySection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
   orderCtx.storeContext = storeCustomPrompt;
   if (newEggBoxes) orderCtx.storeContext += '\n\n' + eggBoxTransition.GUIDANCE;
 
