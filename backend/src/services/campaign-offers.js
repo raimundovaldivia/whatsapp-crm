@@ -17,6 +17,9 @@
  *    para completarlos manualmente en la app.
  */
 
+const campaignShipping = require('./campaign-shipping');
+const { isPurchasedEggTray } = require('./quantity-pricing');
+
 const REQUIRED_FIELDS = ['product_id', 'offer_price', 'expires_at', 'scope', 'recipients'];
 
 // Dates without an offset are business dates/times in Chile, never server-local
@@ -71,7 +74,10 @@ function eggOfferVariant(title) {
 }
 
 function validateScope(scope) {
-  const { min_units: minimum, cap_units: cap } = scope || {};
+  const { min_units: minimum, cap_units: cap, shipping } = scope || {};
+  if (shipping != null && !campaignShipping.parse(shipping)) {
+    return 'El despacho de campaña requiere un costo válido y un mínimo de 2 bandejas para despacho gratis';
+  }
   if (minimum != null && (!Number.isSafeInteger(minimum) || minimum < 1)) {
     return 'La compra mínima debe ser un entero mayor que cero';
   }
@@ -87,7 +93,7 @@ function validateScope(scope) {
     return null;
   }
   if (scope === 'all_units') return null;
-  if ((Number.isSafeInteger(cap) && cap > 0) || (cap == null && minimum != null)) return null;
+  if ((Number.isSafeInteger(cap) && cap > 0) || (cap == null && (minimum != null || shipping != null))) return null;
   return 'Indica un mínimo o un tope válido para la oferta';
 }
 
@@ -113,6 +119,9 @@ function validateOfferDraft(fields = {}, { catalog = [], now = new Date() } = {}
       && (!grouped || p.stock == null || Number(p.stock) === -1 || Number(p.stock) > 0)));
     if (!matches.length || matches.some(p => !p)) errors.push(grouped ? 'Cada producto de la oferta debe estar disponible' : 'product_id debe corresponder a exactamente un producto disponible');
     else {
+      if (fields.scope?.shipping != null && matches.some(p => !isPurchasedEggTray({ title: p.title, quantity: 1 }))) {
+        errors.push('El despacho de campaña solo admite ofertas de bandejas de huevos');
+      }
       if (grouped) {
         const variants = matches.map(p => eggOfferVariant(p.title));
         const format = v => [v[1], v[3], v[4]].join(':');
@@ -237,7 +246,8 @@ function toPromotionContext(offer, now = new Date()) {
   const price = Number(offer.offer_price);
   const cap = offer.scope && typeof offer.scope === 'object' ? offer.scope.cap_units : null;
   const minimum = offer.scope?.min_units ?? null;
-  const useGroupPricing = grouped || minimum != null;
+  const shipping = campaignShipping.parse(offer.scope?.shipping);
+  const useGroupPricing = grouped || minimum != null || shipping != null;
   const quantities = {};
   if (cap && !useGroupPricing) for (let q = 1; q <= cap; q += 1) quantities[String(q)] = price * q;
   const expiresAt = toDate(offer.expires_at)?.toISOString() || null;
@@ -245,6 +255,9 @@ function toPromotionContext(offer, now = new Date()) {
   return {
     templateName: 'oferta_personal_campana',
     offerId: offer.id ?? null,
+    ...(active && shipping && offer.id != null ? {
+      campaignShippingOffers: [{ offerId: offer.id, messageId: offer.message_id, rule: shipping }],
+    } : {}),
     body: '',
     offers: ids.map(key => ({ units: null, quantity: cap || null, descriptor: key,
       label: offer.product_titles?.[key] || offer.product_title || key, price, named: true, direct: true,
@@ -283,6 +296,7 @@ function toPromotionContextMany(offers, now = new Date()) {
     ...contexts[0],
     offerId: null,
     offerIds: contexts.map(c => c.offerId),
+    campaignShippingOffers: contexts.flatMap(c => c.campaignShippingOffers ?? []),
     offers: contexts.flatMap(c => c.offers),
     specialPrices: Object.assign({}, ...contexts.map(c => c.specialPrices)),
     active: contexts.some(c => c.active),

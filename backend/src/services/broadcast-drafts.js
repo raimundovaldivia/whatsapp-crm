@@ -156,6 +156,8 @@ async function customerContext(orgId, phone, audienceType, today, outreachDays, 
   } };
 }
 
+const campaignShipping = require('./campaign-shipping');
+
 const OFFER_KEYS = ['product_id', 'offer_price', 'expires_at', 'cap_units', 'min_units'];
 const MAX_OFFERS_PER_RECIPIENT = 5;
 
@@ -332,8 +334,12 @@ async function generateDrafts(orgId, body, aiClient, { withoutOffers = false } =
   const outreachDays = recentOutreachDays(outreachSetting);
   const salesClosing = require('./sales-closing');
   const sameDayOpen = salesClosing.sameDayPolicy({ cutoffTime: '13:00' }).orderOpen;
-  const deliveryGuidance = !repurchaseMode && organization?.slug === require('./xl-welcome-pricing').STORE_SLUG
-    ? `Cuando ofrezcas bandejas de huevos, incluye despacho gratis automáticamente desde una bandeja, dentro de la cobertura en La Serena y Coquimbo. ${sameDayOpen ? 'Si ofreces despacho para hoy, indica que se debe confirmar hasta las 13:00 hora de Chile y está sujeto a cupo.' : 'El despacho para hoy está cerrado. Ofrece coordinar el próximo reparto disponible sin prometer una fecha.'}`
+  const usesDiezRiosDelivery = !repurchaseMode && organization?.slug === require('./xl-welcome-pricing').STORE_SLUG;
+  const deliveryTiming = sameDayOpen
+    ? 'Si ofreces despacho para hoy, indica que se debe confirmar hasta las 13:00 hora de Chile y está sujeto a cupo.'
+    : 'El despacho para hoy está cerrado. Ofrece coordinar el próximo reparto disponible sin prometer una fecha.';
+  const deliveryGuidance = usesDiezRiosDelivery
+    ? `Cuando ofrezcas bandejas de huevos, incluye despacho gratis automáticamente desde una bandeja, dentro de la cobertura en La Serena y Coquimbo. ${deliveryTiming}`
     : '';
   const catalog = products.map(p => ({
     product_id: String(p.id), title: text(p.title, 120), available: !p.deprecated_at, stock: p.stock,
@@ -362,6 +368,7 @@ async function generateDrafts(orgId, body, aiClient, { withoutOffers = false } =
     if (campaignOffers.length && !customerOffers.length) {
       return { phone, name: customer.name, decision: 'skip', reasonCode: 'offer_audience', reason: 'La campaña no tiene una oferta para este tipo de cliente.' };
     }
+    const shipping = customerOffers.map(({ fields }) => campaignShipping.parse(fields.scope?.shipping)).find(Boolean);
     const offerTerms = customerOffers.map(({ fields }) => ({
       producto: offerProductIds(fields).map(id => customerProducts.get(id)).join(' / '),
       precioPorUnidad: fields.offer_price, venceHoraChile: fields.expires_at, topePorCliente: fields.scope?.cap_units ?? null,
@@ -382,7 +389,8 @@ Incluye los complementos que pida el operador, con preferencia conocida si exist
 Cuando falte un dato del cliente, usa el valor por defecto que indique la instrucción; no devuelvas skip por datos opcionales faltantes. Los controles de baja, rechazo reciente, reclamo y pausa comercial ya se aplicaron antes de redactar. Devuelve skip sólo si la instrucción del operador excluye expresamente a esta persona. No inventes exclusiones por probabilidad de compra, falta de historial, mensajes de atención o envíos fallidos. Un «no gracias» antiguo a una oferta puntual no es una baja permanente. La falta de respuesta a campañas antiguas NO es rechazo, baja, desinterés confirmado ni conversación pendiente: no la uses para devolver skip. Los mensajes salientes sin respuesta de al menos ${outreachDays} día(s) pueden recibir un reenganche prudente.
 Si la instrucción trae una tabla de precios, copia los totales exactamente de la tabla y calcula el ahorro como precio de 1 bandeja × cantidad − total. No mezcles tallas, colores ni cantidades de huevos.
 Ofertas: si la instrucción define ofertas concretas, llena "offers" con una entrada por producto (máximo 5, un solo precio por producto), sólo con lo que diga textualmente: product_id (exactamente uno de catalogoProductos), offer_price (entero, precio final por unidad en pesos), expires_at (YYYY-MM-DDTHH:mm en hora de Chile cuando se indica hora de cierre; YYYY-MM-DD sólo cuando vale hasta el fin del día), cap_units (entero si hay tope de unidades, null si no hay tope) y min_units (entero si hay compra mínima, null si no se indica). Conserva siempre la hora explícita: "hasta las 13:00" no es fin del día. Cada dato que no aparezca va en null: nunca lo inventes ni lo deduzcas. Si la instrucción no define ofertas, usa offers []. El mensaje menciona sólo las ofertas presentes en "offers".
-${deliveryGuidance}
+${shipping ? [campaignShipping.terms(shipping), usesDiezRiosDelivery && deliveryTiming].filter(Boolean).join(' ') : deliveryGuidance}
+${shipping ? 'Menciona la condición de despacho junto al precio. El despacho configurado prevalece sobre la instrucción y las reglas generales del catálogo.' : ''}
 Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. Si hay compraMinima, menciona que el precio sólo aplica desde esa cantidad. Si aparecen varios colores en una misma oferta, indica que pueden combinarse. Si hay compra mínima o tope, aclara que se cuentan en total entre esos colores. No agregues otras ofertas y devuelve offers [] porque Resel las vincula por separado.
 ${withoutOffers ? 'Se quitaron las ofertas de este borrador. Omite promociones y precios promocionales aunque figuren en la instrucción del operador y devuelve offers [].' : ''}
 La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa fecha. No reveles cálculos de frecuencia, notas internas ni datos de terceros al cliente.`,

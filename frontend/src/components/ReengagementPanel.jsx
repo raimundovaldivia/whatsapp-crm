@@ -1317,11 +1317,12 @@ function CampaignOfferFields({ offer, number, products, excludedProducts, disabl
   const groupIds = offer.scope?.product_ids;
   const minimum = offer.scope?.min_units ?? null;
   const makeScope = (ids, limit, min) => {
-    if (!ids && limit == null && min == null) return 'all_units';
+    if (!ids && limit == null && min == null && !offer.scope?.shipping) return 'all_units';
     return {
       ...(ids ? { product_ids: ids } : {}),
       ...(limit != null ? { cap_units: limit } : {}),
       ...(min != null ? { min_units: min } : {}),
+      ...(offer.scope?.shipping ? { shipping: offer.scope.shipping } : {}),
     };
   };
   const productValue = groupIds ? `grupo:${groupIds.join(',')}` : offer.product_id || '';
@@ -1373,6 +1374,9 @@ function CampaignOfferFields({ offer, number, products, excludedProducts, disabl
         </label>
       </div>
       {groupIds && <p className="campaign-offer-note">Puedes combinar colores. El mínimo y el tope cuentan entre todos.</p>}
+      {offer.scope?.shipping && <p className="campaign-offer-note">
+        {offer.scope.shipping.city} · Despacho ${offer.scope.shipping.fee.toLocaleString('es-CL')} · Gratis desde {offer.scope.shipping.free_from_units} bandejas de la campaña
+      </p>}
       {invalidMinimum && <p className="campaign-offer-error" role="status">La compra mínima debe ser igual o menor al tope.</p>}
     </div>
   );
@@ -1437,6 +1441,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [manualReplies, setManualReplies] = useState(false);
   const [directInstruction, setDirectInstruction] = useState(frequencyAudience ? 'Redacta un seguimiento breve y cercano para consultar si necesita reponer su pedido. Usa su historial sin afirmar que ya se le acabó el producto ni inventar precios, descuentos, disponibilidad o fechas de entrega.' : '');
   const [campaignOffers, setCampaignOffers] = useState([]);
+  const [campaignShippingEnabled, setCampaignShippingEnabled] = useState(false);
+  const [campaignDeliveryFee, setCampaignDeliveryFee] = useState('1500');
+  const [campaignFreeFrom, setCampaignFreeFrom] = useState('2');
   const [drafting, setDrafting] = useState(false);
   const [draftProgress, setDraftProgress] = useState({ done: 0, total: 0 });
   const [draftReport, setDraftReport] = useState(null);
@@ -2379,6 +2386,20 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   async function prepareInstructionReview() {
+    const offerShipping = canConfigureOffers && campaignShippingEnabled;
+    const fee = Number(campaignDeliveryFee);
+    const freeFrom = Number(campaignFreeFrom);
+    if (offerShipping && (!campaignOffers.length || campaignDeliveryFee === '' || !Number.isSafeInteger(fee) || fee < 0 || !Number.isSafeInteger(freeFrom) || freeFrom < 2)) {
+      showToast('Agrega las ofertas y define un costo válido y un mínimo de 2 bandejas para despacho gratis.', 'error');
+      return;
+    }
+    const offersForDrafts = offerShipping ? campaignOffers.map(offer => ({
+      ...offer,
+      scope: {
+        ...(typeof offer.scope === 'object' ? offer.scope : {}),
+        shipping: { city: 'La Serena y Coquimbo', fee, free_from_units: freeFrom },
+      },
+    })) : campaignOffers;
     if (campaignOffers.length && (offerProductsLoading || campaignOffers.some(offer =>
       !offer.product_id || !offerProductIds(offer).every(id => campaignOfferProducts.some(product => String(product.id) === id))))) {
       showToast('Revisa que cada oferta tenga un producto disponible para el público seleccionado.', 'error');
@@ -2398,7 +2419,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       for (let i = 0; i < chosen.length; i += batchSize) {
         const phones = chosen.slice(i, i + batchSize).map(contact => contact.phone);
         const { data } = await api.post('/reengagement/generate', isFrequency ? frequencyDraftRequest(phones) : {
-          instruction, phones, audienceType, ...(canConfigureOffers ? { campaignOffers } : {}), ...(repurchase ? { contextSource: 'repurchase_ai' } : {}),
+          instruction, phones, audienceType, ...(canConfigureOffers ? { campaignOffers: offersForDrafts } : {}), ...(repurchase ? { contextSource: 'repurchase_ai' } : {}),
         }, { timeout: 180000 });
         if (run !== draftRunRef.current) return;
         drafts.push(...validateDraftBatch(data.drafts, phones));
@@ -3226,6 +3247,26 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 onClick={() => setCampaignOffers(current => [...current, { product_id: '', offer_price: null, expires_at: null, scope: 'all_units', margin_confirmed: false }])}>
                 <Plus size={16} aria-hidden="true" /> Agregar oferta
               </button>
+            </div>
+            <div className="campaign-offer-card">
+              <label className="campaign-offer-margin">
+                <input type="checkbox" checked={campaignShippingEnabled} onChange={event => setCampaignShippingEnabled(event.target.checked)} />
+                Despacho especial en La Serena y Coquimbo
+              </label>
+              {campaignShippingEnabled && <div className="campaign-offer-fields">
+                <div className="campaign-offer-grid">
+                  <label className="campaign-offer-field">
+                    <span>Costo por pedido ($)</span>
+                    <input type="number" min="0" step="1" value={campaignDeliveryFee} onChange={event => setCampaignDeliveryFee(event.target.value)} />
+                  </label>
+                  <label className="campaign-offer-field">
+                    <span>Despacho gratis desde</span>
+                    <input type="number" min="2" step="1" value={campaignFreeFrom} onChange={event => setCampaignFreeFrom(event.target.value)} />
+                    <small>Bandejas de esta campaña</small>
+                  </label>
+                </div>
+                <p className="campaign-offer-note">Se suman las bandejas promocionadas de distintos calibres y colores. Aplica dentro de la cobertura de ambas comunas.</p>
+              </div>}
             </div>
             {offerProductsLoading && <p className="campaign-offer-note" role="status">Cargando productos.</p>}
             {offerProductsError && <p className="campaign-offer-error" role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}

@@ -112,7 +112,7 @@ async function redeemGroups(client, orgId, conversationId, orderId, items) {
     const lines = groupedItems.filter(item => String(item.campaign_group_id) === id);
     const units = lines.reduce((sum, item) => sum + Number(item.quantity), 0);
     const members = offer && rules.offerProductIds(offer);
-    if (!offer || offer.status !== 'sent' || (!Array.isArray(offer.scope?.product_ids) && offer.scope?.min_units == null)
+    if (!offer || offer.status !== 'sent' || (!Array.isArray(offer.scope?.product_ids) && offer.scope?.min_units == null && !offer.scope?.shipping)
       || units < (offer.scope.min_units ?? 1)
       || (offer.scope.cap_units != null && units > offer.scope.cap_units)
       || lines.some(item => !members.includes(String(item.product_id)) || Number(item.price) !== Number(offer.offer_price))) {
