@@ -709,7 +709,8 @@ function optionText(promotion) {
 function selectedOffer(message, promotion) {
   if (!promotion?.active || !Array.isArray(promotion.offers)) return null;
   // Keyword offers are unit prices. A number is never a bundle or a line total.
-  if (promotion.templateName === keywordOffers.TEMPLATE) return null;
+  if (promotion.templateName === keywordOffers.TEMPLATE
+      || promotion.templateName === require('./campaign-offers').TEMPLATE) return null;
   const text = norm(message);
   if (!text) return null;
   const numberedChoice = text.match(/^(?:la\s+)?(?:opcion\s+)?(\d{1,2})$/iu);
@@ -835,6 +836,7 @@ function tieredGiftSizeReply(size) {
 }
 
 function choiceReply(promotion) {
+  if (promotion?.templateName === require('./campaign-offers').TEMPLATE) return priceReply(promotion);
   if (promotion?.templateName === keywordOffers.TEMPLATE) return keywordOffers.reply(promotion);
   if (promotion?.oneHourTieredGift) return priceReply(promotion);
   const choices = (promotion?.offers || []).map((offer, index) =>
@@ -850,6 +852,14 @@ function isCurrentPriceQuestion(message) {
 }
 
 function priceReply(promotion) {
+  if (promotion?.templateName === require('./campaign-offers').TEMPLATE) {
+    const lines = promotion.offers.map(offer => {
+      const minimum = offer.minimumUnits > 1 ? ' desde ' + offer.minimumUnits + ' unidades' : '';
+      const cap = offer.sharedCap ? ' (máximo ' + offer.sharedCap + ' a ese precio)' : '';
+      return '- ' + offer.label + ': $' + Number(offer.price).toLocaleString('es-CL') + ' por unidad' + minimum + cap;
+    });
+    return [...lines, '', '¿Qué producto y cuántas unidades quieres?'].join('\n');
+  }
   if (promotion?.templateName === keywordOffers.TEMPLATE) return keywordOffers.reply(promotion);
   if (promotion?.oneHourTieredGift) {
     return 'Claro 😊 Tu regalo personal sirve tanto para bandejas XL como Jumbo:\n\n1 bandeja → $1.000 de descuento\n2 bandejas → $4.000 de descuento\n3 o más bandejas → $7.000 de descuento\n\nEs válido durante una hora desde el mensaje que te envié y no se acumula con otras promociones. ¿Cuántas bandejas quieres y prefieres XL o Jumbo?';
