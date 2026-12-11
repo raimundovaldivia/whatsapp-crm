@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateDraftBatch } from './broadcast-drafts.mjs';
+import { evolutionInstruction, recommendedEvolutionInstruction } from './evolution-instructions.mjs';
+import { validateDraftBatch, approvableDraftIndices } from './broadcast-drafts.mjs';
 import { summarizeDraftAudience, offerCatalog, offerProductsForAudience, offerExpiryInput, restoreDraftEntries, canApproveDrafts, setEntryOffers, setEntryOfferChecks, offersSnapshot } from './broadcast-drafts.mjs';
 
 test('draft batches account for each selected customer exactly once, including explicit exclusions', () => {
@@ -114,4 +115,34 @@ test('agrupa colores por calibre, presentación y cantidad, y conserva las opcio
   assert.deepEqual(duplicateOfferProducts({ item: { offers: [
     { product_id: '4', scope: { product_ids: ['4', '5', '6'], cap_units: 2 } }, { product_id: '5' },
   ] } }), ['5']);
+});
+
+
+test('la sugerencia de primera compra usa las ofertas y el despacho configurados', () => {
+  assert.equal(recommendedEvolutionInstruction('lead', false), 'first');
+  assert.equal(recommendedEvolutionInstruction('repeat', false), 'repeat');
+  assert.equal(recommendedEvolutionInstruction('lead', true), 'delivery');
+  const prompt = evolutionInstruction('first', {
+    segment: 'lead', audienceType: 'natural',
+    products: [{ id: 1, title: 'Huevos M – Bandeja de 30' }],
+    offers: [{ product_id: '1', offer_price: 5500, scope: { min_units: 1 } }],
+    shipping: { fee: '1500', freeFrom: '2' },
+  });
+  assert.match(prompt, /personas sin compras/);
+  assert.match(prompt, /Bandeja de 30 a \$5\.500 por unidad, desde 1 unidad/);
+  assert.match(prompt, /La Serena y Coquimbo.*\$1\.500.*gratis desde 2 bandejas/);
+  assert.doesNotMatch(evolutionInstruction('inquiry', {}), /\$1\.500/);
+});
+
+test('la aprobación en lote salta borradores incompletos y los que ya fueron aprobados', () => {
+  const entries = [
+    { item: { message: 'Hola Vecina' } },
+    { item: { message: 'Hola {{nombre}}' } },
+    { item: { message: 'Hola, revisa esta oferta' }, requireOffer: true },
+    { item: { message: '¿Te gustaría pedir?' } },
+  ];
+  const reviewed = new Set([0]);
+  assert.deepEqual(approvableDraftIndices(entries, reviewed), [3]);
+  assert.equal(canApproveDrafts({ entries }, new Set([0, 3])), false);
+  assert.equal(canApproveDrafts({ entries: [entries[0], entries[3]] }, new Set([0, 1])), true);
 });
