@@ -15,8 +15,8 @@ import { useTheme } from '../theme.js';
 import { matchesPurchaseAge, selectedAudience, purchaseAgeLabel, limitToMostRecent } from '../utils/broadcast-audience.mjs';
 import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, duplicateOfferProducts, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
 import { crmOrderLabel } from '../utils/order-reference.js';
-import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel } from '../utils/purchase-frequency.mjs';
-import { fromChileInput, formatChile } from '../utils/social-schedule.mjs';
+import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel, selectableFrequencyCustomers } from '../utils/purchase-frequency.mjs';
+import { fromChileInput, formatChile, toChileInput } from '../utils/social-schedule.mjs';
 
 function DraftAudienceSummary({ prepared, excluded = [] }) {
   const summary = summarizeDraftAudience(prepared, excluded);
@@ -1353,10 +1353,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [customPurchaseDays, setCustomPurchaseDays] = useState('45');
   const [audienceType, setAudienceType] = useState('all');
   const [includeActiveOrders, setIncludeActiveOrders] = useState(false);
+  const [purchaseDueToday, setPurchaseDueToday] = useState(null);
+  const allowActiveOrders = includeActiveOrders && !purchaseDueToday;
   const [activeOrderPhones, setActiveOrderPhones] = useState(null);
   const [activeOrdersError, setActiveOrdersError] = useState(false);
   const [activeOrdersRetry, setActiveOrdersRetry] = useState(0);
-  const checkingActiveOrders = !includeActiveOrders && activeOrderPhones === null;
+  const checkingActiveOrders = !allowActiveOrders && activeOrderPhones === null;
   const [audienceSegment, setAudienceSegment] = useState('all');
   const [promotionalPricing, setPromotionalPricing] = useState('all');
   const [promotionalPricingPhones, setPromotionalPricingPhones] = useState(null);
@@ -1603,7 +1605,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     setReviewedItems(new Set());
   }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, purchaseAge,
     customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders,
-    promotionalPricing, promotionalPricingPhones]);
+    promotionalPricing, promotionalPricingPhones, purchaseDueToday]);
 
   async function openContactOrders(event, contact) {
     event.stopPropagation();
@@ -1673,6 +1675,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   function contactMatchesPlan(contact, planAudience, productPhones = null, incidentPhones = null) {
+    if (!matchesPurchaseDueToday(contact)) return false;
     if (!matchesPromotionalPricing(contact)) return false;
     if (planAudience.type === 'natural' && contact.client_type === 'empresa') return false;
     if (planAudience.type === 'empresa' && contact.client_type !== 'empresa') return false;
@@ -1778,6 +1781,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   async function saveJourney(activate = false) {
+    if (!checkPurchaseDueDate()) return;
     if (!journeyName.trim()) { showToast('Ponle un nombre a la secuencia', 'error'); return; }
     if (!journeySteps.length || journeySteps.some(step => !step.templateName)) { showToast('Cada paso necesita un template', 'error'); return; }
     if (journeySteps.some(step => (step.variableModes || []).some(mode => typeof mode === 'object' && mode.mode === 'fixed' && !String(mode.value || '').trim()))) {
@@ -1792,6 +1796,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           purchaseAge, purchaseDays, audienceType, audienceSegment, promotionalPricing, product: productLabel || null,
           products: filterProducts.map(({ id, title }) => ({ id, title })),
           excludeCompanies: audienceType === 'natural', deliveryIncidentsOnly: !!deliveryPhones,
+          ...(purchaseDueToday ? { purchaseDueDate: purchaseDueToday.asOf } : {}),
           selectedCount: audience.length,
         },
         recipients: audience.map(contact => ({ phone: contact.phone, name: contact.name })),
@@ -2189,6 +2194,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   const purchaseDays = purchaseAge === 'custom' ? customPurchaseDays : purchaseAge;
+  const audienceLabel = frequencyAudience ? 'Clientes seleccionados por frecuencia de compra'
+    : purchaseDueToday ? 'Compra prevista hoy' : purchaseAgeLabel(purchaseDays);
   // Lista de números pegada a mano: solo esos números, y los que no están en contactos entran como leads.
   const listPhones = !frequencyAudience && phoneListText.trim()
     ? new Set(phoneListText.split(/[\s,;]+/).map(normPhone).filter(p => /^569\d{8}$/.test(p)))
@@ -2199,8 +2206,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     : [];
   const pool = listPhones ? [...contacts, ...listExtras] : contacts;
   const filtered = pool.filter(c => {
+    if (!matchesPurchaseDueToday(c)) return false;
     if (!matchesPromotionalPricing(c)) return false;
-    if (!includeActiveOrders && (!activeOrderPhones || activeOrderPhones.has(normPhone(c.phone)))) return false;
+    if (!allowActiveOrders && (!activeOrderPhones || activeOrderPhones.has(normPhone(c.phone)))) return false;
     if (listPhones && !listPhones.has(normPhone(c.phone))) return false;
     if (search) {
       const q = search.toLowerCase();
@@ -2246,6 +2254,34 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     const n = String(p || '').replace(/\D/g, '');
     if (/^9\d{8}$/.test(n)) return '56' + n;
     return n;
+  }
+
+  function matchesPurchaseDueToday(contact) {
+    return !purchaseDueToday || Boolean(!contact.opt_out && purchaseDueToday.phones?.has(normPhone(contact.phone)));
+  }
+
+  async function loadPurchaseDueToday() {
+    setPurchaseDueToday({ loading: true });
+    setPreviewIdx(0);
+    try {
+      const { data } = await api.get('/clientes/all', { params: { view: 'frequency' }, timeout: 60000 });
+      if (!data?.success || !data.asOf || !Array.isArray(data.customers)) throw new Error('Frecuencia de compra no disponible');
+      const phones = selectableFrequencyCustomers(data.customers)
+        .filter(customer => customer.nextPurchase === data.asOf)
+        .map(customer => normPhone(customer.phone));
+      setPurchaseDueToday({ asOf: data.asOf, phones: new Set(phones) });
+    } catch {
+      setPurchaseDueToday({ error: true });
+    }
+  }
+
+  function checkPurchaseDueDate() {
+    if (!purchaseDueToday || purchaseDueToday.asOf === toChileInput(Date.now()).slice(0, 10)) return true;
+    if (!purchaseDueToday.loading) {
+      showToast('Actualizando la compra prevista para hoy. Revisa la selección antes de continuar.', 'error');
+      loadPurchaseDueToday();
+    }
+    return false;
   }
 
   async function applyProducts(products) {
@@ -2350,7 +2386,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       setReviewPlan({ templateName: repurchase ? 'Recompra · Evolution' : isFrequency ? 'Seguimiento por frecuencia · Evolution' : 'Redacción individual · Evolution', entries,
         generationMode: 'instruction', instruction, excluded,
         sendingProvider: selectedMethod.provider, sendingChannelId: selectedMethod.channelId,
-        sendingLabel: selectedMethod.label, audienceLabel: frequencyAudience ? 'Clientes seleccionados por frecuencia de compra' : purchaseAgeLabel(purchaseDays),
+      sendingLabel: selectedMethod.label, audienceLabel,
         ...directPacing, manualReplies, testMode, testPhone: TEST_PHONE, createdAt: Date.now() });
     } catch (error) {
       if (run === draftRunRef.current) showToast(error.response?.data?.error || error.message || 'No se pudieron preparar los borradores. No se envió nada.', 'error');
@@ -2377,7 +2413,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       setReviewPlan({ templateName: 'Redacción individual · Evolution', entries,
         generationMode: 'instruction', instruction: directInstruction.trim() || 'Revisar los textos guardados y completar sus ofertas antes de autorizar.', excluded: [],
         sendingProvider: selectedMethod.provider, sendingChannelId: selectedMethod.channelId,
-        sendingLabel: selectedMethod.label, audienceLabel: frequencyAudience ? 'Clientes seleccionados por frecuencia de compra' : purchaseAgeLabel(purchaseDays),
+      sendingLabel: selectedMethod.label, audienceLabel,
         ...directPacing, manualReplies, testMode: false, testPhone: '', createdAt: Date.now() });
       showToast('Borradores recuperados. Completa las ofertas y revisa cada mensaje; no se ha enviado nada.');
     } catch (error) {
@@ -2390,6 +2426,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
   function prepareReview() {
     if (drafting) return;
+    if (!checkPurchaseDueDate()) return;
     if (loading || audienceError || checkingActiveOrders || checkingPromotionalPricing) { showToast('Espera a que se verifique la selección.', 'error'); return; }
     if (selectedCount > 5000) { showToast('Selecciona hasta 5.000 clientes por envío.', 'error'); return; }
     if (frequencyAudience && selectedMethod?.provider !== 'evolution') { showToast('Selecciona una conexión Evolution.', 'error'); return; }
@@ -2452,7 +2489,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       sendingProvider: selectedMethod.provider,
       sendingChannelId: selectedMethod.channelId,
       sendingLabel: selectedMethod.label,
-      audienceLabel: frequencyAudience ? 'Clientes seleccionados por frecuencia de compra' : purchaseAgeLabel(purchaseDays),
+      audienceLabel,
       ...directPacing,
       manualReplies: isDirect && manualReplies,
       testMode,
@@ -2487,6 +2524,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
   async function confirmSend() {
     if (!reviewPlan?.entries?.length || sendingRef.current) return;
+    if (!checkPurchaseDueDate()) return;
+    if (purchaseDueToday && reviewPlan.entries.some(({ item }) => !purchaseDueToday.phones.has(normPhone(item.originalPhone || item.phone)))) {
+      showToast('Revisa que los destinatarios tengan compra prevista hoy o desactiva el filtro.', 'error');
+      return;
+    }
     if (frequencyAudience && (reviewPlan.sendingProvider !== 'evolution' || reviewPlan.entries.some(entry =>
       !frequencyAudience.includes(entry.item.originalPhone || entry.item.phone)
       || (!reviewPlan.testMode && entry.item.phone !== (entry.item.originalPhone || entry.item.phone))))) {
@@ -2514,7 +2556,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         total: items.length,
         testMode: reviewPlan.testMode,
         testPhone: reviewPlan.testPhone || null,
-        includeActiveOrders,
+        includeActiveOrders: allowActiveOrders,
         sendingProvider: reviewPlan.sendingProvider,
         sendingChannelId: reviewPlan.sendingChannelId,
         pacingSettings: { intervalSeconds: Number(reviewPlan.intervalSeconds), batchSize: Number(reviewPlan.batchSize), batchPauseSeconds: Number(reviewPlan.batchPauseSeconds) },
@@ -2967,7 +3009,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         />
 
         <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <input type="checkbox" checked={includeActiveOrders} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+          <input type="checkbox" checked={allowActiveOrders} disabled={Boolean(purchaseDueToday) || sending || drafting || !!reviewPlan || journeyPlanning}
             onChange={event => { setIncludeActiveOrders(event.target.checked); setPreviewIdx(0); }} />
           Incluir clientes con pedidos vigentes
         </label>
@@ -3052,6 +3094,25 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         {purchaseAge !== 'all' && <span style={{ fontSize: 11, color: colors.textMuted }}>
           Sólo clientes con fecha de pedido registrada. Se envía únicamente a los seleccionados de este grupo.
         </span>}
+
+        <button type="button" aria-pressed={Boolean(purchaseDueToday)}
+          disabled={purchaseDueToday?.loading || sending || drafting || !!reviewPlan || journeyPlanning || journeyBusy}
+          onClick={() => {
+            if (purchaseDueToday) {
+              setPurchaseDueToday(null);
+              setPreviewIdx(0);
+            } else loadPurchaseDueToday();
+          }}
+          title="Próxima compra estimada para hoy según el historial, en hora de Chile. Excluye pedidos vigentes y contactos dados de baja."
+          style={{
+            padding: '6px 11px', borderRadius: 7, fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap',
+            border: `1px solid ${purchaseDueToday ? colors.green : colors.border}`,
+            backgroundColor: purchaseDueToday ? `${colors.green}18` : 'transparent',
+            color: purchaseDueToday ? colors.green : colors.textSecondary,
+          }}>
+          {purchaseDueToday?.loading ? 'Calculando compra prevista…' : 'Compra prevista hoy'}
+          {purchaseDueToday?.phones && !loading && !checkingActiveOrders && !checkingPromotionalPricing && ` (${filtered.length})`}
+        </button>
 
         <button onClick={toggleDeliveryAudience} disabled={deliveryBusy}
           title="Pedidos que salieron a ruta ayer y no quedaron entregados"
@@ -3598,13 +3659,17 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           <div role="alert" style={{ padding: '24px', textAlign: 'center', color: colors.textSecondary }}>
             No se pudieron verificar los precios promocionales. <button type="button" onClick={() => setPromotionalPricingRetry(value => value + 1)}>Reintentar</button>
           </div>
-        ) : loading || checkingActiveOrders || checkingPromotionalPricing ? (
+        ) : purchaseDueToday?.error ? (
+          <div role="alert" style={{ padding: '24px', textAlign: 'center', color: colors.textSecondary }}>
+            No se pudo calcular la compra prevista. <button type="button" onClick={loadPurchaseDueToday}>Reintentar</button>
+          </div>
+        ) : loading || checkingActiveOrders || checkingPromotionalPricing || purchaseDueToday?.loading ? (
           <div role="status" style={{ padding: '60px', textAlign: 'center', color: colors.textMuted }}>
-            {checkingActiveOrders ? 'Verificando pedidos vigentes…' : checkingPromotionalPricing ? 'Verificando precios promocionales…' : 'Cargando contactos…'}
+            {checkingActiveOrders ? 'Verificando pedidos vigentes…' : checkingPromotionalPricing ? 'Verificando precios promocionales…' : purchaseDueToday?.loading ? 'Calculando compra prevista para hoy…' : 'Cargando contactos…'}
           </div>
         ) : filtered.length === 0 ? (
           <div style={{ padding: '60px', textAlign: 'center', color: colors.textMuted }}>
-            {search ? 'Sin resultados para esa búsqueda' : 'No hay contactos que coincidan con los filtros'}
+            {search ? 'Sin resultados para esa búsqueda' : purchaseDueToday ? 'No hay clientes con compra prevista hoy que coincidan con los filtros.' : 'No hay contactos que coincidan con los filtros'}
           </div>
         ) : filtered.map(c => {
           const checked = selected.has(c.phone);
