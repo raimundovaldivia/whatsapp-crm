@@ -7,7 +7,8 @@ import QuickReplies from './QuickReplies.jsx';
 import AgentToggle from './AgentToggle.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
 import OrderProductEditor from './OrderProductEditor.jsx';
-import { conversationsAPI, api } from '../utils/api.js';
+import NewOrderPurchaseHistory from './NewOrderPurchaseHistory.jsx';
+import { conversationsAPI, ordersAPI, api } from '../utils/api.js';
 import { useTheme } from '../theme.js';
 import { buildBodyTemplateComponent, getBodyComponent, getTemplateVariables, renderTemplate } from '../utils/template-renderer.js';
 import { alertOrderEditNotification } from '../utils/order-edit-notification.js';
@@ -239,8 +240,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     setShowHistory(true);
     setHistoryLoading(true);
     try {
-      const res = await api.get(`/orders/history/${encodeURIComponent(phone)}`);
-      setHistoryData(res.data?.data || null);
+      setHistoryData(await ordersAPI.history(phone) || null);
     } catch {
       setHistoryData(null);
     } finally {
@@ -251,8 +251,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const reloadHistory = useCallback(async () => {
     const phone = conversation.phone_number;
     if (!phone) return;
-    const res = await api.get(`/orders/history/${encodeURIComponent(phone)}`);
-    setHistoryData(res.data?.data || null);
+    setHistoryData(await ordersAPI.history(phone) || null);
   }, [conversation.phone_number]);
 
   const openHistoryEdit = useCallback((order) => {
@@ -402,6 +401,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [products, setProducts]               = useState([]);
   const [productsLoading, setProductsLoading] = useState(false);
   const [orderProductSearch, setOrderProductSearch] = useState('');
+  const [showOrderPurchases, setShowOrderPurchases] = useState(false);
   const [orderItems, setOrderItems]           = useState({}); // { productId: quantity }
   const [orderAddress, setOrderAddress]       = useState('');
   const [orderDetails, setOrderDetails] = useState(addressDetails);
@@ -1010,6 +1010,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     setEditingOrderProduct(null);
     setOrderItems({});
     setOrderProductSearch('');
+    setShowOrderPurchases(false);
     setOrderAddress('');
     setOrderCity('');
     setOrderDetails(addressDetails());
@@ -2328,6 +2329,13 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
               {orderReview?.uncertainItems.length > 0 && <ul className="new-order-warnings">
                 {orderReview.uncertainItems.map((item, index) => <li key={index}>{item}</li>)}
               </ul>}
+            <div className="new-order-product-views" role="group" aria-label="Vista de productos">
+              <button type="button" aria-pressed={!showOrderPurchases} onClick={() => setShowOrderPurchases(false)}>Catálogo</button>
+              <button type="button" aria-pressed={showOrderPurchases} onClick={() => setShowOrderPurchases(true)}>
+                <History size={14} aria-hidden="true" /> Compras anteriores
+              </button>
+            </div>
+            {showOrderPurchases ? <NewOrderPurchaseHistory phone={conversation.phone_number} /> : <>
             {/* Buscador de productos */}
             <div className="new-order-search">
               <div style={{ position:'relative' }}>
@@ -2513,6 +2521,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 </div>
               )}
             </div>
+            </>}
 
             </section>
             <section className="new-order-delivery" aria-labelledby="new-order-delivery-title">

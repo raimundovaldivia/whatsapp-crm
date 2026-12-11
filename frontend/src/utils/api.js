@@ -93,6 +93,7 @@ export const templatesAPI = {
 
 export const ordersAPI = {
   getAll:      () => api.get('/orders').then(r => r.data.data),
+  history:     (phone, { signal } = {}) => api.get(`/orders/history/${encodeURIComponent(phone)}`, { signal }).then(r => r.data.data),
   getStats:    () => api.get('/orders/stats').then(r => r.data.data),
   getById:     (id) => api.get(`/orders/${id}`).then(r => r.data.data),
   setStatus:   (id, status) => api.patch(`/orders/${id}/status`, { status }).then(r => r.data.data),
