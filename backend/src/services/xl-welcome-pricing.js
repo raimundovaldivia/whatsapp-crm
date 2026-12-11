@@ -69,9 +69,9 @@ function apply(items, ctx) {
   const result = items.map(i => ({ ...i }));
   if (!ctx?.enabled) return result;
   for (const item of result) {
-    if (item.campaign_group_id != null) continue;
+    if (item.unit_source === 'promocion' || item.locked_quote || item.free_gift) continue;
     const memberPrice = ctx.adCustomerPrices?.[item.product_id ?? item.id];
-    if (memberPrice && !item.free_gift && !item.locked_quote) {
+    if (memberPrice) {
       if (item.unit_source === 'promocion_cantidad') continue;
       const total = require('./quantity-pricing').totalFor(memberPrice.totals, Number(item.quantity));
       if (total !== null || typeof memberPrice === 'number') {

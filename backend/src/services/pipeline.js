@@ -608,7 +608,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     }
   }
   const savedPromotion = orderDraft?.promotion?.templateName === keywordOffers.TEMPLATE
-    || orderDraft?.promotion?.offers?.some(offer => offer.campaignGroupId != null)
+    || orderDraft?.promotion?.templateName === campaignOffers.TEMPLATE
     ? null : orderDraft?.promotion;
   let promotionContext = promotionsEnabled
     ? promotions.fromHistory(promotionHistory, products, nowCl) || promotions.restore(savedPromotion, nowCl)
@@ -623,9 +623,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     ? await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => [])
     : [];
   const sentCampaignOffers = campaignOfferRows.filter(o => o.status === 'sent' && !campaignOffers.isExpiredOffer(o));
-  const personalizedBoxCampaign = previousXlContext.enabled && !isEmpresa && sentCampaignOffers.some(offer =>
-    products.some(product => campaignOffers.offerProductIds(offer).includes(String(product.id))
-      && (/^DR-EGG-BOX-(XL|JUMBO)-120$/.test(product.sku) || (offer.scope?.product_ids && /\bcaja de 120\b/i.test(product.title)))));
+
   if (sentCampaignOffers.length) {
     personalOffer = null;
     promotionContext = campaignOffers.toPromotionContextMany(sentCampaignOffers);
@@ -636,7 +634,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
     orderDraft = { ...orderDraft };
     delete orderDraft.promotion;
   }
-  if (personalizedBoxCampaign) boxOffer = null;
+  if (promotionContext?.templateName === campaignOffers.TEMPLATE) boxOffer = null;
   if (boxOffer) {
     personalOffer = null;
     promotionContext = null;
@@ -1465,7 +1463,8 @@ REGLAS ABSOLUTAS:
   }
 
   const adOpening = activeOrder || currentState === 'collecting_order' ? null : boxCampaign.openingReply(userMessage, boxOffer);
-  const adPriceReply = boxCampaign.directPriceReply(userMessage, customerPrices);
+  const adPriceReply = promotionContext?.templateName === campaignOffers.TEMPLATE
+    ? null : boxCampaign.directPriceReply(userMessage, customerPrices);
   if (triggeredKeyword) {
     const salesOpen = (await db.getSetting(orgId, 'bot_sales_enabled')) !== 'false';
     const nextState = ['collecting_order', 'opted_out'].includes(currentState) || activeOrder ? currentState : 'interested';
@@ -3056,10 +3055,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     updatedDraft.box_ad_message_id = permanentPrices.messageId;
     personalOffer = null;
     isLead = false;
-    const hasPersonalBoxCampaign = promotionContext?.templateName === 'oferta_personal_campana'
-      && promotionContext.offers.some(offer => products.some(product =>
-        String(product.id) === String(offer.productId) && /^DR-EGG-BOX-(XL|JUMBO)-120$/.test(product.sku)));
-    if (!hasPersonalBoxCampaign) {
+    if (promotionContext?.templateName !== campaignOffers.TEMPLATE) {
       specialPrices = baseSpecialPrices;
       promotionContext = null;
       delete updatedDraft.promotion;
@@ -3170,7 +3166,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   // es la fuente de verdad. La búsqueda recorre solo mensajes del cliente y
   // conserva la elección en los turnos siguientes ("sí", "gracias", etc.).
   const promotionApplies = promotions.appliesToDelivery(promotionContext, updatedDraft.delivery_date);
-  if (!promotionApplies && updatedDraft.items?.some(item => item.promotion_offer)) {
+  const campaignApplies = promotionApplies && promotionContext.templateName === campaignOffers.TEMPLATE;
+  if ((!promotionApplies || campaignApplies) && updatedDraft.items?.some(item => item.promotion_offer)) {
     updatedDraft.items = updatedDraft.items.map(item => item.promotion_offer
       ? { product_name: item.product_name || item.name, quantity: item.quantity || 1 }
       : item);
@@ -3230,7 +3227,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     secondUnitDiscounts: promotionApplies ? promotionContext.secondUnitDiscounts : [],
     discountPct: promotionApplies && promotionContext.discountPct
       ? promotionContext.discountPct
-      : (isLead && !orderCtx.xlContext?.enabled && !personalOffer ? updatedDraft.discount_pct : 0),
+      : (isLead && !campaignApplies && !orderCtx.xlContext?.enabled && !personalOffer ? updatedDraft.discount_pct : 0),
     maxDiscountPct: promotionApplies && promotionContext.discountPct ? 100 : undefined,
   };
   let priced = pricing.priceItems(updatedDraft.items, products, pricingOptions);
@@ -3252,15 +3249,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     const giftItem = promotions.freeGiftOrderItem(selectedGift, freeGiftRule);
     if (giftItem) {
       const itemsWithGift = [...priced.items, giftItem];
-      priced = pricing.priceItems(itemsWithGift, products, {
-        specialPrices: promotionApplies ? specialPrices : baseSpecialPrices,
-        categoryDiscounts: promotionApplies ? promotionContext.categoryDiscounts : [],
-        secondUnitDiscounts: promotionApplies ? promotionContext.secondUnitDiscounts : [],
-        discountPct: promotionApplies && promotionContext.discountPct
-          ? promotionContext.discountPct
-          : (isLead && !orderCtx.xlContext?.enabled && !personalOffer ? updatedDraft.discount_pct : 0),
-        maxDiscountPct: promotionApplies && promotionContext.discountPct ? 100 : undefined,
-      });
+      priced = pricing.priceItems(itemsWithGift, products, pricingOptions);
       personalOfferDiscount = personalOffers.applicableDiscount(priced, personalOffer, orderNow);
       if (personalOfferDiscount) {
         priced = pricing.priceItems(itemsWithGift, products, { ...pricingOptions, fixedDiscountAmount: personalOfferDiscount });
@@ -3355,7 +3344,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const pricingText   = promoPricing + pricing.pricingContext(priced);
   const ready = ordersAgent.hasRequiredData(updatedDraft);
   const acceptedReview = checkout.matchesReview(orderDraft, updatedDraft, priced, history);
-  if (asksPrice && (acceptedReview || !ready)) {
+  if (asksPrice && (acceptedReview || (!ready && !campaignApplies))) {
     const nextStep = acceptedReview ? '¿Confirmas el pedido del resumen anterior?' : '';
     return { response: [checkout.priceReply(priced, products), nextStep].filter(Boolean).join('\n\n'),
       agentType: 'orders', newState: 'collecting_order' };
@@ -3376,6 +3365,24 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     const review = checkout.reviewReply(updatedDraft, priced);
     const response = asksPrice ? `${checkout.priceReply(priced, products, { includeSummary: false })}\n\n${review}` : review;
     return { response, agentType: 'orders', newState: 'collecting_order' };
+  }
+  if (campaignApplies && priced.items.length && !ready) {
+    const missing = ordersAgent.missingFields(updatedDraft)[0];
+    const summary = updatedDraft.city ? pricing.summaryBlock(priced) : [
+      pricing.itemLines(priced.items),
+      'Subtotal de productos: ' + pricing.fmt(priced.subtotal),
+      'Te confirmo el despacho cuando tenga la comuna.',
+    ].join('\n');
+    return {
+      response: summary + '\n\n¿Me confirmas ' + ({
+        'nombre completo': 'tu nombre completo',
+        'dirección': 'la dirección de despacho',
+        'ciudad': 'la comuna de despacho',
+        'teléfono de contacto': 'tu teléfono de contacto',
+      }[missing] || 'los datos de despacho') + '?',
+      agentType: 'orders',
+      newState: 'collecting_order',
+    };
   }
   let agentResponse = ready ? 'ORDEN_CONFIRMADA' : await ordersAgent.generateOrderResponse(history, userMessage, updatedDraft, productosTexto, pricingText, orderCtx.storeContext || '');
   if (updatedDraft.pending_same_day_review
@@ -3514,8 +3521,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           : await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => []);
         for (const pending of pendingCampaigns) {
           if (pending.status !== 'sent' || campaignOffers.isExpiredOffer(pending)
-            || Array.isArray(pending.scope?.product_ids) || pending.scope?.min_units != null || pending.scope?.shipping) continue;
-          if (!priced.items.some(it => String(it.product_id) === String(pending.product_id))) continue;
+            || campaignOffers.usesGroupPricing(pending)) continue;
+          if (!campaignApplies || !priced.items.some(it => it.promotion_offer && String(it.product_id) === String(pending.product_id))) continue;
           try { await campaignOffersStore.redeem(getPool(), orgId, pending.id, order.id); }
           catch (error) { console.warn('[Campaign offers] no se pudo canjear la oferta:', error.message); }
         }

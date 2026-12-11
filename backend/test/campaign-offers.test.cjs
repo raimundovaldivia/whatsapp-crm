@@ -238,3 +238,42 @@ test('el borrador de Shopify lleva el mismo despacho calculado en el pedido', as
   assert.deepEqual(inputs.map(input => input.shippingLine?.priceWithCurrency.amount), ['1500', '0', undefined]);
   assert.equal(inputs[0].shippingLine.priceWithCurrency.currencyCode, 'CLP');
 });
+
+test('un precio unitario de campaña no se interpreta como un combo ni lo reemplaza otra escala', () => {
+  const promotionContext = require('../src/services/promotion-context');
+  const pricing = require('../src/services/order-pricing');
+  const welcomePricing = require('../src/services/xl-welcome-pricing');
+  const products = [
+    { id: 51, title: 'Huevos L blancos Bandeja de 30', price: 9000 },
+    { id: 52, title: 'Huevos XL blancos Bandeja de 30', price: 12000 },
+  ];
+  const promotion = offers.toPromotionContext({
+    ...complete, id: 11, status: 'sent', product_title: products[0].title,
+    product_id: '51', offer_price: 7300,
+  }, now);
+  assert.equal(promotionContext.selectedOffer('Quiero dos L de $7.300 y dos XL', promotion), null);
+  assert.match(promotionContext.priceReply(promotion), /\$7\.300 por unidad/);
+  const quote = pricing.priceItems(products.map(p => ({ title: p.title, quantity: 2 })), products, promotion);
+  const withWelcome = welcomePricing.applyQuote(quote, {
+    enabled: true, eligible: true, web: true, adCustomerPrices: { '51': 6500 },
+    overrides: [{ product_id: '51', custom_price: 6000 }],
+  });
+  assert.ok(withWelcome.total < quote.total, 'la otra bandeja conserva su escala');
+  assert.equal(withWelcome.items[0].price, 7300);
+  assert.equal(withWelcome.items[0].quantity, 2);
+  assert.equal(withWelcome.total, Math.round(withWelcome.items.reduce((sum, item) => sum + item.price * item.quantity, 0)));
+});
+
+test('la oferta con tope para un solo producto se aplica hasta el límite y el resto conserva su precio', () => {
+  const { priceItems } = require('../src/services/order-pricing');
+  const product = { id: 51, title: 'Huevos L blancos Bandeja de 30', price: 9000 };
+  const promotion = offers.toPromotionContext({
+    ...complete, id: 11, status: 'sent', product_title: product.title,
+    product_id: '51', offer_price: 7300, scope: { cap_units: 2 },
+  }, now);
+  const cart = [{ title: product.title, quantity: 1 }, { title: product.title, quantity: 2 }];
+  const quote = priceItems(cart, [product], promotion);
+  assert.equal(quote.total, 23600);
+  assert.deepEqual(quote.items.map(item => [item.quantity, item.price]), [[2, 7300], [1, 9000]]);
+  assert.equal(priceItems(quote.items, [product], promotion).total, 23600);
+});
