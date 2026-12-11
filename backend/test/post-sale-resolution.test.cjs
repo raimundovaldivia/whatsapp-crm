@@ -32,7 +32,7 @@ test('explica el calibre de huevo con los rangos chilenos y ofrece revisión', (
   const result = resolution.detectPostSaleResolution('Los huevos que recibí se ven muy chicos', { hasRecentDeliveredOrder: true });
   assert.equal(result?.kind, 'egg_weight_explanation');
   const text = resolution.eggWeightExplanationText('Paola');
-  assert.match(text, /Grande 54–61 g.*Extra Grande 61–68 g.*Especial sobre 68 g/s);
+  assert.match(text, /NCh1376\.Of78.*Grande 54–61 g.*Extra Grande 61–68 g.*Especial más de 68 g/s);
   assert.match(text, /podemos revisar.*¿Alcanzaste a pesar alguno\?/s);
   assert.match(text, /foto.*balanza.*gramos.*respuesta concreta/s);
 });
@@ -49,4 +49,27 @@ test('una conocida consultando por el pedido de otra clienta se trata como estad
   const result = resolution.detectPostSaleResolution('Soy conocida de la clienta y quería saber cuándo llega su pedido');
   assert.equal(result?.kind, 'third_party_delivery_status');
   assert.match(resolution.thirdPartyStatusText(), /estado general.*privacidad/is);
+});
+
+test('en ventas responde el peso individual de un calibre sin cotizar', () => {
+  assert.equal(resolution.eggWeightReply('¿Los XL, cuánto gramos son?'),
+    'Por huevo con cáscara: XL (Extra grande): 61–68 g.');
+  assert.match(resolution.eggWeightReply('¿Cuánto pesa un huevo Jumbo?'), /más de 68 g/);
+  assert.match(resolution.eggWeightReply('¿Cuántos gramos pesan los M y los L?'), /47–54 g.*54–61 g/);
+  assert.match(resolution.EGG_WEIGHT_GUIDANCE, /M \(Mediano\): 47–54 g.*XL \(Extra grande\): 61–68 g/);
+});
+
+test('recupera el calibre de la pregunta anterior cuando el cliente pide el peso por huevo', () => {
+  const history = [
+    { direction: 'inbound', content: '¿Los XL, cuánto gramos son?' },
+    { direction: 'outbound', content: 'La caja XL vale $29.400.' },
+    { direction: 'inbound', content: '¿Peso de cada huevo?' },
+  ];
+  assert.match(resolution.eggWeightReply('¿Peso de cada huevo?', history), /XL.*61–68 g/);
+});
+
+test('una pregunta por el peso del paquete o una consulta mixta conserva el flujo comercial', () => {
+  assert.equal(resolution.eggWeightReply('¿Cuánto pesa la caja XL?'), null);
+  assert.equal(resolution.eggWeightReply('¿Cuánto pesan los XL y cuánto cuestan?'), null);
+  assert.equal(resolution.eggWeightReply('Los huevos que recibí se ven chicos y pesan poco'), null);
 });

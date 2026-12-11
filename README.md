@@ -257,7 +257,7 @@ Endpoints protegidos para `owner`, `admin` y `supervisor`:
 - **Botón "Activar IA"** → El agente vuelve a responder automáticamente
 - Si el cliente escribe "quiero hablar con una persona" el bot se pausa automáticamente
 - Los reclamos por alimento en mal estado siempre se escalan. Un producto distinto recién entregado recibe primero una oferta automática de cambio; si el cliente acepta, el caso pasa al equipo con el pedido identificado.
-- Las dudas por tamaño de huevos se responden por peso según NCh 1372 (Grande 54–61 g, Extra Grande 61–68 g y Especial sobre 68 g) y se ofrece revisar evidencia si el calibre no corresponde.
+- La tienda y el bot de Diez Ríos usan la clasificación NCh1376.Of78 por huevo con cáscara: M 47–54 g, L 54–61 g, XL 61–68 g y Jumbo (Especial) más de 68 g. Las consultas de peso se atienden también durante promociones. En posventa se ofrece revisar el calibre recibido.
 - Una tercera persona que pregunta por el despacho de una clienta puede obtener el estado general usando número de pedido o teléfono, sin exponer otros datos personales.
 - A los clientes nuevos se les solicita una sola opinión, 24 horas después de su primera entrega. Se cruzan pedidos CRM y Shopify por teléfono para no preguntar dos veces. Las notas 1–3 y comentarios negativos se derivan a postventa; 4–5 reciben agradecimiento automático.
 - El seguimiento de opinión excluye bajas, conversaciones atendidas por humanos, entregas con resolución pendiente y cambios/devoluciones abiertos. Las respuestas se consultan por `GET /api/customer-feedback` con aislamiento por organización y roles de supervisión.

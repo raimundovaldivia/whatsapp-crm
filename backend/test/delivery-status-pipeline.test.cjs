@@ -652,3 +652,21 @@ test('un saludo con precio no pierde la consulta aunque el clasificador indique 
   const quote = await buildPipeline(null, 'draft', options).processMessage(1, 71, 'Hola, ¿cuánto vale la bandeja XL?');
   assert.match(quote.response, /bandeja XL/);
 });
+
+test('una respuesta a la campaña conserva el estado y responde los gramos del XL', async () => {
+  const question = '¿Los XL, cuánto gramos son?';
+  const stateUpdates = [];
+  const pipeline = buildPipeline(null, 'draft', {
+    storeSlug: 'diez-rios-mrs96z69',
+    pipelineState: 'template_sent',
+    activeOrder: false,
+    stateUpdates,
+    history: [
+      { direction: 'outbound', content: 'Bandeja de 30 XL a $8.400 hasta el sábado.' },
+    ],
+  });
+  const result = await pipeline.processMessage(1, 71, question);
+  assert.equal(result.response, 'Por huevo con cáscara: XL (Extra grande): 61–68 g.');
+  assert.equal(result.newState, 'template_sent');
+  assert.deepEqual(stateUpdates, []);
+});
