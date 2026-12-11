@@ -682,6 +682,8 @@ export default function App() {
       {view === 'pagos' && (
         <OrdersPanel
           paymentsMode
+          chatMessages={messages}
+          onSendChatReply={handleSendMessage}
           onSelectConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
           onOrderPaid={() => setPendingOrders(n => Math.max(0, n - 1))}
           onOrderUnpaid={loadOrderStats}
