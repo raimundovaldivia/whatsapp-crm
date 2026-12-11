@@ -44,7 +44,7 @@ export default function ManualOrderPricing({ colors, pricing, items, onLineChang
     <span style={{ display: 'flex', gap: 4, width: 135 }}>
       <input type="number" min="0" max={type === 'percent' ? 100 : undefined} step={type === 'percent' ? 'any' : 1}
         aria-label={name} value={value ?? ''} placeholder="0" onChange={e => update({ discount: e.target.value })} style={input} />
-      <select aria-label={'Unidad de ' + name} value={type || 'percent'} onChange={e => update({ discountType: e.target.value })} style={{ ...input, width: 54 }}>
+      <select aria-label={'Unidad de ' + name} value={type || 'percent'} onChange={e => update({ discountType: e.target.value })} style={{ ...input, flex: '0 0 54px' }}>
         <option value="percent">%</option><option value="fixed">$</option>
       </select>
     </span>

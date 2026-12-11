@@ -14,6 +14,7 @@ import { alertOrderEditNotification } from '../utils/order-edit-notification.js'
 import { crmOrderLabel } from '../utils/order-reference.js';
 import { channelConversationSignature, mergeCustomerChannelConversations } from '../utils/chat-channels.js';
 import { useConversationDraft } from '../hooks/useConversationDraft.js';
+import './NewOrderDialog.css';
 
 const DEV_EMAIL = 'raivaldiviabou@gmail.com';
 
@@ -2294,45 +2295,47 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       />}
       {/* ── Modal Nueva Orden ── */}
       {showOrderModal && (
-        <div style={{ position:'fixed', inset:0, backgroundColor:'rgba(0,0,0,0.6)', zIndex:1000, display:'flex', alignItems:'center', justifyContent:'center', padding:'16px' }}>
-          <div style={{ backgroundColor: colors.bgPanel, borderRadius:'14px', border:`1px solid ${colors.border}`, width:'100%', maxWidth:'520px', maxHeight:'85vh', display:'flex', flexDirection:'column', boxShadow:'0 20px 60px rgba(0,0,0,0.5)' }}>
+        <div className="new-order-overlay">
+          <div className="new-order-dialog" role="dialog" aria-modal="true" aria-labelledby="new-order-title"
+            style={{ colorScheme: isDark ? 'dark' : 'light', '--order-panel': colors.bgPanel, '--order-surface': colors.bgSub,
+              '--order-line': colors.border, '--order-strong': colors.borderStrong, '--order-hover': colors.bgHover,
+              '--order-text': colors.textPrimary, '--order-muted': colors.textSecondary, '--order-accent': colors.green,
+              '--order-tint': colors.bgAccent, '--order-warning': isDark ? '#f5be62' : '#84520b', '--order-error': colors.red }}>
 
             {/* Header */}
-            <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', padding:'16px 20px', borderBottom:`1px solid ${colors.border}` }}>
-              <div style={{ display:'flex', alignItems:'center', gap:'8px', flexWrap:'wrap' }}>
-                <ShoppingCart size={16} color={colors.green} />
-                <span style={{ fontWeight:700, fontSize:'15px', color:colors.textPrimary }}>Nueva orden</span>
-                <span style={{ fontSize:'12px', color:colors.textMuted }}>— {conversation.contact_name || conversation.phone_number}</span>
-                {isEmpresa && (
-                  <span style={{ fontSize:'10px', fontWeight:700, backgroundColor: colors.indigo + '20', color: colors.indigo, border:`1px solid ${colors.indigo}55`, borderRadius:'20px', padding:'2px 8px' }}>
-                    🏢 Productos empresa
-                  </span>
-                )}
+            <div className="new-order-header">
+              <span className="new-order-header-icon"><ShoppingCart size={20} aria-hidden="true" /></span>
+              <div className="new-order-heading">
+                <h2 id="new-order-title">Nueva orden</h2>
+                <p>{conversation.contact_name || conversation.phone_number}{isEmpresa && ' · Empresa'}</p>
               </div>
-              <button aria-label="Cerrar nueva orden" onClick={() => { ++orderSession.current; setShowOrderModal(false); }} style={{ background:'none', border:'none', cursor:'pointer', color:colors.textMuted, padding:'4px' }}>
+              <button type="button" className="new-order-dismiss" aria-label="Cerrar nueva orden" onClick={() => { ++orderSession.current; setShowOrderModal(false); }}>
                 <X size={18} />
               </button>
             </div>
 
-            <fieldset disabled={preparingOrder || creatingOrder} style={{ minHeight:0, minWidth:0, overflowY:'auto', border:0, margin:0, padding:0 }}>
-            {canPrepareOrders && <div style={{ padding:'10px 16px', borderBottom:`1px solid ${colors.border}` }}>
-              <button type="button" disabled={productsLoading} onClick={() => prepareOrderFromChat()}
-                style={{ padding:'7px 12px', borderRadius:8, background:colors.bgHover, color:colors.textPrimary, border:`1px solid ${colors.border}` }}>
+            <fieldset className="new-order-fields" disabled={preparingOrder || creatingOrder}>
+            <div className="new-order-body">
+            <section className="new-order-catalog" aria-labelledby="new-order-products-title">
+            <div className="new-order-toolbar">
+              <h3 id="new-order-products-title">Productos</h3>
+              {canPrepareOrders && <button type="button" className="new-order-prepare" disabled={productsLoading} onClick={() => prepareOrderFromChat()}>
+                {preparingOrder ? <Loader size={15} aria-hidden="true" /> : <MessagesSquare size={15} aria-hidden="true" />}
                 {preparingOrder ? 'Preparando desde el chat…' : 'Preparar desde el chat'}
-              </button>
-              {orderReview?.empty && <div role="status" style={{ marginTop:6, fontSize:12, color:colors.textSecondary }}>No encontré una solicitud nueva en los mensajes recientes.</div>}
-              {orderReview?.uncertainItems.length > 0 && <ul style={{ fontSize:12, color:'#f59e0b', marginBottom:0 }}>
+              </button>}
+            </div>
+              {orderReview?.empty && <p className="new-order-message" role="status">No encontré una solicitud nueva en los mensajes recientes.</p>}
+              {orderReview?.uncertainItems.length > 0 && <ul className="new-order-warnings">
                 {orderReview.uncertainItems.map((item, index) => <li key={index}>{item}</li>)}
               </ul>}
-            </div>}
             {/* Buscador de productos */}
-            <div style={{ padding:'10px 16px', borderBottom:`1px solid ${colors.border}`, backgroundColor:colors.bgPanel }}>
+            <div className="new-order-search">
               <div style={{ position:'relative' }}>
                 <Search size={15} color={colors.textMuted} style={{ position:'absolute', left:'11px', top:'50%', transform:'translateY(-50%)', pointerEvents:'none' }} />
                 <input
                   value={orderProductSearch}
                   onChange={event => setOrderProductSearch(event.target.value)}
-                  placeholder="Buscar por nombre, calibre, color o presentación…"
+                  placeholder="Buscar producto"
                   aria-label="Buscar productos para la nueva orden"
                   style={{ width:'100%', boxSizing:'border-box', padding:'9px 34px 9px 34px', borderRadius:'9px', border:`1px solid ${colors.borderStrong}`, backgroundColor:colors.bgInput, color:colors.textPrimary, fontSize:'13px', outline:'none' }}
                 />
@@ -2347,7 +2350,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             </div>
 
             {/* Product list */}
-            <div style={{ maxHeight:'35vh', overflowY:'auto', padding:'12px 16px' }}>
+            <div className="new-order-product-list">
               {productsLoading ? (
                 <div style={{ textAlign:'center', padding:'40px', color:colors.textMuted }}>Cargando productos...</div>
               ) : products.length === 0 ? (
@@ -2363,7 +2366,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
               ) : filteredOrderProducts.map(p => {
                 const qty = orderItems[p.id] || 0;
                 return (
-                  <div key={p.id} style={{ display:'flex', alignItems:'center', gap:'12px', padding:'10px 0', borderBottom:`1px solid ${colors.border}` }}>
+                  <div key={p.id} className="new-order-product" data-selected={qty > 0 || undefined}>
                     <div style={{ width:'48px', height:'48px', borderRadius:'9px', flexShrink:0, overflow:'hidden', position:'relative', display:'flex', alignItems:'center', justifyContent:'center', backgroundColor:colors.bgSub, border:`1px solid ${colors.border}` }}>
                       <span aria-hidden="true" style={{ fontSize:'20px', opacity:.55 }}>{String(p.category || '').toLowerCase().includes('huevo') ? '🥚' : '📦'}</span>
                       {p.image_url && <img src={p.image_url} alt={p.title} loading="lazy" onError={event => { event.currentTarget.style.display='none'; }} style={{ position:'absolute', inset:0, width:'100%', height:'100%', objectFit:'cover' }} />}
@@ -2371,18 +2374,18 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                     <div style={{ flex:1, minWidth:0 }}>
                       <div style={{ fontWeight:600, fontSize:'13px', color:colors.textPrimary }}>{p.title}</div>
                       <button type="button" aria-label={`Editar ${p.title}`} disabled={creatingOrder} onClick={() => setEditingOrderProduct(p)} style={{ display:'inline-flex', alignItems:'center', gap:'4px', padding:'5px 0', background:'none', border:0, color:colors.green, cursor:'pointer', fontSize:'12px' }}><Pencil size={12} /> Editar</button>
-                      <div style={{ display:'flex', alignItems:'center', gap:'6px' }}>
+                      <div className="new-order-price">
                         <span style={{ fontSize:'12px', color:colors.green, fontWeight:700 }}>${Number(p.promotion_price ?? p.price).toLocaleString('es-CL')}</span>
-                      {p.promotion_price != null && <span style={{ fontSize:'10px', color:colors.green }}>Precio promocional</span>}
+                        {p.promotion_price != null && <span style={{ fontSize:'10px', color:colors.green }}>Precio promocional</span>}
                         {p.promotion_price == null && p._specialPrice && <span style={{ fontSize:'10px', backgroundColor:'#05966922', color:'#059669', borderRadius:'4px', padding:'1px 5px', fontWeight:700 }}>precio especial</span>}
                       </div>
                     </div>
-                    <div style={{ display:'flex', alignItems:'center', gap:'8px', flexShrink:0 }}>
-                      <button onClick={() => setQty(p.id, -1)} disabled={qty===0} style={{ width:'28px', height:'28px', borderRadius:'50%', border:`1px solid ${colors.border}`, background:'none', cursor:qty===0?'not-allowed':'pointer', color:colors.textSecondary, display:'flex', alignItems:'center', justifyContent:'center', opacity:qty===0?0.4:1 }}>
+                    <div className="new-order-quantity">
+                      <button type="button" aria-label={`Quitar una unidad de ${p.title}`} onClick={() => setQty(p.id, -1)} disabled={qty === 0}>
                         <Minus size={12} />
                       </button>
                       <span style={{ minWidth:'20px', textAlign:'center', fontWeight:700, fontSize:'14px', color:qty>0?colors.green:colors.textMuted }}>{qty}</span>
-                      <button onClick={() => setQty(p.id, +1)} style={{ width:'28px', height:'28px', borderRadius:'50%', border:`1px solid ${colors.green}`, background:colors.green, cursor:'pointer', color:'#fff', display:'flex', alignItems:'center', justifyContent:'center' }}>
+                      <button type="button" aria-label={`Agregar una unidad de ${p.title}`} onClick={() => setQty(p.id, +1)}>
                         <Plus size={12} />
                       </button>
                     </div>
@@ -2511,27 +2514,30 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
               )}
             </div>
 
-            {/* Footer */}
-            <div style={{ padding:'14px 20px', borderTop:`1px solid ${colors.border}` }}>
+            </section>
+            <section className="new-order-delivery" aria-labelledby="new-order-delivery-title">
+              <h3 id="new-order-delivery-title">Entrega</h3>
               {/* Dirección de despacho */}
               <div style={{ marginBottom:'12px', display:'flex', flexDirection:'column', gap:'6px' }}>
-                <div style={{ fontSize:'11px', color:colors.textSecondary, textTransform:'uppercase', letterSpacing:'0.5px' }}>Dirección de despacho</div>
+                <div className="new-order-label">Dirección de despacho</div>
                 <ClientAddressFields phone={conversation.phone_number} address={orderAddress} city={orderCity}
                   details={orderDetails} onDetailsChange={setOrderDetails} onAddressChange={setOrderAddress} onCityChange={setOrderCity} colors={colors} compact />
-                {orderReview?.address && <span style={{ fontSize:12, color:'#f59e0b' }}>Revisa la dirección y la comuna con el chat.</span>}
+                {orderReview?.address && <span className="new-order-field-warning">Revisa la dirección y la comuna con el chat.</span>}
               </div>
-              <label style={{ marginBottom:'12px', display:'flex', flexDirection:'column', gap:6, fontSize:12, color:colors.textSecondary }}>
-                Fecha de entrega (opcional)
-                <input type="date" min={todayForDelivery} value={orderDeliveryDate} onChange={e => setOrderDeliveryDate(e.target.value)}
-                  style={{ width:'100%', boxSizing:'border-box', background:colors.bgSub, color:colors.textPrimary, border:`1px solid ${colors.border}`, borderRadius:8, padding:'8px 10px' }} />
-                {orderReview?.date && <span style={{ color:'#f59e0b' }}>La fecha del chat requiere revisión.</span>}
+              <label className="new-order-date">
+                <span className="new-order-label">Fecha de entrega <span className="new-order-optional">Opcional</span></span>
+                <input type="date" min={todayForDelivery} value={orderDeliveryDate} onChange={e => setOrderDeliveryDate(e.target.value)} />
+                {orderDeliveryDate && orderDeliveryDate < todayForDelivery
+                  ? <span className="new-order-field-warning">Selecciona una fecha desde hoy.</span>
+                  : orderReview?.date && <span className="new-order-field-warning">La fecha del chat requiere revisión.</span>}
               </label>
               <div style={{ marginBottom:'12px', display:'flex', flexDirection:'column', gap:'6px' }}>
                 <div style={{ display:'flex', justifyContent:'space-between', gap:'8px', alignItems:'center' }}>
-                  <div style={{ fontSize:'11px', color:colors.textSecondary, textTransform:'uppercase', letterSpacing:'0.5px' }}>Nota para este despacho (opcional)</div>
-                  {customerNote && <span style={{ fontSize:'10px', color:'#f59e0b' }}>Sugerida desde la nota del cliente</span>}
+                  <label className="new-order-label" htmlFor="new-order-note">Nota de despacho <span className="new-order-optional">Opcional</span></label>
+                  {customerNote && <span className="new-order-field-warning">Nota del cliente</span>}
                 </div>
                 <textarea
+                  id="new-order-note"
                   value={orderNote}
                   onChange={e => setOrderNote(e.target.value)}
                   maxLength={1000}
@@ -2539,33 +2545,34 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                   placeholder="Ej: Entregar entre 18:00 y 20:00; llamar al llegar."
                   style={{ width:'100%', boxSizing:'border-box', resize:'vertical', backgroundColor:colors.bgSub, color:colors.textPrimary, border:`1px solid ${colors.border}`, borderRadius:'8px', padding:'8px 10px', fontSize:'13px', outline:'none' }}
                 />
-                <div style={{ fontSize:'10px', color:colors.textMuted }}>La verá el equipo de despacho. No se enviará en el resumen de WhatsApp.</div>
+                <div className="new-order-message">Solo visible para el equipo de despacho.</div>
               </div>
               <ManualOrderPricing colors={colors} pricing={pricing} items={selectedLines} onLineChange={changeLineDiscount} />
 
-              {orderReview?.needsReview && <label style={{ display:'flex', gap:8, marginBottom:12, fontSize:13, color:colors.textSecondary }}>
+              {orderReview?.needsReview && <label className="new-order-check new-order-field-warning">
                 <input type="checkbox" checked={reviewAccepted} onChange={e => setReviewAccepted(e.target.checked)} />
                 Revisé los datos marcados
               </label>}
-              <label style={{ display:'flex', alignItems:'center', gap:'8px', marginBottom:'12px', cursor:'pointer', fontSize:'13px', color:colors.textSecondary }}>
+              <label className="new-order-check">
                 <input type="checkbox" checked={sendSummary} onChange={e => setSendSummary(e.target.checked)} />
                 Enviar resumen por el WhatsApp de este chat
               </label>
-              {orderError && <div style={{ color:colors.red, fontSize:'12px', marginBottom:'8px' }}>{orderError}</div>}
-              <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between' }}>
-                <div style={{ display:'flex', flexDirection:'column', gap:'2px' }}>
-                  <div>
-                    <span style={{ fontSize:'12px', color:colors.textMuted }}>Total: </span>
-                    <span style={{ fontWeight:700, fontSize:'16px', color:colors.green }}>{pricing.quote ? '$' + pricing.quote.total.toLocaleString('es-CL') : (selectedLines.length ? '…' : '$0')}</span>
-                  </div>
+            </section>
+            </div>
+            </fieldset>
+            <div className="new-order-footer">
+              {orderError && <div className="new-order-error" role="alert">{orderError}</div>}
+              <div className="new-order-footer-actions">
+                <div className="new-order-total" aria-live="polite">
+                  <span>Total</span>
+                  <strong>{pricing.quote ? '$' + pricing.quote.total.toLocaleString('es-CL') : (selectedLines.length ? '…' : '$0')}</strong>
                 </div>
-                <button onClick={handleCreateOrder} disabled={orderBlocked} style={{ display:'flex', alignItems:'center', gap:'6px', padding:'8px 20px', borderRadius:'8px', border:'none', backgroundColor:orderBlocked?colors.bgHover:colors.green, color:orderBlocked?colors.textMuted:'#fff', fontWeight:700, fontSize:'13px', cursor:orderBlocked?'not-allowed':'pointer' }}>
+                <button type="button" className="new-order-confirm" onClick={handleCreateOrder} disabled={orderBlocked}>
                   <ShoppingCart size={14} />
                   {creatingOrder ? 'Creando...' : 'Crear orden'}
                 </button>
               </div>
             </div>
-            </fieldset>
           </div>
         </div>
       )}
