@@ -39,7 +39,7 @@ const normalizeProductSearch = (value) => String(value || '')
   .toLowerCase()
   .trim();
 
-export default function ChatWindow({ conversation, drafts, messages, availableConversations = [], onSendMessage, onToggleAgentMode, onRefresh, onEscalationFeedback, onDeleteMessages, currentUserEmail, onBack, isMobile, botTyping, onConversationUpdated, onAlternateConversationStarted, onSelectConversation, canManagePromotionalPricing = false }) {
+export default function ChatWindow({ conversation, drafts, messages, availableConversations = [], onSendMessage, onToggleAgentMode, onRefresh, onEscalationFeedback, onDeleteMessages, currentUserEmail, onBack, isMobile, botTyping, onConversationUpdated, onAlternateConversationStarted, onSelectConversation, canManagePromotionalPricing = false, canPrepareOrders = false }) {
   const { colors, isDark } = useTheme();
   const inputText = useConversationDraft(drafts, conversation.id);
   const setInputText = value => drafts.update(conversation.id, value);
@@ -406,6 +406,11 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [orderDetails, setOrderDetails] = useState(addressDetails);
   const [orderCity, setOrderCity]             = useState('');
   const [orderNote, setOrderNote]             = useState('');
+  const [orderDeliveryDate, setOrderDeliveryDate] = useState('');
+  const [preparingOrder, setPreparingOrder] = useState(false);
+  const [orderReview, setOrderReview] = useState(null);
+  const [reviewAccepted, setReviewAccepted] = useState(false);
+  const orderSession = useRef(0);
   const [sendSummary, setSendSummary]         = useState(true);
   const [creatingOrder, setCreatingOrder]     = useState(false);
   const [orderError, setOrderError]           = useState('');
@@ -994,7 +999,13 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
 
   // ── Order modal handlers ────────────────────────────────────────
   const openOrderModal = async () => {
+    const session = ++orderSession.current;
     setShowOrderModal(true);
+    setSendSummary(true);
+    setOrderDeliveryDate('');
+    setPreparingOrder(false);
+    setOrderReview(null);
+    setReviewAccepted(false);
     setEditingOrderProduct(null);
     setOrderItems({});
     setOrderProductSearch('');
@@ -1011,7 +1022,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       const phone = conversation.phone_number;
       const cr = await api.get('/contacts/by-phone', { params: { phone } });
       const ct = cr.data?.contact;
-      if (ct) {
+      if (ct && session === orderSession.current) {
         const addr = ct.address1 || ct.address || '';
         if (addr) setOrderAddress(addr);
         if (ct.city) setOrderCity(ct.city);
@@ -1020,9 +1031,56 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     } catch { /* ignorar si falla */ }
     try {
       const r = await api.get('/products/order-options', { params: { phone: conversation.phone_number } });
-      setProducts((r.data.products || []).map(p => ({ ...p, _specialPrice: p.special_price })));
-    } catch { setProducts([]); }
-    finally { setProductsLoading(false); }
+      if (session === orderSession.current) setProducts((r.data.products || []).map(p => ({ ...p, _specialPrice: p.special_price })));
+    } catch { if (session === orderSession.current) setProducts([]); }
+    finally { if (session === orderSession.current) setProductsLoading(false); }
+    return session;
+  };
+
+  const prepareOrderFromChat = async (session = orderSession.current) => {
+    if (session !== orderSession.current) return;
+    setPreparingOrder(true);
+    setOrderError('');
+    try {
+      const { data: { draft } } = await api.post(`/conversations/${conversation.id}/orders/prepare-from-chat`);
+      if (session !== orderSession.current) return;
+      const items = {};
+      const uncertainItems = [];
+      for (const item of draft.items) {
+        if (item.productId && item.quantity) {
+          items[item.productId] = (items[item.productId] || 0) + item.quantity;
+        } else {
+          uncertainItems.push(`${item.label}${item.quantity ? ` × ${item.quantity}` : ''} (${item.productId ? 'falta cantidad' : 'revisar producto'})`);
+        }
+      }
+      if (draft.items.length) {
+        setOrderItems(items);
+        setLineDiscounts({});
+      }
+      if (draft.address) {
+        setOrderAddress(draft.address);
+        setOrderCity(draft.city || '');
+        setOrderDetails(addressDetails(draft));
+      }
+      if (draft.deliveryDate || draft.dateUncertain) setOrderDeliveryDate(draft.deliveryDate || '');
+      const needsReview = uncertainItems.length > 0 || draft.addressUncertain || draft.dateUncertain;
+      setOrderReview({ uncertainItems, address: draft.addressUncertain, date: draft.dateUncertain,
+        needsReview, empty: !draft.items.length && !needsReview });
+      setReviewAccepted(false);
+    } catch (err) {
+      if (session === orderSession.current) setOrderError(err.response?.data?.error || 'No se pudo preparar la orden desde el chat.');
+    } finally {
+      if (session === orderSession.current) setPreparingOrder(false);
+    }
+  };
+
+  const changeChatMode = async (mode) => {
+    try {
+      await onToggleAgentMode(conversation.id, conversation.agent_mode, mode);
+      if (mode === 'human' && canPrepareOrders) await prepareOrderFromChat(await openOrderModal());
+    } catch (err) {
+      setError(err.response?.data?.error || 'No se pudo cambiar el modo de atención.');
+    }
   };
 
   const setQty = (id, delta) => {
@@ -1038,12 +1096,13 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   };
 
   const handleCreateOrder = async () => {
+    if (preparingOrder || (orderReview?.needsReview && !reviewAccepted)) return;
     if (!pricing.quote) { setOrderError('Revisa los precios antes de crear la orden.'); return; }
     setCreatingOrder(true); setOrderError('');
     try {
       const shippingAddress = orderAddress.trim() ? { address: orderAddress.trim(), city: orderCity.trim(), ...orderDetails } : {};
       const { data } = await api.post(`/conversations/${conversation.id}/orders`, {
-        ...pricing.orderBody, sendSummary, shippingAddress,
+        ...pricing.orderBody, sendSummary, shippingAddress, deliveryDate: orderDeliveryDate || null,
         note: orderNote.trim(),
       });
       setError(data.summaryWarning ? `Pedido #DR-${data.order.id} creado. ${data.summaryWarning}` : null);
@@ -1051,7 +1110,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       setOrderItems({});
       setOrderAddress('');
       setOrderCity('');
-    setOrderDetails(addressDetails());
+      setOrderDeliveryDate('');
+      setOrderDetails(addressDetails());
       setOrderNote('');
       setLineDiscounts({});
     } catch (err) {
@@ -1096,6 +1156,9 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     productId: id, quantity, name: products.find(p => String(p.id) === id)?.title || '', ...lineDiscounts[id],
   }));
   const pricing = useManualOrderPricing(conversation?.phone_number, selectedLines, showOrderModal);
+  const todayForDelivery = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date());
+  const orderBlocked = creatingOrder || preparingOrder || productsLoading || !pricing.quote ||
+    Boolean(orderDeliveryDate && orderDeliveryDate < todayForDelivery) || (orderReview?.needsReview && !reviewAccepted);
   const changeLineDiscount = (index, changes) => {
     const id = selectedLines[index].productId;
     setLineDiscounts(previous => ({ ...previous, [id]: { ...previous[id], ...changes } }));
@@ -1169,7 +1232,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const agentToggle = (
     <AgentToggle
       mode={conversation.agent_mode}
-      onToggle={() => onToggleAgentMode(conversation.id, conversation.agent_mode, conversation.agent_mode === 'human' ? 'ai' : 'human')}
+            onToggle={() => changeChatMode(conversation.agent_mode === 'human' ? 'ai' : 'human')}
       isMobile={isMobile}
     />
   );
@@ -1643,7 +1706,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         }}>
           <MessagesSquare size={14} />
           <span style={{ flex: 1 }}>Diva está coordinando una respuesta con el equipo.</span>
-          <button onClick={() => onToggleAgentMode(conversation.id, conversation.agent_mode, 'human')}
+          <button onClick={() => changeChatMode('human')}
             style={{ border: 'none', borderRadius: '12px', padding: '4px 10px', cursor: 'pointer', color: 'white', background: '#7c3aed' }}>
             Tomar control
           </button>
@@ -2246,12 +2309,22 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                   </span>
                 )}
               </div>
-              <button onClick={() => setShowOrderModal(false)} style={{ background:'none', border:'none', cursor:'pointer', color:colors.textMuted, padding:'4px' }}>
+              <button aria-label="Cerrar nueva orden" onClick={() => { ++orderSession.current; setShowOrderModal(false); }} style={{ background:'none', border:'none', cursor:'pointer', color:colors.textMuted, padding:'4px' }}>
                 <X size={18} />
               </button>
             </div>
 
-            <div style={{ minHeight:0, overflowY:'auto' }}>
+            <fieldset disabled={preparingOrder || creatingOrder} style={{ minHeight:0, minWidth:0, overflowY:'auto', border:0, margin:0, padding:0 }}>
+            {canPrepareOrders && <div style={{ padding:'10px 16px', borderBottom:`1px solid ${colors.border}` }}>
+              <button type="button" disabled={productsLoading} onClick={() => prepareOrderFromChat()}
+                style={{ padding:'7px 12px', borderRadius:8, background:colors.bgHover, color:colors.textPrimary, border:`1px solid ${colors.border}` }}>
+                {preparingOrder ? 'Preparando desde el chat…' : 'Preparar desde el chat'}
+              </button>
+              {orderReview?.empty && <div role="status" style={{ marginTop:6, fontSize:12, color:colors.textSecondary }}>No encontré una solicitud nueva en los mensajes recientes.</div>}
+              {orderReview?.uncertainItems.length > 0 && <ul style={{ fontSize:12, color:'#f59e0b', marginBottom:0 }}>
+                {orderReview.uncertainItems.map((item, index) => <li key={index}>{item}</li>)}
+              </ul>}
+            </div>}
             {/* Buscador de productos */}
             <div style={{ padding:'10px 16px', borderBottom:`1px solid ${colors.border}`, backgroundColor:colors.bgPanel }}>
               <div style={{ position:'relative' }}>
@@ -2445,7 +2518,14 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 <div style={{ fontSize:'11px', color:colors.textSecondary, textTransform:'uppercase', letterSpacing:'0.5px' }}>Dirección de despacho</div>
                 <ClientAddressFields phone={conversation.phone_number} address={orderAddress} city={orderCity}
                   details={orderDetails} onDetailsChange={setOrderDetails} onAddressChange={setOrderAddress} onCityChange={setOrderCity} colors={colors} compact />
+                {orderReview?.address && <span style={{ fontSize:12, color:'#f59e0b' }}>Revisa la dirección y la comuna con el chat.</span>}
               </div>
+              <label style={{ marginBottom:'12px', display:'flex', flexDirection:'column', gap:6, fontSize:12, color:colors.textSecondary }}>
+                Fecha de entrega (opcional)
+                <input type="date" min={todayForDelivery} value={orderDeliveryDate} onChange={e => setOrderDeliveryDate(e.target.value)}
+                  style={{ width:'100%', boxSizing:'border-box', background:colors.bgSub, color:colors.textPrimary, border:`1px solid ${colors.border}`, borderRadius:8, padding:'8px 10px' }} />
+                {orderReview?.date && <span style={{ color:'#f59e0b' }}>La fecha del chat requiere revisión.</span>}
+              </label>
               <div style={{ marginBottom:'12px', display:'flex', flexDirection:'column', gap:'6px' }}>
                 <div style={{ display:'flex', justifyContent:'space-between', gap:'8px', alignItems:'center' }}>
                   <div style={{ fontSize:'11px', color:colors.textSecondary, textTransform:'uppercase', letterSpacing:'0.5px' }}>Nota para este despacho (opcional)</div>
@@ -2463,9 +2543,13 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
               </div>
               <ManualOrderPricing colors={colors} pricing={pricing} items={selectedLines} onLineChange={changeLineDiscount} />
 
+              {orderReview?.needsReview && <label style={{ display:'flex', gap:8, marginBottom:12, fontSize:13, color:colors.textSecondary }}>
+                <input type="checkbox" checked={reviewAccepted} onChange={e => setReviewAccepted(e.target.checked)} />
+                Revisé los datos marcados
+              </label>}
               <label style={{ display:'flex', alignItems:'center', gap:'8px', marginBottom:'12px', cursor:'pointer', fontSize:'13px', color:colors.textSecondary }}>
                 <input type="checkbox" checked={sendSummary} onChange={e => setSendSummary(e.target.checked)} />
-                Enviar resumen por WhatsApp al cliente
+                Enviar resumen por el WhatsApp de este chat
               </label>
               {orderError && <div style={{ color:colors.red, fontSize:'12px', marginBottom:'8px' }}>{orderError}</div>}
               <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between' }}>
@@ -2475,13 +2559,13 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                     <span style={{ fontWeight:700, fontSize:'16px', color:colors.green }}>{pricing.quote ? '$' + pricing.quote.total.toLocaleString('es-CL') : (selectedLines.length ? '…' : '$0')}</span>
                   </div>
                 </div>
-                <button onClick={handleCreateOrder} disabled={creatingOrder || !pricing.quote} style={{ display:'flex', alignItems:'center', gap:'6px', padding:'8px 20px', borderRadius:'8px', border:'none', backgroundColor:pricing.quote?colors.green:colors.bgHover, color:pricing.quote?'#fff':colors.textMuted, fontWeight:700, fontSize:'13px', cursor:creatingOrder||!pricing.quote?'not-allowed':'pointer', opacity:creatingOrder?0.7:1 }}>
+                <button onClick={handleCreateOrder} disabled={orderBlocked} style={{ display:'flex', alignItems:'center', gap:'6px', padding:'8px 20px', borderRadius:'8px', border:'none', backgroundColor:orderBlocked?colors.bgHover:colors.green, color:orderBlocked?colors.textMuted:'#fff', fontWeight:700, fontSize:'13px', cursor:orderBlocked?'not-allowed':'pointer' }}>
                   <ShoppingCart size={14} />
                   {creatingOrder ? 'Creando...' : 'Crear orden'}
                 </button>
               </div>
             </div>
-            </div>
+            </fieldset>
           </div>
         </div>
       )}

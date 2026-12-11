@@ -2165,7 +2165,7 @@ async function withCollectionPurchase(orgId, phone, write) {
   }
 }
 
-async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, creationGuard = null }) {
+async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, deliveryDate = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, creationGuard = null }) {
   const insert = async (sql, params) => creationGuard
     ? require('../services/order-creation-policy').persistBotOrder(pool, {
         orgId: organizationId, conversationId, additionalOrderId: creationGuard.additionalOrderId || null,
@@ -2175,9 +2175,9 @@ async function createOrder({ conversationId, organizationId, items, customerName
       }, sql, params)
     : withCollectionPurchase(organizationId, customerPhone, async client => (await client.query(sql, params)).rows[0]);
   const order = await insert(
-    `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status, notes, delivery_note)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING *`,
-    [conversationId, organizationId, JSON.stringify(items), customerName, customerPhone, JSON.stringify(shippingAddress), totalPrice, status, note || null]
+    `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status, notes, delivery_note, delivery_date)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10::date) RETURNING *`,
+    [conversationId, organizationId, JSON.stringify(items), customerName, customerPhone, JSON.stringify(shippingAddress), totalPrice, status, note || null, deliveryDate]
   );
   // Un pedido ya persistido es la fuente de verdad. Cerrar cualquier toma de
   // pedido anterior evita que el bot retome un carrito obsoleto después de

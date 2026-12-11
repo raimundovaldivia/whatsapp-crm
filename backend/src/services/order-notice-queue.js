@@ -128,11 +128,12 @@ async function staleReason(pool, orgId, message, now) {
   }
   if (ref.summaryOrderId) {
     const queuedAt = message.outbound_queue.queuedAt;
-    const { rows: [order] } = await pool.query(`SELECT status,
+    const { rows: [order] } = await pool.query(`SELECT status, delivery_date::text AS delivery_date,
       (COALESCE(updated_at,created_at) AT TIME ZONE 'UTC') > $3::timestamptz AS changed
       FROM orders WHERE id=$1 AND organization_id=$2`, [ref.summaryOrderId, orgId, queuedAt]);
     if (!order || order.changed || ['cancelled','cancelado','entregado','delivered'].includes(order.status)) return 'El pedido cambió después de preparar el resumen';
-    if (!policy.isChatMessagingHour(new Date(queuedAt))) {
+    if (ref.manualOrder && order.delivery_date !== ref.deliveryDate) return 'Cambió la fecha programada del pedido';
+    if (!ref.manualOrder && !policy.isChatMessagingHour(new Date(queuedAt))) {
       const { rows: [chat] } = await pool.query(`SELECT agent_mode, EXISTS(SELECT 1 FROM messages newer
         WHERE newer.conversation_id=c.id AND newer.id>$3 AND (newer.outbound_queue IS NULL OR newer.outbound_queue->>'state'='sent')) AS changed
         FROM conversations c WHERE c.id=$1 AND c.organization_id=$2`, [message.conversation_id, orgId, message.id]);

@@ -63,6 +63,22 @@ test('si cambia el historial de cobro en espera, cancela el recordatorio de la e
   assert.equal(f.sent.length, 0);
 });
 
+test('una orden en modo manual puede enviar su resumen programado y una fecha cambiada lo invalida', async t => {
+  const f = await fixture(t);
+  await f.pool.query("ALTER TABLE conversations ADD COLUMN agent_mode TEXT DEFAULT 'human'");
+  await f.pool.query('CREATE TABLE orders(id INT, organization_id INT, status TEXT, delivery_date DATE, created_at TIMESTAMP, updated_at TIMESTAMP)');
+  await f.pool.query(`INSERT INTO orders VALUES (41,1,'draft','2099-02-05',NOW()::timestamp - interval '1 minute',NULL),
+      (42,1,'draft','2099-02-07',NOW()::timestamp - interval '1 minute',NULL)`);
+  await f.enqueue(0, 'order_summary', { summaryOrderId: 41, manualOrder: true, deliveryDate: '2099-02-05' });
+  await f.enqueue(1, 'order_summary', { summaryOrderId: 42, manualOrder: true, deliveryDate: '2099-02-06' });
+  assert.equal((await f.service.tick(1, f.options)).outbound_queue.state, 'sent');
+  f.advance(121);
+  const result = await f.service.tick(1, f.options);
+  assert.equal(result.outbound_queue.state, 'cancelled');
+  assert.match(result.outbound_queue.reason, /Cambió la fecha programada/);
+  assert.equal(f.sent.length, 1);
+});
+
 test('un comprobante del cliente recibido después de encolar bloquea el WhatsApp del lote', async t => {
   const proofs = new Map();
   const f = await fixture(t, {

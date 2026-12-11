@@ -588,6 +588,7 @@ export default function App() {
                 onRefresh={loadConversations}
                 botTyping={botTypingConvs.has(selectedId)}
                 canManagePromotionalPricing={canManagePromotionalPricing}
+                canPrepareOrders={['owner', 'admin', 'supervisor'].includes(userRole)}
                 onEscalationFeedback={async (convId, feedback) => {
                   await conversationsAPI.sendEscalationFeedback(convId, feedback);
                 }}

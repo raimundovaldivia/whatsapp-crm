@@ -124,8 +124,8 @@ async function draft(orgId, kind, fields, recent) {
   throw Object.assign(new Error('La IA no produjo un aviso válido.'), { code: 'AI_NOTICE_INVALID', status: 503 });
 }
 
-async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paymentMethod, agentType = kind, respectSendingHours = false, queueRef = {}, io = null }) {
-  const config = await channel(orgId, true);
+async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paymentMethod, agentType = kind, respectSendingHours = false, queueRef = {}, chat = null, io = null }) {
+  const config = chat ? chat.config : await channel(orgId, true);
   if (!config) throw Object.assign(new Error('El canal Evolution de la tienda no está conectado.'), { code: 'EVOLUTION_UNAVAILABLE', status: 409 });
   const rawPhone = String(stop.phone || '').trim();
   const phone = db.normalizePhone(rawPhone);
@@ -135,7 +135,7 @@ async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paym
   const values = { ...fields };
   if (firstName && !/^(?:cliente|[+\d()-]+)$/i.test(firstName)) values.NOMBRE = firstName;
   if (label) values.PEDIDO = label;
-  const conversation = await db.upsertConversation(orgId, phone, stop.customerName || stop.customer_name, config.id);
+  const conversation = chat?.conversation ?? await db.upsertConversation(orgId, phone, stop.customerName || stop.customer_name, config.id);
   const ref = stop.queueRef || queueRef;
   if (ref.key || ref.charges?.length) {
     const prior = await noticeQueue.existing(db.getPool(), conversation.id, ref);
@@ -147,7 +147,11 @@ async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paym
   );
   const recent = new Set(rows.filter(row => row.content).map(row => wording(row.content)));
   const transferDelivery = ['entregado', 'partial'].includes(kind) && ['transferencia', 'mixto'].includes(paymentMethod);
-  const body = await draft(orgId, kind, values, recent);
+  const body = await draft(orgId, kind, values, recent).catch(error => {
+    if (kind !== 'order_summary' || !chat || !label) throw error;
+    console.warn('[OrderNotices] Resumen con texto estándar:', error.code || error.name);
+    return `Registramos tu pedido ${label}. Coordinaremos la entrega y el pago por este chat.`;
+  });
   // El medio elegido por el repartidor no acredita que el dinero haya ingresado.
   const paymentLine = transferDelivery
     ? 'Medio de pago registrado: ' + (paymentMethod === 'mixto' ? 'efectivo y transferencia' : 'transferencia')
