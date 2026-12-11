@@ -239,6 +239,14 @@ function expireDue(offers, now = new Date()) {
  * camino que las promociones de plantilla. Sin tope: unitPrice para cualquier
  * cantidad. Con tope: precios exactos hasta el tope; sobre el tope, catálogo.
  */
+const TEMPLATE = 'oferta_personal_campana';
+
+function usesGroupPricing(offer) {
+  const scope = offer.scope;
+  return Array.isArray(scope?.product_ids) || scope?.min_units != null
+    || scope?.cap_units != null || campaignShipping.parse(scope?.shipping) != null;
+}
+
 function toPromotionContext(offer, now = new Date()) {
   if (!offer || offer.product_id == null || offer.offer_price == null) return null;
   const ids = offerProductIds(offer);
@@ -247,13 +255,11 @@ function toPromotionContext(offer, now = new Date()) {
   const cap = offer.scope && typeof offer.scope === 'object' ? offer.scope.cap_units : null;
   const minimum = offer.scope?.min_units ?? null;
   const shipping = campaignShipping.parse(offer.scope?.shipping);
-  const useGroupPricing = grouped || minimum != null || shipping != null;
-  const quantities = {};
-  if (cap && !useGroupPricing) for (let q = 1; q <= cap; q += 1) quantities[String(q)] = price * q;
+  const useGroupPricing = usesGroupPricing(offer);
   const expiresAt = toDate(offer.expires_at)?.toISOString() || null;
   const active = offer.status === 'sent' && !isExpired(offer, now);
   return {
-    templateName: 'oferta_personal_campana',
+    templateName: TEMPLATE,
     offerId: offer.id ?? null,
     ...(active && shipping && offer.id != null ? {
       campaignShippingOffers: [{ offerId: offer.id, messageId: offer.message_id, rule: shipping }],
@@ -270,7 +276,7 @@ function toPromotionContext(offer, now = new Date()) {
     freeGift: null,
     specialPrices: Object.fromEntries(ids.map(key => [key, useGroupPricing
       ? { campaignGroup: { id: offer.id, cap, price, minimum } }
-      : { unitPrice: cap ? 0 : price, quantities }])),
+      : { unitPrice: price, campaignUnitPrice: true }])),
     sentDay: null,
     validUntil: expiresAt ? expiresAt.slice(0, 10) : null,
     validOnlyToday: false,
@@ -315,6 +321,7 @@ function offerCatalogForAudience(catalog, audience) {
 }
 
 module.exports = {
+  TEMPLATE, usesGroupPricing,
   offerCatalogForAudience,
   offerProductIds,
   duplicateOfferProducts,
