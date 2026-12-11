@@ -71,7 +71,7 @@ function evidenceLabel(order) {
   if (evidence?.bank_movement_id) return { text:'Verificado en cartola', color:'#38bdf8' };
   if (evidence?.voucher_status === 'installment') return { text:'Abono verificado', color:'#22c55e' };
   if (evidence?.voucher_status === 'verified') return { text:'Voucher verificado', color:'#22c55e' };
-  if (evidence?.voucher_status === 'pre_verified') return { text:'Voucher por revisar', color:'#60a5fa' };
+  if (evidence?.voucher_status === 'pre_verified') return { text:'Voucher por revisar', color:'#60a5fa', reviewable:true };
   if (evidence?.voucher_status === 'pending') return { text:'Voucher pendiente', color:'#f59e0b' };
   if (order?.customer_reviewable_proof_id) return { text:'Cliente con comprobante por revisar', color:'#f59e0b' };
   return { text:'Sin respaldo de pago', color:'#94a3b8' };
@@ -346,6 +346,28 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const selectChargeable = rows => setSelectedKeys(new Set(rows.slice(0, MAX_REMINDER_ORDERS).map(orderKey)));
   const inputStyle = { background: colors.bgPanel, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '7px 10px' };
 
+  const evidenceStatus = (order, badge = false) => {
+    const evidence = evidenceLabel(order);
+    const voucherId = order.evidence?.voucher_id;
+    const style = badge
+      ? { color:evidence.color, border:`1px solid ${evidence.color}55`, borderRadius:'999px', padding:'4px 8px', display:'inline-flex', gap:'4px', alignItems:'center' }
+      : { color:evidence.color };
+    const detail = <>
+      {badge && order.paid && <CheckCircle2 size={13} />}
+      {evidence.text}
+      {badge && order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}
+    </>;
+    const className = badge ? 'payment-accounts__detail' : undefined;
+
+    if (evidence.reviewable && voucherId) {
+      return <button type="button" className={className}
+        style={{ border:0, padding:0, ...style, background:'transparent', fontFamily:'inherit', cursor:'pointer', textDecoration:'underline' }}
+        onClick={() => openVoucher({ id: voucherId })}>{detail}</button>;
+    }
+
+    return <span className={className} style={style}>{detail}</span>;
+  };
+
   const voucherButtons = order => {
     const linkedId = order.evidence?.voucher_id;
     const customerId = order.customer_reviewable_proof_id;
@@ -575,19 +597,19 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         </div>}
         <div style={{ overflowX:'auto', border:`1px solid ${colors.border}`, borderRadius:10 }}><table className="payment-accounts__orders" style={{ width:'100%', borderCollapse:'collapse', color:colors.textPrimary, background:colors.bgPanel }}>
           <thead><tr>{['Seleccionar','Cliente / teléfono','Pedido','Fecha del cargo','Total','Pagado al cierre','Pendiente al cierre','Respaldo','Recordatorios enviados','Estado del pedido','Chat'].map(label => <th key={label}>{label}</th>)}</tr></thead>
-          <tbody>{rows.map(order => { const ev = evidenceLabel(order); return <tr key={`${order.source}:${order.id}`} style={{ borderTop:`1px solid ${colors.border}` }}>
+          <tbody>{rows.map(order => <tr key={`${order.source}:${order.id}`} style={{ borderTop:`1px solid ${colors.border}` }}>
             <td>{orderCheckbox(order)}</td>
             <td><strong>{order.customer_name}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{order.customer_phone || 'Sin teléfono'}</div></td>
             <td>{order.label}<div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{order.source === 'bot' ? 'CRM' : 'Shopify'}</div></td>
             <td>{fmtDate(order.charge_date)}</td><td>{CLP(order.amount)}</td><td>{CLP(order.closing_paid)}</td>
             <td style={{ color:order.closing_due > 0 ? colors.amber : colors.success, fontWeight:800 }}>{CLP(order.closing_due)}</td>
             <td><div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:8 }}>
-              <span style={{ color:ev.color }}>{ev.text}</span>{voucherButtons(order)}
+              {evidenceStatus(order)}{voucherButtons(order)}
             </div></td>
             <td>{reminderCount(order)}{order.collection_status && <div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</div>}</td>
             <td>{orderPaymentAction(order)}</td>
             <td>{chatButton(order, order.customer_name, order.customer_phone)}</td>
-          </tr>; })}</tbody>
+          </tr>)}</tbody>
         </table></div>
       </section>; })) : accounts.length === 0 ? (
         <div style={{ color:colors.textMuted, padding:'35px', textAlign:'center' }}>No hay cuentas para este período y filtro.</div>
@@ -607,9 +629,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
               <ChevronDown size={15} color={colors.textMuted} />
             </summary>
             <div style={{ borderTop:`1px solid ${colors.border}` }}>
-              {account.orders.map(order => {
-                const ev = evidenceLabel(order);
-                return <div className="payment-account__order" key={orderKey(order)} style={{ borderBottom:`1px solid ${colors.border}` }}>
+              {account.orders.map(order => (
+                <div className="payment-account__order" key={orderKey(order)} style={{ borderBottom:`1px solid ${colors.border}` }}>
                   {orderCheckbox(order)}
                   <CircleDollarSign size={16} color={order.paid ? colors.success : colors.amber} />
                   <div style={{ flex:'1 1 220px' }}><strong className="payment-accounts__name" style={{ color:colors.textPrimary }}>{order.label}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
@@ -621,13 +642,13 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                   </details>}
                   <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>
                   {order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
-                  <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
+                  {evidenceStatus(order, true)}
                   {voucherButtons(order)}
                   {chatButton(order, account.customer_name, order.customer_phone || account.customer_phone)}
                   <strong style={{ color:order.balance > 0 ? colors.amber : colors.success, minWidth:'105px', textAlign:'right' }}>{order.balance > 0 ? 'Saldo' : 'Pagado'} {CLP(order.balance > 0 ? order.balance : order.amount)}</strong>
                   {orderPaymentAction(order)}
-                </div>;
-              })}
+                </div>
+              ))}
             </div>
           </details>;
         })}
