@@ -1,6 +1,6 @@
 import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.jsx';
 import ReturnsPanel from './ReturnsPanel.jsx';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { formatDateTime } from '../utils/dates.js';
 import {
   ShoppingBag, RefreshCw, ExternalLink, Send, RotateCcw,
@@ -160,7 +160,7 @@ function getShopifyFulfillmentStyle(status, colors) {
 }
 
 // ─── Componente principal ─────────────────────────────────────────
-export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false }) {
+export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false, chatMessages, onSendChatReply }) {
   const [returnOrder,setReturnOrder]=useState(null);
   const { colors } = useTheme();
   const [botOrders,        setBotOrders]        = useState([]);
@@ -205,6 +205,10 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const [drawerMsgs,     setDrawerMsgs]     = useState([]);
   const [drawerLoading,  setDrawerLoading]  = useState(false);
   const [drawerError,    setDrawerError]    = useState(false);
+  const [drawerDrafts, setDrawerDrafts] = useState({});
+  const [drawerSendError, setDrawerSendError] = useState('');
+  const [drawerSending, setDrawerSending] = useState(false);
+  const drawerSendLock = useRef(false);
   const drawerRequestRef = useRef(0);
   const [accountsRefresh, setAccountsRefresh] = useState(0);
   const drawerEndRef = useRef(null);
@@ -219,6 +223,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     setDrawerConversationId(convId);
     setDrawerMsgs([]);
     setDrawerError(false);
+    setDrawerSendError('');
     setDrawerLoading(true);
     try {
       const data = await conversationsAPI.getMessages(convId, { preview: paymentsMode });
@@ -236,6 +241,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const openConvDrawer = useCallback((convId, name, phone, orderLabel) => {
     if (!convId) return;
     setConvDrawer({ convId, name, phone, orderLabel });
+    setDrawerDrafts({});
     setDrawerChannels([]);
     setDrawerChannelsStatus('');
     loadDrawerMessages(convId);
@@ -263,9 +269,50 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [convDrawer, closeConvDrawer]);
 
+  const drawerLiveMsgs = chatMessages?.[drawerConversationId];
+  const visibleDrawerMsgs = useMemo(() => {
+    if (!drawerLiveMsgs?.length) return drawerMsgs;
+    const byId = new Map(drawerMsgs.map(message => [message.id, message]));
+    for (const message of drawerLiveMsgs) {
+      byId.set(message.id, { ...byId.get(message.id), ...message });
+    }
+    return [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  }, [drawerMsgs, drawerLiveMsgs]);
+
+  const lastDrawerMessageId = visibleDrawerMsgs.at(-1)?.id;
   useEffect(() => {
-    if (drawerMsgs.length) drawerEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [drawerMsgs]);
+    if (!drawerLoading && lastDrawerMessageId != null) {
+      drawerEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [drawerLoading, drawerConversationId, lastDrawerMessageId]);
+
+  const drawerDraft = drawerDrafts[drawerConversationId] || '';
+  const drawerCanReply = Boolean(onSendChatReply && drawerConversationId && !drawerLoading && !drawerError);
+  const drawerSendDisabled = !drawerCanReply || drawerSending || !drawerDraft.trim();
+  const sendDrawerReply = async event => {
+    event.preventDefault();
+    const text = drawerDraft.trim();
+    if (!drawerCanReply || !text || drawerSendLock.current) return;
+    const conversationId = drawerConversationId;
+    const requestId = drawerRequestRef.current;
+    drawerSendLock.current = true;
+    setDrawerSending(true);
+    setDrawerSendError('');
+    try {
+      await onSendChatReply(conversationId, text);
+      if (requestId === drawerRequestRef.current) {
+        setDrawerDrafts(drafts => ({ ...drafts, [conversationId]: '' }));
+      }
+    } catch (error) {
+      if (requestId === drawerRequestRef.current) {
+        const detail = error.response?.data;
+        setDrawerSendError(detail?.message || detail?.error || 'No se pudo confirmar el envío. Revisa el historial antes de volver a intentarlo.');
+      }
+    } finally {
+      drawerSendLock.current = false;
+      setDrawerSending(false);
+    }
+  };
 
   // Filtros
   const [searchQuery,  setSearchQuery]  = useState('');
@@ -1462,7 +1509,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
               ) : drawerChannels.length > 1 ? (
                 <label style={{ display: 'grid', gap: '4px' }}>
                   Número de WhatsApp
-                  <select value={String(drawerConversationId)} onChange={event => loadDrawerMessages(event.target.value)}
+                  <select value={String(drawerConversationId)} disabled={drawerSending} onChange={event => loadDrawerMessages(event.target.value)}
                     style={{ width: '100%', padding: '5px 7px', border: `1px solid ${colors.border}`, borderRadius: 6, color: colors.textPrimary, backgroundColor: colors.bgPanel }}>
                     {drawerChannels.map(channel => {
                       const number = comparablePhone(channel.whatsapp_channel_phone);
@@ -1483,9 +1530,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
               <div role="alert" style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>
                 No se pudo cargar el chat. <button type="button" onClick={() => loadDrawerMessages(drawerConversationId)}>Reintentar</button>
               </div>
-            ) : drawerMsgs.length === 0 ? (
+            ) : visibleDrawerMsgs.length === 0 ? (
               <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>Sin mensajes</div>
-            ) : drawerMsgs.map((msg, i) => {
+            ) : visibleDrawerMsgs.map((msg, i) => {
               const isOut = msg.direction === 'outbound';
               return (
                 <div key={msg.id ?? i} style={{ display: 'flex', justifyContent: isOut ? 'flex-end' : 'flex-start' }}>
@@ -1498,6 +1545,8 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                     </div>
                     <div style={{ color: colors.textSecondary, fontSize: '10px', marginTop: '4px', textAlign: isOut ? 'right' : 'left' }}>
                       {formatDateTime(msg.created_at)}
+                      {isOut && msg.status === 'failed' ? ' · No enviado'
+                        : isOut && msg.outbound_queue?.state === 'queued' ? ' · En cola' : ''}
                     </div>
                   </div>
                 </div>
@@ -1505,6 +1554,31 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
             })}
             <div ref={drawerEndRef} />
           </div>
+
+          {paymentsMode && onSendChatReply && (
+            <form onSubmit={sendDrawerReply} style={{ flexShrink: 0, padding: '12px 16px', backgroundColor: colors.bgPanel, borderTop: `1px solid ${colors.border}` }}>
+              {drawerSendError && <div role="alert" style={{ color: colors.red, fontSize: '12px', marginBottom: '8px' }}>{drawerSendError}</div>}
+              <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px' }}>
+                <textarea
+                  aria-label="Respuesta al cliente"
+                  placeholder="Escribe una respuesta..."
+                  value={drawerDraft}
+                  onChange={event => {
+                    const value = event.target.value;
+                    setDrawerDrafts(drafts => ({ ...drafts, [drawerConversationId]: value }));
+                  }}
+                  disabled={!drawerCanReply || drawerSending}
+                  rows={2}
+                  maxLength={4096}
+                  style={{ flex: 1, minWidth: 0, resize: 'vertical', maxHeight: '25vh', padding: '8px 10px', borderRadius: '8px', border: `1px solid ${colors.border}`, backgroundColor: colors.bgSub, color: colors.textPrimary, font: 'inherit', fontSize: '14px' }}
+                />
+                <button type="submit" disabled={drawerSendDisabled} style={ui.btn(colors, 'primary', { opacity: drawerSendDisabled ? 0.55 : 1 })}>
+                  <Send size={14} aria-hidden="true" />
+                  {drawerSending ? 'Enviando...' : 'Enviar'}
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </div>
     )}
