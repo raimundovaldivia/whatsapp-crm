@@ -221,12 +221,17 @@ function matchProduct(name, catalog) {
  * Prioridad: precio especial del contacto > precio por volumen > lista.
  */
 function unitPriceFor(candidate, qty, specialPrices = {}) {
-  const rule = specialPrices[candidate.key] ?? specialPrices[candidate.product_id] ?? specialPrices[norm(candidate.product_title)] ?? specialPrices[norm(candidate.title)];
+  const productRule = specialPrices[candidate.product_id];
+  const rule = productRule?.campaignUnitPrice || productRule?.campaignGroup
+    ? productRule
+    : specialPrices[candidate.key] ?? productRule ?? specialPrices[norm(candidate.product_title)] ?? specialPrices[norm(candidate.title)];
   const sp = rule?.campaignGroup ? rule.previousPrice : rule;
   if (sp && typeof sp === 'object') {
     const total = Number(sp.quantities?.[String(qty)]);
     if (total > 0) return { price: total / qty, source: 'promocion_cantidad' };
-    if (Number(sp.unitPrice) > 0) return { price: Number(sp.unitPrice), source: 'especial' };
+    if (Number(sp.unitPrice) > 0) {
+      return { price: Number(sp.unitPrice), source: sp.campaignUnitPrice ? 'promocion' : 'especial' };
+    }
   }
   if (sp != null && Number(sp) > 0) return { price: Number(sp), source: 'especial' };
   if (candidate.bulk_price && candidate.bulk_min_qty && qty >= candidate.bulk_min_qty) {
@@ -293,6 +298,7 @@ function priceItems(items = [], products = [], opts = {}) {
       quantity:     qty,
       price,
       unit_source:  source,
+      ...(source === 'promocion' ? { promotion_offer: true } : {}),
       product_id:   m.candidate.product_id,
       variant_id:   m.candidate.variant_id,
       matched:      true,
