@@ -50,6 +50,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
     },
     getContact: async () => ({ name: 'Katherine Andrea Bravo Becerra', contact_type: 'customer', client_type: 'personal' }),
     getPrimaryDataSource: async () => null,
+    ...(options.attribution ? { getLatestWhatsappAttribution: async () => options.attribution } : {}),
     getCachedProducts: async () => (options.products || []).map(product => ({ raw_json: JSON.stringify(product) })),
     getProducts: async () => options.products || [],
     getOrderDraft: async () => options.orderDraft || {},
@@ -88,7 +89,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
     './shopify-api': { formatProductsForAI: () => '' },
     './order-pricing': require('../src/services/order-pricing'),
     './order-quote': require('../src/services/order-quote'),
-    './promotion-context': {
+    './promotion-context': options.campaignOffers ? require('../src/services/promotion-context') : {
       fromHistory: () => null,
       restore: () => null,
       promptSection: () => '',
@@ -98,8 +99,8 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
       selectedFreeGift: () => null,
       appliesToDelivery: () => false,
     },
-    './campaign-offers-store': { activeForConversation: async () => [], redeem: async () => null },
-    './campaign-offers': { toPromotionContextMany: () => null },
+    './campaign-offers-store': { activeForConversation: async () => options.campaignOffers || [], redeem: async () => null },
+    './campaign-offers': require('../src/services/campaign-offers'),
     './payment-collection': { getPendingCharges: async () => options.pendingCharges || [] },
     './payment-promises': {
       isTemporaryPaymentAccessIssue: message => /bloque[oó].{0,40}(clave|banco)/i.test(message),
@@ -121,6 +122,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
       classifyIntent: async () => ({ intent: options.intent || 'post_sale', confidence: 1, reason: 'consulta de reparto' }),
     },
     ...(options.salesAgent ? { './agents/sales': options.salesAgent } : {}),
+    ...(options.boxAd ? { './diez-rios-box-ad': options.boxAd } : {}),
     './agents/orders': options.ordersAgent || ordersAgent,
   });
 }
@@ -669,4 +671,45 @@ test('una respuesta a la campaña conserva el estado y responde los gramos del X
   assert.equal(result.response, 'Por huevo con cáscara: XL (Extra grande): 61–68 g.');
   assert.equal(result.newState, 'template_sent');
   assert.deepEqual(stateUpdates, []);
+});
+
+test('el resumen de campaña suma los calibres pedidos al precio enviado aunque el cliente venga del anuncio', async () => {
+  const products = [
+    { id: 51, title: 'Huevos M blancos Bandeja de 30', price: 7900, inventoryQuantity: 30 },
+    { id: 52, title: 'Huevos XL blancos Bandeja de 30', price: 10900, inventoryQuantity: 30 },
+  ];
+  const shipping = { city: 'La Serena y Coquimbo', fee: 1500, free_from_units: 2 };
+  const expires_at = new Date(Date.now() + 86_400_000).toISOString();
+  const campaignOffers = [
+    { id: 1, product_id: '51', offer_price: 5500 },
+    { id: 2, product_id: '52', offer_price: 8400 },
+  ].map(offer => ({ ...offer, message_id: 10, status: 'sent', expires_at,
+    product_title: products.find(p => String(p.id) === offer.product_id).title, scope: { shipping } }));
+  const ad = require('../src/services/diez-rios-box-ad');
+  const options = {
+    activeOrder: false, pipelineState: 'collecting_order', intent: 'wants_to_order',
+    storeSlug: 'diez-rios-mrs96z69', attribution: { ad_id: ad.PREVIOUS_AD_ID },
+    boxAd: { ...ad, resolve: async () => ({
+      fresh: true, messageId: 9, products, specialPrices: { '51': 6900, '52': 9900 },
+      offers: [],
+    }), directPriceReply: () => 'Precio del anuncio' },
+    products, campaignOffers, deliveryEnabled: true, deliveryZone: shipping.city,
+    ordersAgent: { ...ordersAgent, extractOrderData: async (_history, draft) => draft },
+    orderDraft: {
+      customer_name: 'Katherine Bravo', address: 'Avenida del Mar 123', city: 'Coquimbo',
+      items: [{ product_name: products[0].title, quantity: 2 }, { product_name: products[1].title, quantity: 1 }],
+    },
+  };
+  const review = await buildPipeline(null, 'draft', options).processMessage(1, 71, 'Dos M y una XL por favor');
+  assert.match(review.response, /2x Huevos M blancos Bandeja de 30 \u2014 \$11\.000/);
+  assert.match(review.response, /1x Huevos XL blancos Bandeja de 30 \u2014 \$8\.400/);
+  assert.match(review.response, /Despacho: Gratis/);
+  assert.match(review.response, /Total: \$19\.400/);
+
+  const partial = await buildPipeline(null, 'draft', {
+    ...options,
+    orderDraft: { items: [{ product_name: products[1].title, quantity: 1 }] },
+  }).processMessage(1, 71, 'Una XL por favor');
+  assert.match(partial.response, /Subtotal de productos: \$8\.400/);
+  assert.match(partial.response, /despacho cuando tenga la comuna/);
 });
