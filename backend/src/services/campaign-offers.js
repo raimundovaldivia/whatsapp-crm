@@ -71,6 +71,13 @@ function eggOfferVariant(title) {
 }
 
 function validateScope(scope) {
+  const { min_units: minimum, cap_units: cap } = scope || {};
+  if (minimum != null && (!Number.isSafeInteger(minimum) || minimum < 1)) {
+    return 'La compra mínima debe ser un entero mayor que cero';
+  }
+  if (minimum != null && cap != null && minimum > cap) {
+    return 'La compra mínima no puede superar el tope por cliente';
+  }
   if (Array.isArray(scope?.product_ids)) {
     const ids = scope.product_ids;
     if (ids.length < 2 || ids.length > 3 || ids.some(id => typeof id !== 'string' || !/^[1-9]\d*$/.test(id))
@@ -80,8 +87,8 @@ function validateScope(scope) {
     return null;
   }
   if (scope === 'all_units') return null;
-  if (scope && typeof scope === 'object' && Number.isInteger(scope.cap_units) && scope.cap_units > 0) return null;
-  return 'scope debe ser "all_units" o { cap_units: entero > 0 }';
+  if ((Number.isSafeInteger(cap) && cap > 0) || (cap == null && minimum != null)) return null;
+  return 'Indica un mínimo o un tope válido para la oferta';
 }
 
 /**
@@ -174,11 +181,17 @@ function applyOfferToItems(items, offer, orderId = null, now = new Date()) {
   const usableForThisOrder = offer && offer.status === 'redeemed' && offer.redeemed_order_id === orderId;
   if (!usableNew && !usableForThisOrder) return { items, applied: false };
   const cap = offer.scope && typeof offer.scope === 'object' ? offer.scope.cap_units : null;
+  const ids = offerProductIds(offer);
+  const eligibleUnits = items.reduce((sum, item) => {
+    const quantity = Number(item.quantity);
+    return ids.includes(String(item.product_id)) && !item.free_gift && quantity > 0 ? sum + quantity : sum;
+  }, 0);
+  if (eligibleUnits < (offer.scope?.min_units ?? 1)) return { items, applied: false };
   let remaining = cap ?? Infinity;
   const next = [];
   for (const item of items) {
     const quantity = Number(item.quantity) || 0;
-    if (!offerProductIds(offer).includes(String(item.product_id)) || remaining <= 0 || quantity <= 0) { next.push(item); continue; }
+    if (!ids.includes(String(item.product_id)) || item.free_gift || remaining <= 0 || quantity <= 0) { next.push(item); continue; }
     const units = Math.min(quantity, remaining);
     remaining -= units;
     next.push({ ...item, quantity: units, price: Number(offer.offer_price), unit_price: Number(offer.offer_price), offer_id: offer.id, offer_units: units, offer_applied: true });
@@ -223,8 +236,10 @@ function toPromotionContext(offer, now = new Date()) {
   const grouped = Array.isArray(offer.scope?.product_ids);
   const price = Number(offer.offer_price);
   const cap = offer.scope && typeof offer.scope === 'object' ? offer.scope.cap_units : null;
+  const minimum = offer.scope?.min_units ?? null;
+  const useGroupPricing = grouped || minimum != null;
   const quantities = {};
-  if (cap && !grouped) for (let q = 1; q <= cap; q += 1) quantities[String(q)] = price * q;
+  if (cap && !useGroupPricing) for (let q = 1; q <= cap; q += 1) quantities[String(q)] = price * q;
   const expiresAt = toDate(offer.expires_at)?.toISOString() || null;
   const active = offer.status === 'sent' && !isExpired(offer, now);
   return {
@@ -233,13 +248,15 @@ function toPromotionContext(offer, now = new Date()) {
     body: '',
     offers: ids.map(key => ({ units: null, quantity: cap || null, descriptor: key,
       label: offer.product_titles?.[key] || offer.product_title || key, price, named: true, direct: true,
-      productId: key, ...(grouped ? { sharedCap: cap, campaignGroupId: offer.id } : {}) })),
+      productId: key,
+      ...(useGroupPricing ? { campaignGroupId: offer.id, sharedCap: cap, minimumUnits: minimum, combinesColors: grouped } : {}),
+    })),
     discountPct: 0,
     categoryDiscounts: [],
     secondUnitDiscounts: [],
     freeGift: null,
-    specialPrices: Object.fromEntries(ids.map(key => [key, grouped
-      ? { campaignGroup: { id: offer.id, cap, price } }
+    specialPrices: Object.fromEntries(ids.map(key => [key, useGroupPricing
+      ? { campaignGroup: { id: offer.id, cap, price, minimum } }
       : { unitPrice: cap ? 0 : price, quantities }])),
     sentDay: null,
     validUntil: expiresAt ? expiresAt.slice(0, 10) : null,

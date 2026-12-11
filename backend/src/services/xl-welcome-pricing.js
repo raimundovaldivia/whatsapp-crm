@@ -69,6 +69,7 @@ function apply(items, ctx) {
   const result = items.map(i => ({ ...i }));
   if (!ctx?.enabled) return result;
   for (const item of result) {
+    if (item.campaign_group_id != null) continue;
     const memberPrice = ctx.adCustomerPrices?.[item.product_id ?? item.id];
     if (memberPrice && !item.free_gift && !item.locked_quote) {
       if (item.unit_source === 'promocion_cantidad') continue;

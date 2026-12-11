@@ -163,3 +163,17 @@ test('una oferta por colores se canjea una vez y se recupera al cancelar', async
     await store.redeemGroups(pool, 1, 10, 501, items);
   } finally { await engine.close(); }
 });
+
+test('un pedido que no alcanza el mínimo deja la oferta disponible', async () => {
+  const { engine, pool } = await setup();
+  try {
+    const offer = await store.createDraft(pool, 1, 10, { ...fields, expires_at: '2099-01-01', scope: { min_units: 2 } });
+    await store.markSent(pool, 1, offer.id, 100, T0);
+    const line = { product_id: '51', quantity: 1, price: 8000, campaign_group_id: offer.id };
+    await assert.rejects(store.redeemGroups(pool, 1, 10, 500, [line]), /cotizar el pedido/);
+    assert.equal((await store.activeForConversation(pool, 1, 10))[0].status, 'sent');
+    await store.redeemGroups(pool, 1, 10, 500, [{ ...line, quantity: 2 }]);
+    assert.equal((await store.activeForConversation(pool, 1, 10))[0].status, 'redeemed');
+    await assert.rejects(store.redeemGroups(pool, 1, 10, 501, [{ ...line, quantity: 2 }]), /cotizar el pedido/);
+  } finally { await engine.close(); }
+});

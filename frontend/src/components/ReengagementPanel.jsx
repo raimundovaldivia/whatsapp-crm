@@ -1,3 +1,4 @@
+import './CampaignOfferFields.css';
 import CampaignProductFilter from './CampaignProductFilter.jsx';
 import PendingCampaignEditor from './PendingCampaignEditor.jsx';
 import JourneyDetails from './JourneyDetails.jsx';
@@ -7,7 +8,7 @@ import {
   UserCheck, RefreshCw, Sparkles, Send, Clock,
   ShoppingBag, TrendingUp,
   CheckSquare, Square, AlertCircle, Loader, Brain, Zap,
-  FileText, Download, MoreVertical, X, Check, History,
+  FileText, Download, MoreVertical, X, Check, History, Plus, Tag, Trash2,
 } from 'lucide-react';
 
 import { api, reengagementAPI } from '../utils/api.js';
@@ -1295,48 +1296,84 @@ function FixedTextPreviewEditor({ number, value, onChange, colors }) {
   );
 }
 
+function campaignOfferTheme(colors) {
+  return {
+    '--offer-surface': colors.bgSub,
+    '--offer-panel': colors.bgPanel,
+    '--offer-input': colors.bgInput,
+    '--offer-border': colors.borderStrong,
+    '--offer-text': colors.textPrimary,
+    '--offer-muted': colors.textSecondary,
+    '--offer-accent': colors.green,
+    '--offer-error': colors.red,
+  };
+}
+
 function CampaignOfferFields({ offer, number, products, excludedProducts, disabled, onChange }) {
+  const { colors, isDark } = useTheme();
   const currentIds = offerProductIds(offer);
   const available = products.filter(product => currentIds.includes(String(product.id)) || !excludedProducts.includes(String(product.id)));
   const cap = offer.scope?.cap_units ?? null;
   const groupIds = offer.scope?.product_ids;
-  const makeScope = (ids, limit) => ids ? { product_ids: ids, cap_units: limit } : (limit == null ? 'all_units' : { cap_units: limit });
+  const minimum = offer.scope?.min_units ?? null;
+  const makeScope = (ids, limit, min) => {
+    if (!ids && limit == null && min == null) return 'all_units';
+    return {
+      ...(ids ? { product_ids: ids } : {}),
+      ...(limit != null ? { cap_units: limit } : {}),
+      ...(min != null ? { min_units: min } : {}),
+    };
+  };
   const productValue = groupIds ? `grupo:${groupIds.join(',')}` : offer.product_id || '';
   function changeProduct(value) {
     const ids = value.startsWith('grupo:') ? value.slice(6).split(',') : null;
-    onChange({ product_id: ids?.[0] || value, scope: makeScope(ids, cap), margin_confirmed: false });
+    onChange({ product_id: ids?.[0] || value, scope: makeScope(ids, cap, minimum), margin_confirmed: false });
   }
+  const invalidMinimum = minimum != null && cap != null && minimum > cap;
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
-      <label style={{ fontSize: 12 }}>Producto
-        <select value={productValue} disabled={disabled} onChange={event => changeProduct(event.target.value)} style={{ width: '100%' }}>
-          <option value="">Selecciona…</option>
-          {[['natural', 'Personas naturales'], ['empresa', 'Empresas']].map(([type, label]) => {
-            const group = offerProductsForAudience(available, type);
-            const groups = groupedEggOffers(offerProductsForAudience(products, type))
-              .filter(({ ids }) => ids.every(id => !excludedProducts.includes(id)));
-            return group.length > 0 && (
-              <optgroup key={type} label={label}>
-                {groups.map(({ title, ids }) => (
-                  <option key={ids.join(',')} value={`grupo:${ids.join(',')}`}>{title}</option>
-                ))}
-                {group.map(product => <option key={product.id} value={String(product.id)}>{product.title}</option>)}
-              </optgroup>
-            );
-          })}
-        </select>
-      </label>
-      <label style={{ fontSize: 12 }}>Precio por unidad ($)
-        <input type="number" min="1" step="1" disabled={disabled} value={offer.offer_price ?? ''} onChange={event => onChange({ offer_price: event.target.value === '' ? null : Number(event.target.value), margin_confirmed: false })} style={{ width: '100%' }} />
-      </label>
-      <label style={{ fontSize: 12 }}>Vence
-        <input type="datetime-local" step="1" aria-label={`Vencimiento de oferta ${number} (hora de Chile)`} disabled={disabled} value={offerExpiryInput(offer.expires_at)} onChange={event => onChange({ expires_at: event.target.value || null })} style={{ width: '100%' }} />
-        <span style={{ fontSize: 10 }}>Fecha y hora de Chile</span>
-      </label>
-      <label style={{ fontSize: 12 }}>Tope por cliente (vacío = sin tope)
-        <input type="number" min="1" step="1" disabled={disabled} value={offer.scope?.cap_units ?? ''} onChange={event => onChange({ scope: makeScope(groupIds, event.target.value ? Number(event.target.value) : null) })} style={{ width: '100%' }} />
-        {groupIds && <span style={{ display: 'block', fontSize: 10 }}>Tope total entre los colores</span>}
-      </label>
+    <div className="campaign-offer-fields" style={{ ...campaignOfferTheme(colors), colorScheme: isDark ? 'dark' : 'light' }}>
+      <div className="campaign-offer-grid">
+        <label className="campaign-offer-field campaign-offer-product">
+          <span>Producto</span>
+          <select value={productValue} disabled={disabled} onChange={event => changeProduct(event.target.value)}>
+            <option value="">Selecciona un producto</option>
+            {[['natural', 'Personas naturales'], ['empresa', 'Empresas']].map(([type, label]) => {
+              const group = offerProductsForAudience(available, type);
+              const groups = groupedEggOffers(offerProductsForAudience(products, type))
+                .filter(({ ids }) => ids.every(id => !excludedProducts.includes(id)));
+              return group.length > 0 && (
+                <optgroup key={type} label={label}>
+                  {groups.map(({ title, ids }) => (
+                    <option key={ids.join(',')} value={`grupo:${ids.join(',')}`}>{title}</option>
+                  ))}
+                  {group.map(product => <option key={product.id} value={String(product.id)}>{product.title}</option>)}
+                </optgroup>
+              );
+            })}
+          </select>
+        </label>
+        <label className="campaign-offer-field">
+          <span>Precio por unidad ($)</span>
+          <input type="number" min="1" step="1" disabled={disabled} value={offer.offer_price ?? ''} onChange={event => onChange({ offer_price: event.target.value === '' ? null : Number(event.target.value), margin_confirmed: false })} />
+        </label>
+        <label className="campaign-offer-field">
+          <span>Vence</span>
+          <input type="datetime-local" step="1" aria-label={`Vencimiento de oferta ${number} (hora de Chile)`} disabled={disabled} value={offerExpiryInput(offer.expires_at)} onChange={event => onChange({ expires_at: event.target.value || null })} />
+          <small>Hora de Chile</small>
+        </label>
+        <label className="campaign-offer-field campaign-offer-minimum">
+          <span>Compra mínima</span>
+          <input type="number" min="1" step="1" placeholder="1" aria-invalid={invalidMinimum || undefined} disabled={disabled} value={minimum ?? ''} onChange={event => onChange({ scope: makeScope(groupIds, cap, event.target.value === '' ? null : Number(event.target.value)) })} />
+          <small>Unidades para activar el precio</small>
+        </label>
+        <label className="campaign-offer-field">
+          <span>Tope por cliente</span>
+          <input type="number" min="1" step="1" placeholder="Sin tope" aria-invalid={invalidMinimum || undefined} disabled={disabled} value={cap ?? ''} onChange={event => onChange({ scope: makeScope(groupIds, event.target.value ? Number(event.target.value) : null, minimum) })} />
+          <small>Máximo de unidades con oferta</small>
+        </label>
+      </div>
+      {groupIds && <p className="campaign-offer-note">Puedes combinar colores. El mínimo y el tope cuentan entre todos.</p>}
+      {invalidMinimum && <p className="campaign-offer-error" role="status">La compra mínima debe ser igual o menor al tope.</p>}
     </div>
   );
 }
@@ -3181,37 +3218,43 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </button>}
 
         {canConfigureOffers && (
-          <fieldset disabled={sending || drafting || !!reviewPlan} style={{ margin: '6px 0', flex: '1 0 100%', boxSizing: 'border-box', minWidth: 0, border: `1px solid ${colors.border}`, borderRadius: 8 }}>
-            <legend>Ofertas para esta campaña</legend>
-            <p style={{ fontSize: 12, color: colors.textSecondary }}>Cada borrador incluye las ofertas para su tipo de cliente. Al enviar, las ofertas quedan vinculadas al chat.</p>
-            {offerProductsLoading && <p role="status">Cargando productos…</p>}
-            {offerProductsError && <p role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}
-            {!offerProductsLoading && !offerProductsError && !campaignOfferProducts.length && <p role="status">No hay productos disponibles para este público.</p>}
+          <fieldset className="campaign-offer-section" disabled={sending || drafting || !!reviewPlan} style={campaignOfferTheme(colors)}>
+            <legend className="campaign-offer-legend"><Tag size={16} aria-hidden="true" /> Ofertas para esta campaña</legend>
+            <div className="campaign-offer-section-bar">
+              <p>Al enviar, cada chat queda vinculado a las ofertas que le corresponden.</p>
+              <button className="campaign-offer-add" type="button" disabled={offerProductsLoading || !campaignOfferProducts.length || campaignOffers.length >= MAX_OFFERS_PER_RECIPIENT}
+                onClick={() => setCampaignOffers(current => [...current, { product_id: '', offer_price: null, expires_at: null, scope: 'all_units', margin_confirmed: false }])}>
+                <Plus size={16} aria-hidden="true" /> Agregar oferta
+              </button>
+            </div>
+            {offerProductsLoading && <p className="campaign-offer-note" role="status">Cargando productos.</p>}
+            {offerProductsError && <p className="campaign-offer-error" role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}
+            {!offerProductsLoading && !offerProductsError && !campaignOfferProducts.length && <p className="campaign-offer-note" role="status">No hay productos disponibles para este público.</p>}
             {campaignOffers.map((offer, index) => {
               const productsInOffer = campaignOfferProducts.filter(p => offerProductIds(offer).includes(String(p.id)));
               const updateOffer = patch => setCampaignOffers(current => current.map((item, k) => k === index
                 ? { ...item, ...patch, ...(('product_id' in patch || 'offer_price' in patch) ? { margin_confirmed: false } : {}) }
                 : item));
               return (
-                <div key={index} style={{ marginBottom: 12 }}>
+                <div key={index} className="campaign-offer-card">
                   <CampaignOfferFields offer={offer} number={index + 1} products={campaignOfferProducts}
                     disabled={offerProductsLoading}
                     excludedProducts={campaignOffers.filter((_, k) => k !== index).flatMap(offerProductIds)}
                     onChange={updateOffer} />
-                  {productsInOffer.some(product => product.unit_cost == null || product.min_margin_pct == null) && (
-                    <label style={{ display: 'block', fontSize: 12, marginTop: 6 }}>
-                      <input type="checkbox" checked={offer.margin_confirmed} onChange={event => updateOffer({ margin_confirmed: event.target.checked })} />
-                      Confirmo el margen de los productos de esta oferta
-                    </label>
-                  )}
-                  <button type="button" onClick={() => setCampaignOffers(current => current.filter((_, k) => k !== index))}>Quitar oferta</button>
+                  <div className="campaign-offer-footer">
+                    {productsInOffer.some(product => product.unit_cost == null || product.min_margin_pct == null) && (
+                      <label className="campaign-offer-margin">
+                        <input type="checkbox" checked={offer.margin_confirmed} onChange={event => updateOffer({ margin_confirmed: event.target.checked })} />
+                        Confirmo el margen de los productos de esta oferta
+                      </label>
+                    )}
+                    <button className="campaign-offer-remove" type="button" onClick={() => setCampaignOffers(current => current.filter((_, k) => k !== index))}>
+                      <Trash2 size={14} aria-hidden="true" /> Quitar oferta
+                    </button>
+                  </div>
                 </div>
               );
             })}
-            <button type="button" disabled={offerProductsLoading || !campaignOfferProducts.length || campaignOffers.length >= MAX_OFFERS_PER_RECIPIENT}
-              onClick={() => setCampaignOffers(current => [...current, { product_id: '', offer_price: null, expires_at: null, scope: 'all_units', margin_confirmed: false }])}>
-              Agregar oferta
-            </button>
           </fieldset>
         )}
 

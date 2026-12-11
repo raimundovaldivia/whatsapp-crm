@@ -1,0 +1,198 @@
+.campaign-offer-section {
+  flex: 1 0 100%;
+  min-inline-size: 0;
+  margin: 6px 0;
+  padding: 14px;
+  border: 1px solid var(--offer-border);
+  border-radius: 12px;
+  background: var(--offer-panel);
+  color: var(--offer-text);
+}
+
+.campaign-offer-legend {
+  padding-inline: 6px;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.campaign-offer-legend svg {
+  vertical-align: -3px;
+  margin-inline-end: 3px;
+  color: var(--offer-accent);
+}
+
+.campaign-offer-section-bar,
+.campaign-offer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.campaign-offer-section-bar p,
+.campaign-offer-note,
+.campaign-offer-field small {
+  color: var(--offer-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.campaign-offer-card {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--offer-border);
+  border-radius: 10px;
+  background: var(--offer-surface);
+}
+
+.campaign-offer-fields {
+  container-type: inline-size;
+  min-width: 0;
+}
+
+.campaign-offer-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+@container (min-width: 26rem) {
+  .campaign-offer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .campaign-offer-product {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (min-width: 64rem) {
+  .campaign-offer-grid {
+    grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) minmax(0, 1.4fr) repeat(2, minmax(0, 1fr));
+  }
+
+  .campaign-offer-product {
+    grid-column: auto;
+  }
+}
+
+.campaign-offer-field {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 5px;
+  color: var(--offer-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.campaign-offer-field small {
+  font-weight: 400;
+}
+
+.campaign-offer-field :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--offer-border);
+  border-radius: 7px;
+  background: var(--offer-input);
+  color: var(--offer-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.campaign-offer-field input::placeholder {
+  color: var(--offer-muted);
+  opacity: 1;
+}
+
+.campaign-offer-minimum input {
+  border-color: var(--offer-accent);
+}
+
+.campaign-offer-field [aria-invalid='true'] {
+  border-color: var(--offer-error);
+}
+
+.campaign-offer-field :is(input, select):focus-visible,
+.campaign-offer-section :is(button, input[type='checkbox']):focus-visible {
+  outline: 2px solid var(--offer-accent);
+  outline-offset: 2px;
+}
+
+.campaign-offer-note,
+.campaign-offer-error {
+  margin-top: 10px;
+}
+
+.campaign-offer-error {
+  color: var(--offer-error);
+  font-size: 12px;
+}
+
+.campaign-offer-footer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--offer-border);
+}
+
+.campaign-offer-margin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: 12px;
+  color: var(--offer-text);
+}
+
+.campaign-offer-margin input {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  accent-color: var(--offer-accent);
+}
+
+.campaign-offer-section :is(.campaign-offer-add, .campaign-offer-remove) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--offer-border);
+  border-radius: 7px;
+  background: var(--offer-input);
+  color: var(--offer-text);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.campaign-offer-section .campaign-offer-add {
+  border-color: var(--offer-accent);
+  background: color-mix(in srgb, var(--offer-accent) 12%, var(--offer-panel));
+}
+
+.campaign-offer-section .campaign-offer-remove {
+  margin-inline-start: auto;
+  background: transparent;
+  color: var(--offer-muted);
+}
+
+.campaign-offer-section .campaign-offer-remove:not(:disabled):hover {
+  color: var(--offer-error);
+  border-color: var(--offer-error);
+}
+
+.campaign-offer-section .campaign-offer-add:not(:disabled):hover {
+  background: color-mix(in srgb, var(--offer-accent) 22%, var(--offer-panel));
+}
+
+.campaign-offer-section :is(button, input, select):disabled,
+.campaign-offer-fields :is(input, select):disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

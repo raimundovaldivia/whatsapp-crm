@@ -35,7 +35,8 @@ function totalFor(totals, quantity) {
 function apply(items, products, specialPrices = {}) {
   const purchasedIds = new Set(items.filter(item => item.matched && !item.free_gift).map(item => String(item.product_id)));
   return items.map(item => {
-    const rule = specialPrices[item.product_id];
+    const special = specialPrices[item.product_id];
+    const rule = special?.campaignGroup ? special.previousPrice : special;
     if (rule?.totals && !item.free_gift && !item.locked_quote) {
       const total = totalFor(rule.totals, item.quantity);
       if (total !== null) {

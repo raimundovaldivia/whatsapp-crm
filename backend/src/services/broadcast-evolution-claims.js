@@ -27,6 +27,7 @@ async function reserveEvolutionRecipient(pool, orgId, phone, offers) {
           (previous.scope->'product_ids') @> (offer.scope->'product_ids')
           AND (previous.scope->'product_ids') <@ (offer.scope->'product_ids')
           AND (previous.scope->>'cap_units') IS NOT DISTINCT FROM (offer.scope->>'cap_units')
+          AND COALESCE(previous.scope->>'min_units', '1') = COALESCE(offer.scope->>'min_units', '1')
         ELSE previous.product_id = offer.product_id AND previous.scope = offer.scope END
     )
     ON CONFLICT (organization_id, destination_phone) DO UPDATE

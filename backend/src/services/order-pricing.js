@@ -311,10 +311,17 @@ function priceItems(items = [], products = [], opts = {}) {
   // Reprice AFTER merging: "one tray + another tray" uses the two-tray tier.
   const quantityPricing = require('./quantity-pricing');
   const scaled = quantityPricing.apply(merged, products, specialPrices);
+  const eligibleGroup = item => item.matched && !item.locked_quote && !item.free_gift
+    ? specialPrices[item.product_id]?.campaignGroup : null;
+  const quantityByGroup = new Map();
+  for (const item of scaled) {
+    const group = eligibleGroup(item);
+    if (group) quantityByGroup.set(group.id, (quantityByGroup.get(group.id) ?? 0) + item.quantity);
+  }
   const remainingByGroup = new Map();
   const allocated = scaled.flatMap(item => {
-    const group = specialPrices[item.product_id]?.campaignGroup;
-    if (!group || !item.matched || item.locked_quote || item.free_gift) return [item];
+    const group = eligibleGroup(item);
+    if (!group || quantityByGroup.get(group.id) < (group.minimum ?? 1)) return [item];
     const remaining = remainingByGroup.get(group.id) ?? group.cap ?? Infinity;
     const units = Math.min(remaining, item.quantity);
     if (units <= 0) return [item];

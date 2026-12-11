@@ -621,7 +621,15 @@ function promptSection(promotion) {
       ? `Oferta citada de la tienda: ${label} a $${price.toLocaleString('es-CL')} cada una. Retoma la compra con la cantidad y los datos que falten.`
       : `La oferta de ${label} corresponde al ${promotion.sentDay}. Confirma el precio vigente antes de continuar el pedido.`;
   }
-  const options = promotion.offers.map(offer => `- ${offer.label}: $${offer.price.toLocaleString('es-CL')}${offer.sharedCap ? ` por unidad, máximo ${offer.sharedCap} en total entre los colores de este formato` : ''}`).join('\n');
+  const hasMinimum = promotion.offers.some(offer => offer.minimumUnits > 1);
+  const options = promotion.offers.map(offer => {
+    if (offer.minimumUnits > 1) {
+      const colors = offer.combinesColors ? ' sumando los colores de esta oferta' : '';
+      const cap = offer.sharedCap ? `, máximo ${offer.sharedCap} en total` : '';
+      return `- ${offer.label}: ${pricing.fmt(offer.price)} por unidad desde ${offer.minimumUnits} unidades${colors}${cap}`;
+    }
+    return `- ${offer.label}: $${offer.price.toLocaleString('es-CL')}${offer.sharedCap ? ` por unidad, máximo ${offer.sharedCap} en total${offer.combinesColors ? ' entre los colores de este formato' : ''}` : ''}`;
+  }).join('\n');
   if (!promotion.active) {
     const reason = promotion.orderCutoffOnlyToday
       ? `el horario para pedir terminó a las ${promotion.cutoff}`
@@ -637,7 +645,9 @@ function promptSection(promotion) {
     ? 'Aplica por código esta escala a bandejas XL o Jumbo: $1.000 con 1 bandeja, $4.000 con 2 y $7.000 con 3 o más. Sirve aunque compre menos de 3. No aplica a cajas, no se acumula con otro descuento y el total debe salir del catálogo vigente.'
     : promotion.discountPct
     ? `Aplica exactamente ${promotion.discountPct}% de descuento al subtotal del pedido.`
-    : (promotion.offers.length ? 'Para estas presentaciones usa el precio promocional, nunca el precio normal del catálogo.' : 'Usa los precios normales del catálogo para los productos comprados.');
+    : hasMinimum
+      ? 'Aplica el precio promocional sólo si la cantidad cumple el mínimo de la oferta. Debajo del mínimo, cotiza al precio habitual. Cuando se pueden combinar colores, suma sólo los de ese mismo formato.'
+      : (promotion.offers.length ? 'Para estas presentaciones usa el precio promocional, nunca el precio normal del catálogo.' : 'Usa los precios normales del catálogo para los productos comprados.');
   const categoryRules = (promotion.categoryDiscounts || []).map(rule => `Aplica ${rule.pct}% de descuento solamente a ${rule.target}.`).join(' ');
   const secondUnitRules = (promotion.secondUnitDiscounts || []).map(rule => {
     const values = (rule.products || []).map(product => `${product.title}: 1 envase $${product.price.toLocaleString('es-CL')}; 2 envases (${rule.packSize} cada uno) $${product.pairTotal.toLocaleString('es-CL')} en total`).join(' | ');
