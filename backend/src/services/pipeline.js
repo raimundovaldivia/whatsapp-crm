@@ -20,6 +20,7 @@ const { client: conversationalAI, modelFor: conversationalModelFor, responseText
 const pricing      = require('./order-pricing');
 const promotions   = require('./promotion-context');
 const campaignOffers = require('./campaign-offers');
+const campaignShipping = require('./campaign-shipping');
 const keywordOffers = require('./instagram-keyword-offers');
 const campaignOffersStore = require('./campaign-offers-store');
 const eggBoxTransition = require('./egg-box-transition');
@@ -697,6 +698,13 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     console.warn('[Pipeline] No se pudo cargar el hilo de campaña:', error.message);
   }
 
+  const campaignDeliveryTerms = campaignShipping.guidance(promotionContext);
+  const describeDelivery = general => [campaignDeliveryTerms, general && (campaignDeliveryTerms ? 'Para pedidos fuera de esta promoción: ' + general : general)].filter(Boolean).join('\n');
+  const shippingPriceReply = message => {
+    const general = xlPricing.deliveryPriceReply(message, xlContext, freeShippingRaw, orderCtx.shippingRule);
+    return general ? describeDelivery(general) : null;
+  };
+
   // Contexto que necesita el agente de pedidos para valorizar el carrito
   const orderCtx = {
     products, specialPrices, baseSpecialPrices, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
@@ -740,7 +748,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
       if (d.zone)           lines.push(`📍 Zona de reparto: ${d.zone}`);
       if (d.minimum)        lines.push(`💰 Pedido mínimo: ${d.minimum}`);
       if (d.paymentMethods) lines.push(`💳 Métodos de pago: ${d.paymentMethods}`);
-      const priceLine = deliveryEnabled ? xlPricing.deliveryPriceLine(xlContext, freeShippingRaw, orderCtx.shippingRule) : '';
+      const priceLine = deliveryEnabled ? describeDelivery(xlPricing.deliveryPriceLine(xlContext, freeShippingRaw, orderCtx.shippingRule)) : '';
       if (priceLine) lines.push(priceLine);
       if (lines.length) deliverySection = `## Información de Entrega\n${lines.join('\n')}`;
       const coverageRules = deliveryCoverage.promptSection(d.zone);
@@ -748,9 +756,10 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     } catch { /* JSON inválido — ignorar */ }
   }
   if (!deliverySection) {
-    const priceLine = deliveryEnabled ? xlPricing.deliveryPriceLine(xlContext, freeShippingRaw, orderCtx.shippingRule) : '';
+    const priceLine = deliveryEnabled ? describeDelivery(xlPricing.deliveryPriceLine(xlContext, freeShippingRaw, orderCtx.shippingRule)) : '';
     if (priceLine) deliverySection = `## Información de Entrega\n${priceLine}`;
   }
+  orderCtx.deliveryZone = deliveryZone;
   orderCtx.cutoffTime = cutoffTime;
   orderCtx.weekdaysOnly = weekdaysOnly;
   const deliveryHoursEnded = deliveryWindowEnded(deliverySchedule, nowCl);
@@ -1440,7 +1449,7 @@ REGLAS ABSOLUTAS:
   async function completeQuote(answer, topic) {
     if (!mixedFirstPurchase) return answer;
     if (topic === 'producto' && deliveryEnabled) {
-      const shipping = xlPricing.deliveryPriceReply(userMessage, xlContext, freeShippingRaw, orderCtx.shippingRule);
+      const shipping = shippingPriceReply(userMessage);
       if (shipping) return answer + '\n' + shipping;
     }
     const missing = topic === 'producto' ? 'el despacho según la zona, costo y horario consultados' : 'el producto consultado con su formato y precio vigente';
@@ -2254,7 +2263,7 @@ REGLAS ABSOLUTAS:
   // acción y sus productos en el flujo de pedidos, sin devolver solo la FAQ.
   const hasOrderIntent = ['wants_to_order', 'modify_order', 'cancel_order'].includes(intentResult?.intent);
   const deliveryPriceReply = deliveryEnabled && !hasOrderIntent && !looksLikeCancel
-    ? xlPricing.deliveryPriceReply(userMessage, xlContext, freeShippingRaw, orderCtx.shippingRule)
+    ? shippingPriceReply(userMessage)
     : null;
   if (deliveryPriceReply) {
     await db.updatePipelineState(conversationId, currentState, orderDraft);
@@ -3259,7 +3268,10 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     delete updatedDraft.awaiting_free_gift;
   }
   priced = require('./xl-welcome-pricing').applyQuote(priced, orderCtx.xlContext);
-  priced = require('./quantity-pricing').withShipping(priced, orderCtx.shippingRule);
+  const offerShipping = promotionApplies
+    ? campaignShipping.apply(priced, promotionContext, updatedDraft.city, orderCtx.deliveryZone)
+    : null;
+  priced = offerShipping || require('./quantity-pricing').withShipping(priced, orderCtx.shippingRule);
   if (orderCtx.newEggBoxes && !updatedDraft.editing_order_id) {
     const retiredBox = priced.items.find(item => /\bcajas?\b/i.test(item.name || '')
       && eggBoxTransition.sizeOf(item.name) && eggBoxTransition.isLegacyRequest(item.name));
@@ -3497,7 +3509,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           : await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => []);
         for (const pending of pendingCampaigns) {
           if (pending.status !== 'sent' || campaignOffers.isExpiredOffer(pending)
-            || Array.isArray(pending.scope?.product_ids) || pending.scope?.min_units != null) continue;
+            || Array.isArray(pending.scope?.product_ids) || pending.scope?.min_units != null || pending.scope?.shipping) continue;
           if (!priced.items.some(it => String(it.product_id) === String(pending.product_id))) continue;
           try { await campaignOffersStore.redeem(getPool(), orgId, pending.id, order.id); }
           catch (error) { console.warn('[Campaign offers] no se pudo canjear la oferta:', error.message); }
@@ -3535,7 +3547,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
 
     // ── Link de pago: crear draft en Shopify + guardar en DB ───────
     try {
-      const result = await createShopifyOrder(orgId, conversationId, { ...updatedDraft, items: itemsForDb, total: priced.total, creationGuard: { additionalOrderId: currentActiveOrder?.id || null } });
+      const result = await createShopifyOrder(orgId, conversationId, { ...updatedDraft, items: itemsForDb, total: priced.total, campaignShippingApplied: priced.campaignShippingApplied, creationGuard: { additionalOrderId: currentActiveOrder?.id || null } });
       saveContact();
       await db.updatePipelineState(conversationId, 'awaiting_payment', {});
       const successMsg = updatedDraft.pending_same_day_review
@@ -3714,6 +3726,7 @@ async function createShopifyOrder(orgId, conversationId, draft) {
     customer,
     lineItems,
     `${conversation.source_channel === 'instagram' ? 'Instagram' : conversation.source_channel === 'facebook' ? 'Facebook' : 'WhatsApp'} CRM | Dir: ${draft.address}, ${draft.city} | Conv: ${conversationId}${draft.discount_pct ? ` | Desc. ${draft.discount_pct}%` : ''}${orderNote ? ` | Nota despacho: ${orderNote}` : ''}`,
+    draft.campaignShippingApplied ? { deliveryFee: draft.delivery_fee } : undefined,
   ));
 
   const order = await db.createOrder({
@@ -3722,7 +3735,8 @@ async function createShopifyOrder(orgId, conversationId, draft) {
     items: items.map(it => ({ name: it.name || it.product_name, title: it.name || it.product_name, quantity: it.quantity, price: it.price, product_id: it.product_id || null, variant_id: it.variant_id || null, ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}) })),
     customerName: draft.customer_name,
     customerPhone,
-    shippingAddress: { address: draft.address, city: draft.city, ...addressDetails(draft) },
+    shippingAddress: { address: draft.address, city: draft.city, ...addressDetails(draft),
+      ...(draft.campaignShippingApplied ? { delivery_fee: draft.delivery_fee, products_total: draft.products_total } : {}) },
     totalPrice: shopifyResult.totalPrice || draft.total || null,
     note: orderNote,
     personalOfferId: draft.personal_offer_id || null,

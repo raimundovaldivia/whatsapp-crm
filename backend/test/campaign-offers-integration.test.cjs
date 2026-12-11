@@ -177,3 +177,18 @@ test('un pedido que no alcanza el mínimo deja la oferta disponible', async () =
     await assert.rejects(store.redeemGroups(pool, 1, 10, 501, [{ ...line, quantity: 2 }]), /cotizar el pedido/);
   } finally { await engine.close(); }
 });
+
+test('el despacho de campaña conserva los términos del envío y se canjea con la oferta', async () => {
+  const { engine, pool } = await setup();
+  try {
+    const shipping = { city: 'La Serena', fee: 1500, free_from_units: 2 };
+    const offer = await store.createDraft(pool, 1, 10, { ...fields, expires_at: '2099-01-01', scope: { shipping } });
+    await store.markSent(pool, 1, offer.id, 100, T0);
+    const active = await store.activeForConversation(pool, 1, 10);
+    const promo = rules.toPromotionContextMany(active, T0);
+    assert.deepEqual(promo.campaignShippingOffers, [{ offerId: offer.id, messageId: 100, rule: shipping }]);
+    const items = [{ product_id: '51', quantity: 1, price: 8000, campaign_group_id: offer.id }];
+    await store.redeemGroups(pool, 1, 10, 500, items);
+    assert.equal((await store.activeForConversation(pool, 1, 10))[0].status, 'redeemed');
+  } finally { await engine.close(); }
+});

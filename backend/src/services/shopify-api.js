@@ -474,7 +474,7 @@ const CREATE_DRAFT_ORDER_MUTATION = `
  * @param {Array}  items     - [{ variantId, quantity }]
  * @param {string} note      - nota opcional (ej: dirección)
  */
-async function createDraftOrder(shop, token, customer, items, note = '') {
+async function createDraftOrder(shop, token, customer, items, note = '', { deliveryFee } = {}) {
   const client = graphqlClient(shop, token);
 
   // Normalizar teléfono a E.164 (+56XXXXXXXXX) — Shopify rechaza sin prefijo +
@@ -518,6 +518,9 @@ async function createDraftOrder(shop, token, customer, items, note = '') {
       };
     }),
     note:            note || undefined,
+    ...(Number.isSafeInteger(deliveryFee) && deliveryFee >= 0 ? {
+      shippingLine: { title: 'Despacho', priceWithCurrency: { amount: String(deliveryFee), currencyCode: 'CLP' } },
+    } : {}),
     shippingAddress: shippingAddress,
     email:           customer.email  || undefined,
     phone:           normalizePhone(customer.phone),

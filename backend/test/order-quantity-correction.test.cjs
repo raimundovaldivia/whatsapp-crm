@@ -58,6 +58,7 @@ function fixture(options = {}) {
     './order-pricing': require('../src/services/order-pricing'),
     './order-quote': require('../src/services/order-quote'),
     './promotion-context': require('../src/services/promotion-context'),
+    './campaign-offers-store': { activeForConversation: async () => options.campaignOffers || [] },
     './xl-welcome-pricing': {
       context: async () => ({ enabled: false, eligible: false }),
       forStore: context => context,
@@ -138,4 +139,21 @@ test('una consulta por pallet se deriva sin mostrar precios empresa ni llamar cl
   assert.match(result.response, /paso tu cotización mayorista al equipo/i);
   assert.doesNotMatch(result.response, /\$\s*\d/);
   assert.match(result.adminNotice, /Consulta mayorista/i);
+});
+
+test('el bot cotiza el despacho de la campaña junto con las bandejas', async () => {
+  const campaignOffers = [{
+    id: 45, product_id: '7', product_title: 'Huevos XL cafés · Bandeja de 30', offer_price: 8400,
+    status: 'sent', expires_at: '2099-01-01', message_id: 101,
+    scope: { min_units: 1, shipping: { city: 'La Serena', fee: 1500, free_from_units: 2 } },
+  }];
+  const single = fixture({ campaignOffers, escalation: { escalate: false } });
+  await single.pipeline.processMessage(1, 91, 'Déjame una bandeja XL café');
+  assert.equal(single.draft().delivery_fee, 1500);
+  assert.equal(single.draft().total, 9900);
+
+  const pair = fixture({ campaignOffers });
+  await pair.pipeline.processMessage(1, 91, '2 bandejas!');
+  assert.equal(pair.draft().delivery_fee, 0);
+  assert.equal(pair.draft().total, 16800);
 });

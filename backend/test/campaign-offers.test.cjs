@@ -180,3 +180,61 @@ test('la compra mínima admite combinar los colores de la oferta', () => {
   assert.equal(quote([[0, 3]], { ...offer, scope: { min_units: 2 } }).total, 21000);
   assert.equal(offers.applyOfferToItems([{ product_id: '91', quantity: 1 }], offer, null, now).applied, false);
 });
+
+// Exercise the same quote path used by the bot, including discounted line IDs.
+test('el despacho de campaña suma calibres de un mismo mensaje en La Serena', () => {
+  const campaignShipping = require('../src/services/campaign-shipping');
+  const { priceItems } = require('../src/services/order-pricing');
+  const { withShipping } = require('../src/services/quantity-pricing');
+  const products = [
+    { id: '91', title: 'Huevos M blancos · Bandeja de 30', price: 8500 },
+    { id: '92', title: 'Huevos XL cafés · Bandeja de 30', price: 9500 },
+    { id: '93', title: 'Huevos L blancos · Bandeja de 30', price: 7800 },
+  ];
+  const shipping = { city: 'La Serena', fee: 1500, free_from_units: 2 };
+  const first = { ...complete, status: 'sent', id: 21, message_id: 100, product_id: '91', offer_price: 5500, scope: { shipping } };
+  const second = { ...first, id: 22, product_id: '92', offer_price: 8400 };
+  const catalog = products.map(p => ({ ...p, product_id: p.id }));
+  assert.equal(offers.validateOfferDraft({ ...first, margin_confirmed: true }, { catalog, now }).ok, true);
+  assert.equal(offers.validateOfferDraft({
+    ...first, scope: { shipping: { ...shipping, fee: -1 } }, margin_confirmed: true,
+  }, { catalog, now }).ok, false);
+  const price = (quantities, sent = [first, second], city = 'La Serena') => {
+    const promotion = offers.toPromotionContextMany(sent, now);
+    const priced = priceItems(quantities.map(([index, quantity]) => ({ title: products[index].title, quantity })), products, promotion);
+    return campaignShipping.apply(priced, promotion, city, 'La Serena y Coquimbo')
+      ?? withShipping(priced, { fee: 2000, freeFrom: 25000 });
+  };
+  const single = price([[0, 1]]);
+  assert.deepEqual([single.productsTotal, single.deliveryFee, single.total], [5500, 1500, 7000]);
+  const same = price([[0, 2]]);
+  assert.deepEqual([same.deliveryFee, same.total], [0, 11000]);
+  const mixed = price([[0, 1], [1, 1]]);
+  assert.deepEqual([mixed.deliveryFee, mixed.total], [0, 13900]);
+  assert.equal(price([[0, 1], [1, 1]], [first, { ...second, message_id: 101 }]).deliveryFee, 1500);
+  assert.equal(price([[0, 1], [2, 1]]).deliveryFee, 1500);
+  assert.equal(price([[0, 1]], [first], 'Coquimbo').deliveryFee, 2000);
+  const bothCities = { ...first, scope: { shipping: { ...shipping, city: 'La Serena y Coquimbo' } } };
+  assert.equal(price([[0, 1]], [bothCities], 'Coquimbo').deliveryFee, 1500);
+  assert.equal(price([[0, 2]], [bothCities], 'Coquimbo').deliveryFee, 0);
+  assert.equal(price([[0, 1]], [bothCities], 'Ovalle').deliveryFee, 2000);
+  assert.equal(price([[0, 1]], [first], '').deliveryFee, 2000);
+  assert.equal(price([[0, 1]], [{ ...first, expires_at: '2020-01-01' }]).deliveryFee, 2000);
+});
+
+test('el borrador de Shopify lleva el mismo despacho calculado en el pedido', async () => {
+  const { load } = require('./helpers.cjs');
+  const inputs = [];
+  const shopify = load('src/services/shopify-api.js', { axios: { create: () => ({
+    post: async (_path, body) => {
+      inputs.push(body.variables.input);
+      return { data: { data: { draftOrderCreate: { draftOrder: { id: 'draft-1' }, userErrors: [] } } } };
+    },
+  }) } });
+  const args = ['shop.example', 'test-token', { name: 'Ana' }, [{ title: 'Huevos M', price: 5500, quantity: 1 }], ''];
+  await shopify.createDraftOrder(...args, { deliveryFee: 1500 });
+  await shopify.createDraftOrder(...args, { deliveryFee: 0 });
+  await shopify.createDraftOrder(...args);
+  assert.deepEqual(inputs.map(input => input.shippingLine?.priceWithCurrency.amount), ['1500', '0', undefined]);
+  assert.equal(inputs[0].shippingLine.priceWithCurrency.currencyCode, 'CLP');
+});
