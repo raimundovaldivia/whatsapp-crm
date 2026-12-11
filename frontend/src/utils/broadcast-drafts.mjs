@@ -160,10 +160,18 @@ export function offerReady(entry) {
   return offers.every((offer, i) => checks[i]?.ok === true && checks[i].key === offerKey(offer));
 }
 
+export function draftReady(entry) {
+  const message = entry.item.message;
+  return typeof message === 'string' && message.trim().length > 0 && message.length <= 1200
+    && !/\{\{|\}\}/.test(message) && offerReady(entry);
+}
+
+export function approvableDraftIndices(entries, reviewed) {
+  return entries.flatMap((entry, index) => !reviewed.has(index) && draftReady(entry) ? [index] : []);
+}
+
 export function canApproveDrafts(plan, reviewed) {
-  return !!plan?.entries?.length && plan.entries.every((entry, i) => reviewed.has(i)
-    && typeof entry.item.message === 'string' && entry.item.message.trim().length > 0 && entry.item.message.length <= 1200
-    && !/\{\{|\}\}/.test(entry.item.message) && offerReady(entry));
+  return !!plan?.entries?.length && plan.entries.every((entry, index) => reviewed.has(index) && draftReady(entry));
 }
 
 // Reemplaza la lista de ofertas de un destinatario y pide validarla de nuevo.

@@ -12,9 +12,10 @@ import {
 } from 'lucide-react';
 
 import { api, reengagementAPI } from '../utils/api.js';
+import { evolutionInstruction, recommendedEvolutionInstruction, EVOLUTION_INSTRUCTIONS } from '../utils/evolution-instructions.mjs';
 import { useTheme } from '../theme.js';
 import { matchesPurchaseAge, selectedAudience, purchaseAgeLabel, limitToMostRecent } from '../utils/broadcast-audience.mjs';
-import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, duplicateOfferProducts, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
+import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, draftReady, approvableDraftIndices, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, duplicateOfferProducts, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
 import { crmOrderLabel } from '../utils/order-reference.js';
 import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel, selectableFrequencyCustomers } from '../utils/purchase-frequency.mjs';
 import { fromChileInput, formatChile, toChileInput } from '../utils/social-schedule.mjs';
@@ -1447,6 +1448,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [drafting, setDrafting] = useState(false);
   const [draftProgress, setDraftProgress] = useState({ done: 0, total: 0 });
   const [draftReport, setDraftReport] = useState(null);
+  const [draftPreview, setDraftPreview] = useState(null);
   const draftRunRef = useRef(0);
   const isDirect = sendingMethodKey.startsWith('evolution:');
   const isFrequency = isDirect && directMode === 'frequency';
@@ -1537,6 +1539,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   function updateEntryOffer(idx, k, patch) {
+    invalidateDraftApproval(idx);
     setReviewPlan(plan => {
       const offers = offersList(plan.entries[idx]).map((offer, n) => n === k ? { ...offer, ...patch } : offer);
       return setEntryOffers(plan, idx, offers);
@@ -1544,6 +1547,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   function addEntryOffer(idx) {
+    invalidateDraftApproval(idx);
     setReviewPlan(plan => {
       const entry = plan.entries[idx];
       const offers = offersList(entry);
@@ -1553,7 +1557,16 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   function removeEntryOffer(idx, k) {
+    invalidateDraftApproval(idx);
     setReviewPlan(plan => setEntryOffers(plan, idx, offersList(plan.entries[idx]).filter((_, n) => n !== k)));
+  }
+
+  function invalidateDraftApproval(index) {
+    setReviewedItems(previous => {
+      const next = new Set(previous);
+      next.delete(index);
+      return next;
+    });
   }
 
   // Valida todas las ofertas del plan en bloques de 500 (límite del servidor) y guarda cada resultado.
@@ -1580,6 +1593,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     const next = applyOfferToAll(reviewPlan, fields, contact =>
       (product.is_business === true) === (contact?.client_type === 'empresa'));
     setReviewPlan(next);
+    setReviewedItems(previous => new Set([...previous].filter(index => next.entries[index] === reviewPlan.entries[index])));
     try {
       await validatePlanOffers(next);
       showToast('Oferta aplicada a los destinatarios del mismo tipo', 'success');
@@ -1645,11 +1659,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     draftRunRef.current++;
     setDrafting(false);
     setDraftReport(null);
+    setDraftPreview(null);
     setReviewPlan(null);
     setReviewedItems(new Set());
   }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, purchaseAge,
     customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders,
-    promotionalPricing, promotionalPricingPhones, purchaseDueToday]);
+    promotionalPricing, promotionalPricingPhones, purchaseDueToday, campaignOffers, campaignShippingEnabled,
+    campaignDeliveryFee, campaignFreeFrom]);
 
   async function openContactOrders(event, contact) {
     event.stopPropagation();
@@ -2385,7 +2401,19 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     }
   }
 
-  async function prepareInstructionReview() {
+  function applyDraftSuggestion(type) {
+    setDirectInstruction(evolutionInstruction(type, {
+      segment: audienceSegment,
+      audienceType,
+      offers: campaignOffers,
+      products: campaignOfferProducts,
+      shipping: campaignShippingEnabled ? {
+        fee: campaignDeliveryFee, freeFrom: campaignFreeFrom,
+      } : null,
+    }));
+  }
+
+  async function prepareInstructionReview({ previewOnly = false } = {}) {
     const offerShipping = canConfigureOffers && campaignShippingEnabled;
     const fee = Number(campaignDeliveryFee);
     const freeFrom = Number(campaignFreeFrom);
@@ -2405,14 +2433,15 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       showToast('Revisa que cada oferta tenga un producto disponible para el público seleccionado.', 'error');
       return;
     }
-    if (selectedCount > 5000) { showToast('Acota la selección a un máximo de 5.000 clientes para revisar sus borradores.', 'error'); return; }
+    if (!previewOnly && selectedCount > 5000) { showToast('Acota la selección a un máximo de 5.000 clientes para revisar sus borradores.', 'error'); return; }
     const run = ++draftRunRef.current;
-    const chosen = testMode ? audience.slice(0, 1) : [...audience];
+    const previewIndex = previewOnly ? ((draftPreview?.index ?? -1) + 1) % audience.length : 0;
+    const chosen = previewOnly ? audience.slice(previewIndex, previewIndex + 1) : testMode ? audience.slice(0, 1) : [...audience];
+    setDraftPreview(null);
     const instruction = isFrequency ? FREQUENCY_FOLLOWUP_INSTRUCTION : (directInstruction.trim() || 'Presenta las ofertas configuradas y pregunta si quiere hacer un pedido.');
     setDrafting(true);
     setDraftProgress({ done: 0, total: chosen.length });
-    setDraftReport(null);
-    setReviewPlan(null);
+    if (!previewOnly) setDraftReport(null);
     const drafts = [];
     try {
       const batchSize = 12;
@@ -2424,6 +2453,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         if (run !== draftRunRef.current) return;
         drafts.push(...validateDraftBatch(data.drafts, phones));
         setDraftProgress({ done: drafts.length, total: chosen.length });
+      }
+      if (previewOnly) {
+        setDraftPreview({ index: previewIndex, draft: drafts[0] });
+        return;
       }
       const excluded = drafts.filter(draft => draft.decision !== 'draft');
       const entries = drafts.filter(draft => draft.decision === 'draft').map(draft => {
@@ -2482,20 +2515,20 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     }
   }
 
-  function prepareReview() {
-    if (drafting) return;
+  function prepareReview({ previewOnly = false } = {}) {
+    if (drafting || sending || reviewPlan) return;
     if (!checkPurchaseDueDate()) return;
     if (loading || audienceError || checkingActiveOrders || checkingPromotionalPricing) { showToast('Espera a que se verifique la selección.', 'error'); return; }
-    if (selectedCount > 5000) { showToast('Selecciona hasta 5.000 clientes por envío.', 'error'); return; }
+    if (!previewOnly && selectedCount > 5000) { showToast('Selecciona hasta 5.000 clientes por envío.', 'error'); return; }
     if (frequencyAudience && selectedMethod?.provider !== 'evolution') { showToast('Selecciona una conexión Evolution.', 'error'); return; }
-    try { if (scheduledFor) fromChileInput(scheduledFor); }
+    try { if (!previewOnly && scheduledFor) fromChileInput(scheduledFor); }
     catch (error) { showToast(error.message, 'error'); return; }
-    if (isDirect && !Object.entries(directPacing).every(([key, value]) => Number.isInteger(Number(value)) && Number(value) >= (key === 'batchPauseSeconds' ? 0 : 1) && Number(value) <= (key === 'batchSize' ? 5000 : 86400))) { showToast('Revisa los tiempos y el tamaño del lote', 'error'); return; }
+    if (!previewOnly && isDirect && !Object.entries(directPacing).every(([key, value]) => Number.isInteger(Number(value)) && Number(value) >= (key === 'batchPauseSeconds' ? 0 : 1) && Number(value) <= (key === 'batchSize' ? 5000 : 86400))) { showToast('Revisa los tiempos y el tamaño del lote', 'error'); return; }
     if (!selectedMethod?.available) { showToast('Selecciona un método de envío conectado', 'error'); return; }
     if (!messageReady) { showToast(isDirect ? 'Escribe la instrucción primero' : 'Selecciona un template primero', 'error'); return; }
-    if (selectedCount === 0) { showToast('Selecciona al menos un contacto', 'error'); return; }
-    if (testMode && !TEST_PHONE) { showToast('Ingresa un número de prueba antes de enviar', 'error'); return; }
-    if (isDirect) { prepareInstructionReview(); return; }
+    if (audience.length === 0) { showToast('Selecciona al menos un contacto', 'error'); return; }
+    if (!previewOnly && testMode && !TEST_PHONE) { showToast('Ingresa un número de prueba antes de enviar', 'error'); return; }
+    if (isDirect) { prepareInstructionReview({ previewOnly }); return; }
 
     const bodyComp = getBodyComponent(selTpl);
     const variableNumbers = getTemplateVariables(bodyComp?.text || '');
@@ -2560,7 +2593,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   // "Revisado · siguiente") cuenta como revisado. Antes, recorrer con flechas no
   // contaba y el botón de envío quedaba desactivado sin explicación clara.
   useEffect(() => {
-    if (!guidedReview || !reviewPlan?.entries?.length) return;
+    if (!guidedReview || !reviewPlan?.entries?.length || reviewPlan.generationMode === 'instruction') return;
     setReviewedItems(current => current.has(reviewIdx) ? current : new Set(current).add(reviewIdx));
   }, [guidedReview, reviewIdx, reviewPlan]);
 
@@ -2571,7 +2604,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   function markReviewedAndContinue() {
-    if (!reviewPlan?.entries?.length) return;
+    const entry = reviewPlan?.entries[reviewIdx];
+    if (!entry || (reviewPlan.generationMode === 'instruction' && !draftReady(entry))) return;
     setReviewedItems(previous => {
       const next = new Set(previous);
       next.add(reviewIdx);
@@ -2593,7 +2627,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       showToast('El envío debe corresponder a los clientes seleccionados en frecuencia de compra.', 'error'); return;
     }
     if (reviewPlan.generationMode === 'instruction' && !canApproveDrafts(reviewPlan, reviewedItems)) {
-      showToast('Revisa cada mensaje antes de autorizar el envío.', 'error'); return;
+      showToast('Aprueba los borradores válidos y corrige o excluye los pendientes antes de enviar.', 'error'); return;
     }
     sendingRef.current = true;
     stopSendingRef.current = false;
@@ -3310,7 +3344,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </button>}
 
         {/* Enviar */}
-        <button onClick={prepareReview} disabled={sending || drafting || loading || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
+        <button onClick={() => prepareReview()} disabled={sending || drafting || loading || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
           display: 'flex', alignItems: 'center', gap: '6px',
           padding: '7px 16px', borderRadius: colors.radiusMd, border: 'none',
           backgroundColor: (selectedCount > 0 && messageReady) ? colors.green : colors.bgHover,
@@ -3582,11 +3616,45 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </label>
           {isFrequency ? <p style={{ fontSize: 13, color: colors.textSecondary, lineHeight: 1.6 }}>Prepara mensajes breves y conversacionales, con saludos y cierres variados para cada cliente. Conserva los productos, presentaciones y cantidades de la última compra. La frecuencia solo adapta la pregunta, sin suponer gustos, consumo ni necesidad de reponer. Si faltan datos, se excluye el borrador para revisión. No necesitas escribir una instrucción.</p> : <>
           <p style={{ fontSize: 12, color: colors.textSecondary }}>{repurchase ? 'La IA prepara un mensaje por cliente usando su última entrega de huevos y su conversación. Revisa los borradores antes de autorizar.' : 'Indica qué quieres lograr, cuándo se puede despachar y a quiénes excluir. Puedes revisar cada mensaje antes de autorizarlo.'}</p>
+          {!repurchase && (
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 7, margin: '10px 0' }}>
+              <button type="button" onClick={() => applyDraftSuggestion(recommendedEvolutionInstruction(audienceSegment, !!deliveryPhones))}
+                disabled={sending || drafting || !!reviewPlan}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 9px', borderRadius: 7, border: `1px solid ${colors.green}`, background: colors.bgCard, color: colors.textPrimary, fontSize: 12, fontWeight: 700 }}>
+                <Sparkles size={14} /> Sugerir instrucción
+              </button>
+              {EVOLUTION_INSTRUCTIONS.map(option => (
+                <button type="button" key={option.id} onClick={() => applyDraftSuggestion(option.id)}
+                  disabled={sending || drafting || !!reviewPlan}
+                  style={{ padding: '6px 9px', borderRadius: 7, border: `1px solid ${colors.border}`, background: colors.bgCard, color: colors.textPrimary, fontSize: 12, fontWeight: option.id === recommendedEvolutionInstruction(audienceSegment, !!deliveryPhones) ? 750 : 500 }}>
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          )}
           <textarea id="evolution-instruction" aria-label="Instrucción para redactar mensajes" value={directInstruction} readOnly={repurchase} maxLength={6000}
             disabled={sending || drafting || !!reviewPlan} onChange={event => setDirectInstruction(event.target.value)} rows={5}
             placeholder="Ofrece despacho para mañana y pide que respondan indicando qué caja quieren."
             style={{ width: '100%', boxSizing: 'border-box', resize: 'vertical', padding: 12, borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, font: 'inherit', fontSize: 13, lineHeight: 1.5 }} />
           </>}
+          {!repurchase && (
+            <button type="button" style={{ marginTop: 8 }}
+              disabled={sending || drafting || !!reviewPlan || loading || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady}
+              onClick={() => prepareReview({ previewOnly: true })}>
+              {draftPreview ? 'Ver otro borrador' : 'Vista previa de 1 borrador'}
+            </button>
+          )}
+          {draftPreview && (
+            <div aria-live="polite" style={{ marginTop: 10, padding: 12, borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: 13 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <strong>Vista previa{draftPreview.draft.name ? ` · ${draftPreview.draft.name}` : ''}</strong>
+                <button type="button" onClick={() => setDraftPreview(null)}>Cerrar vista previa</button>
+              </div>
+              {draftPreview.draft.decision === 'draft'
+                ? <p style={{ whiteSpace: 'pre-wrap', marginTop: 8 }}>{draftPreview.draft.message}</p>
+                : <p style={{ marginTop: 8 }}>{draftPreview.draft.reason || 'No se preparó un mensaje para este contacto.'}</p>}
+            </div>
+          )}
           <div style={{ color: colors.textMuted, fontSize: 11, marginTop: 6 }}>Preparar borradores no envía mensajes. Se evalúa solamente el público seleccionado. Los precios y compromisos deben revisarse antes de autorizar.</div>
           {!isFrequency && !repurchase && <details style={{ marginTop: 12, color: colors.textSecondary, fontSize: 12 }}>
             <summary>Recuperar borradores de promoción guardados</summary>
@@ -3879,6 +3947,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         const entry = reviewPlan.entries[idx];
         const reviewedCount = reviewedItems.size;
         const individual = reviewPlan.generationMode === 'instruction';
+        const blockedCount = individual ? reviewPlan.entries.filter(entry => !draftReady(entry)).length : 0;
+        const pendingApprovals = guidedReview ? (individual
+          ? approvableDraftIndices(reviewPlan.entries, reviewedItems)
+          : reviewPlan.entries.flatMap((_, i) => reviewedItems.has(i) ? [] : [i])) : [];
         const guidedComplete = guidedReview && (individual ? canApproveDrafts(reviewPlan, reviewedItems) : reviewedCount === reviewPlan.entries.length);
         return (
           <div role="dialog" aria-modal="true" aria-label="Revisar envío masivo" style={{ position: 'fixed', inset: 0, zIndex: 10000, backgroundColor: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
@@ -3909,6 +3981,18 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   </div>}
                   <div style={{ color: colors.textMuted, fontSize: 12, marginTop: 2 }}>Esta vista usa exactamente los mensajes preparados que se enviarán.</div>
                   {individual && <DraftAudienceSummary prepared={reviewPlan.entries.length} excluded={reviewPlan.excluded} />}
+                  {guidedReview && (
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+                      <strong aria-live="polite">{reviewedCount} de {reviewPlan.entries.length} {individual ? 'aprobados' : 'revisados'}</strong>
+                      {blockedCount > 0 && <span>{blockedCount} por corregir o excluir</span>}
+                      {pendingApprovals.length > 0 && (
+                        <button type="button" disabled={sending} onClick={() => setReviewedItems(previous => new Set([...previous, ...pendingApprovals]))}
+                          style={{ border: `1px solid ${colors.green}`, borderRadius: 6, background: `${colors.green}18`, color: colors.textPrimary, fontWeight: 700, padding: '6px 10px' }}>
+                          {individual ? `Aprobar ${pendingApprovals.length} ${pendingApprovals.length === 1 ? 'borrador' : 'borradores'}` : 'Marcar todos como revisados'}
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {individual && <details style={{ marginTop: 8, color: colors.textSecondary, fontSize: 12 }}><summary>Instrucción y exclusiones</summary>
                     <p style={{ whiteSpace: 'pre-wrap' }}>{reviewPlan.instruction}</p>
                     {(reviewPlan.excluded || []).map(draft => <p key={draft.phone}>{draft.name || draft.phone}: {draft.reason}</p>)}
@@ -3944,8 +4028,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   <textarea aria-label={`Mensaje para ${entry.contact?.name || entry.contact?.phone}`} value={entry.previewText} rows={6} maxLength={1200} disabled={sending}
                     onChange={event => {
                       setReviewPlan(plan => editReviewedEntry(plan, idx, event.target.value));
-                      // Editar un mensaje es revisarlo: no se desmarca en silencio.
-                      if (guidedReview) setReviewedItems(current => { const next = new Set(current); next.add(idx); return next; });
+                      invalidateDraftApproval(idx);
                     }} style={{ width: '100%', boxSizing: 'border-box', whiteSpace: 'pre-wrap', backgroundColor: colors.bgCard, border: `1px solid ${colors.border}`, borderRadius: 10, padding: '12px 14px', color: colors.textPrimary, fontSize: 13, lineHeight: 1.55 }} />
                   <button disabled={sending} onClick={() => {
                     const entries = reviewPlan.entries.filter((_, i) => i !== idx);
@@ -4003,18 +4086,6 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   );
                 })()}
                 <div style={{ color: colors.textMuted, fontSize: 11, marginTop: 7 }}>Destino real: {entry.item.phone} · Puedes recorrer todos los mensajes antes de confirmar.</div>
-                {guidedReview && (
-                  <div style={{ marginTop: 10, padding: '9px 11px', borderRadius: 8, backgroundColor: `${colors.green}12`, border: `1px solid ${colors.green}33`, color: colors.textSecondary, fontSize: 12, display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                    <span>Revisión detallada</span>
-                    {!guidedComplete && reviewPlan.entries.length > 1 && (
-                      <button type="button" disabled={sending} onClick={() => setReviewedItems(new Set(reviewPlan.entries.map((_, i) => i)))}
-                        style={{ border: `1px solid ${colors.green}66`, borderRadius: 6, background: 'transparent', color: colors.green, fontSize: 11, fontWeight: 700, padding: '2px 8px', cursor: 'pointer' }}>
-                        Marcar todos como revisados
-                      </button>
-                    )}
-                    <strong style={{ color: guidedComplete ? colors.green : colors.textPrimary }}>{reviewedCount} de {reviewPlan.entries.length} revisados</strong>
-                  </div>
-                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 10, padding: '13px 18px', borderTop: `1px solid ${colors.border}`, backgroundColor: colors.bgApp }}>
@@ -4025,7 +4096,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 ) : (
                   <div style={{ marginRight: 'auto', display: 'flex', gap: 8 }}>
                     <button onClick={() => setReviewIdx(i => Math.max(0, i - 1))} disabled={idx === 0 || sending} style={{ padding: '8px 13px', borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: 'transparent', color: colors.textSecondary, cursor: idx === 0 || sending ? 'not-allowed' : 'pointer', opacity: idx === 0 ? 0.5 : 1 }}>Anterior</button>
-                    <button onClick={markReviewedAndContinue} disabled={sending} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.green}66`, backgroundColor: colors.green, color: '#fff', fontWeight: 750, cursor: sending ? 'not-allowed' : 'pointer' }}>
+                    <button onClick={markReviewedAndContinue} disabled={sending || (individual && !draftReady(entry))} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 14px', borderRadius: 8, border: `1px solid ${colors.green}66`, backgroundColor: colors.green, color: '#fff', fontWeight: 750, cursor: sending ? 'not-allowed' : 'pointer' }}>
                       <Check size={14} /> {idx < reviewPlan.entries.length - 1 ? 'Revisado · siguiente' : 'Marcar último revisado'}
                     </button>
                   </div>
@@ -4033,7 +4104,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 <button onClick={() => setReviewPlan(null)} disabled={sending} style={{ padding: '8px 15px', borderRadius: 8, border: `1px solid ${colors.border}`, backgroundColor: 'transparent', color: colors.textSecondary, cursor: sending ? 'not-allowed' : 'pointer' }}>Volver y corregir</button>
                 <button onClick={confirmSend} disabled={sending || (guidedReview && !guidedComplete) || reviewPlan.entries.some(e => !offerReady(e))} style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '8px 16px', borderRadius: 8, border: 'none', backgroundColor: guidedReview && !guidedComplete ? colors.bgHover : colors.green, color: guidedReview && !guidedComplete ? colors.textMuted : '#fff', fontWeight: 800, cursor: sending || (guidedReview && !guidedComplete) ? 'not-allowed' : 'pointer', opacity: sending ? 0.75 : 1 }}>
                   {sending ? <Loader size={14} style={{ animation: 'spin 1s linear infinite' }} /> : <Send size={14} />}
-                  {sending ? `Enviando ${sendProgress.done}/${sendProgress.total}…` : guidedReview && !guidedComplete ? 'Revisa y completa cada mensaje' : reviewPlan.entries.some(e => !offerReady(e)) ? 'Completa las ofertas para autorizar' : `${individual ? 'Autorizar' : 'Confirmar'} y enviar ${reviewPlan.entries.length}`}
+                  {sending ? `Enviando ${sendProgress.done}/${sendProgress.total}…` : guidedReview && !guidedComplete ? (individual ? 'Aprueba los borradores para enviar' : 'Revisa y completa cada mensaje') : reviewPlan.entries.some(e => !offerReady(e)) ? 'Completa las ofertas para autorizar' : `${individual ? 'Enviar' : 'Confirmar y enviar'} ${reviewPlan.entries.length} mensajes`}
                 </button>
               </div>
             </div>
