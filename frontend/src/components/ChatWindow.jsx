@@ -2324,8 +2324,15 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       {/* Modal de templates */}
       {showOrderModal && editingOrderProduct && <OrderProductEditor
         key={editingOrderProduct.id}
-        product={editingOrderProduct} colors={colors}
+        product={editingOrderProduct} customerPhone={conversation.phone_number} customerName={displayContactName} colors={colors}
         onClose={() => setEditingOrderProduct(null)}
+        onSpecialPriceSaved={price => {
+          pricing.refresh();
+          setProducts(previous => previous.map(p => String(p.id) === String(editingOrderProduct.id)
+            ? { ...p, price }
+            : p));
+          setEditingOrderProduct(null);
+        }}
         onSaved={updated => {
           pricing.refresh();
           setProducts(previous => previous.map(p => String(p.id) === String(updated.id)
