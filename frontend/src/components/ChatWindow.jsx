@@ -1076,6 +1076,50 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     }
   };
 
+  const repeatOrder = (order, label) => {
+    const normalizeTitle = value => normalizeProductSearch(value).replace(/[·–—]|\s-\s/g, ' ').replace(/\s+/g, ' ').trim();
+    const quantities = new Map();
+    const uncertainItems = [];
+    for (const item of order.items) {
+      const title = normalizeTitle(item.catalogTitle);
+      const matches = title ? products.filter(product => ![0, '0'].includes(product.stock) && normalizeTitle(product.title) === title) : [];
+      const product = matches.length === 1 ? matches[0]
+        : order.source === 'bot' && matches.find(candidate => String(candidate.id) === String(item.productId));
+      if (!product || !item.quantity) {
+        const detail = item.quantity ? ` × ${item.quantity}` : '';
+        uncertainItems.push(`${item.catalogTitle || item.name}${detail} (${product ? 'revisar cantidad' : 'revisar disponibilidad en el catálogo'})`);
+        continue;
+      }
+      const existing = quantities.get(product.id);
+      quantities.set(product.id, { title: product.title, quantity: (existing?.quantity || 0) + item.quantity });
+    }
+    const items = {};
+    for (const [id, { title, quantity }] of quantities) {
+      if (quantity <= 1000) items[id] = quantity;
+      else uncertainItems.push(`${title} × ${quantity} (revisar cantidad)`);
+    }
+    if (!Object.keys(items).length) {
+      setOrderError(`No se pudieron cargar los productos de ${label}. Revisa sus cantidades y disponibilidad en el catálogo.`);
+      return;
+    }
+    if (Object.keys(orderItems).length && !window.confirm(`¿Reemplazar los productos de la nueva orden con los de ${label}?`)) return;
+
+    setOrderItems(items);
+    setLineDiscounts({});
+    pricing.reset();
+    setOrderError('');
+    setOrderProductSearch('');
+    setShowOrderPurchases(false);
+    setOrderReview(previous => ({
+      repeatedOrder: label,
+      uncertainItems,
+      address: previous?.address,
+      date: previous?.date,
+      needsReview: Boolean(uncertainItems.length || previous?.address || previous?.date),
+    }));
+    setReviewAccepted(false);
+  };
+
   const changeChatMode = async (mode) => {
     try {
       await onToggleAgentMode(conversation.id, conversation.agent_mode, mode);
@@ -2326,6 +2370,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
               </button>}
             </div>
               {orderReview?.empty && <p className="new-order-message" role="status">No encontré una solicitud nueva en los mensajes recientes.</p>}
+              {orderReview?.repeatedOrder && <p className="new-order-message" role="status">Productos cargados desde {orderReview.repeatedOrder}.</p>}
               {orderReview?.uncertainItems.length > 0 && <ul className="new-order-warnings">
                 {orderReview.uncertainItems.map((item, index) => <li key={index}>{item}</li>)}
               </ul>}
@@ -2335,7 +2380,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 <History size={14} aria-hidden="true" /> Compras anteriores
               </button>
             </div>
-            {showOrderPurchases ? <NewOrderPurchaseHistory phone={conversation.phone_number} /> : <>
+            {showOrderPurchases ? <NewOrderPurchaseHistory phone={conversation.phone_number} onRepeat={repeatOrder} productsLoading={productsLoading} /> : <>
             {/* Buscador de productos */}
             <div className="new-order-search">
               <div style={{ position:'relative' }}>
