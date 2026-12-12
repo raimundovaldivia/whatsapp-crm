@@ -88,15 +88,20 @@ test('public quote, both manual order forms, persisted prices and WhatsApp summa
     assert.equal(Number((await query('SELECT count(*) AS n FROM orders')).rows[0].n),2);
 
     const warehouseInput = { ...input, phone: null };
+    await engine.exec(`
+      INSERT INTO users (id, organization_id, email, password_hash, name, role)
+      VALUES (10, 1, 'bodega@fixture.invalid', 'test-only', 'Despachador QA', 'repartidor');
+    `);
     const warehouseQuote = await post(products, '/order-quote', warehouseInput);
     assert.equal(warehouseQuote.code, 200, JSON.stringify(warehouseQuote.body));
     const walkIn = await post(orders, '/', {
       ...warehouseInput, manualPricing: true, quoteSignature: warehouseQuote.body.signature,
-      customerName: 'Cliente de bodega', saleType: 'warehouse', paymentMethod: 'efectivo',
+      customerName: 'Cliente de bodega', saleType: 'warehouse', paymentMethod: 'efectivo', receiverId: 10,
     });
     assert.equal(walkIn.code, 201, JSON.stringify(walkIn.body));
     assert.equal(walkIn.body.order.customer_phone, null);
     assert.equal(walkIn.body.order.payment_method, 'efectivo');
+    assert.equal(walkIn.body.order.warehouse_payment_receiver_id, 10);
     assert.ok(walkIn.body.order.delivered_at);
   } finally { await engine.close(); }
 });
