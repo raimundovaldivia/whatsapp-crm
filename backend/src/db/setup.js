@@ -100,7 +100,7 @@ async function ensureDispatchAddressColumns(client) {
 
 async function ensureCustomerStatisticsSchema(client) {
   await client.query(`
-    DO $ BEGIN
+    DO $customer_stats$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'orders'::regclass
           AND attname = 'delivery_zone_override' AND NOT attisdropped) THEN
         ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_zone_override TEXT;
@@ -115,7 +115,7 @@ async function ensureCustomerStatisticsSchema(client) {
           gender TEXT NOT NULL CHECK (gender IN ('woman', 'man', 'nonbinary', 'other', 'undisclosed'))
         );
       END IF;
-    END $;
+    END $customer_stats$;
   `);
 }
 

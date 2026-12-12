@@ -5,7 +5,7 @@ import { useTheme } from '../theme.js';
 
 const number = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 1 });
 const currency = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' });
-const day = date => date?.split('-').reverse().join('/') || '-';
+const day = date => date?.split('-').reverse().join('/') || '—';
 const genderLabels = { woman: 'Mujeres', man: 'Hombres', nonbinary: 'No binarias', other: 'Otra identidad', undisclosed: 'Prefieren no responder', unknown: 'Sin dato' };
 
 function DataTable({ columns, rows, empty, colors }) {
@@ -46,7 +46,7 @@ export default function CustomerStatisticsPanel() {
     }).then(response => {
       if (!controller.signal.aborted) setData(response.data.data);
     }).catch(error => {
-      if (!controller.signal.aborted) setError(error.response?.data?.error || 'No se pudieron cargar las estad�sticas.');
+      if (!controller.signal.aborted) setError(error.response?.data?.error || 'No se pudieron cargar las estadísticas.');
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
@@ -61,9 +61,9 @@ export default function CustomerStatisticsPanel() {
   return (
     <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '20px 24px', background: colors.bg, color: colors.textPrimary }}>
       <div style={{ display: 'flex', alignItems: 'end', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
-        <label style={field}>Per�odo
+        <label style={field}>Período
           <select style={control} value={days} onChange={event => setDays(event.target.value)}>
-            {[7, 30, 90, 365].map(period => <option key={period} value={period}>�ltimos {period} d�as</option>)}
+            {[7, 30, 90, 365].map(period => <option key={period} value={period}>Últimos {period} días</option>)}
           </select>
         </label>
         <label style={field}>Comuna
@@ -101,7 +101,7 @@ export default function CustomerStatisticsPanel() {
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
-      {loading && <p role="status" style={{ color: colors.textSecondary }}>Cargando estad�sticas de clientes.</p>}
+      {loading && <p role="status" style={{ color: colors.textSecondary }}>Cargando estadísticas de clientes…</p>}
       {!loading && !error && totals && (
         <div style={{ display: 'grid', gap: 16 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
@@ -112,7 +112,7 @@ export default function CustomerStatisticsPanel() {
               ['Pedidos', number.format(totals.orders)],
               ['Total de pedidos', currency.format(totals.revenue)],
               ['Ticket promedio', currency.format(totals.averageTicket)],
-              ['Mediana entre compras', data.medianInterval === null ? '-' : `${number.format(data.medianInterval)} d�as`],
+              ['Mediana entre compras', data.medianInterval === null ? '—' : `${number.format(data.medianInterval)} días`],
             ].map(([label, value]) => (
               <div key={label} style={panel}>
                 <div style={{ fontSize: 12, color: colors.textSecondary }}>{label}</div>
@@ -121,23 +121,23 @@ export default function CustomerStatisticsPanel() {
             ))}
           </div>
           <small style={{ color: colors.textSecondary }}>
-            {day(data.from)} al {day(data.to)} � Un cliente es nuevo si hizo su primera compra registrada en el per�odo.
-            {totals.anonymousOrders > 0 && ` Hay ${number.format(totals.anonymousOrders)} pedidos sin tel�fono que solo cuentan en los totales de pedidos.`}
+            {day(data.from)} al {day(data.to)} · Un cliente es nuevo si hizo su primera compra registrada en el período.
+            {totals.anonymousOrders > 0 && ` Hay ${number.format(totals.anonymousOrders)} pedidos sin teléfono que solo cuentan en los totales de pedidos.`}
           </small>
 
           <section style={panel}>
             <h2 style={heading}>Pedidos por comuna y zona</h2>
             <DataTable colors={colors} empty="No hay pedidos para estos filtros."
-              columns={['Comuna', 'Zona', 'Clientes', 'Nuevos', 'Recurrentes', 'Pedidos', 'Total', 'Ticket promedio', 'Entregados', 'Con 2+ intentos', 'Producto m�s pedido']}
+              columns={['Comuna', 'Zona', 'Clientes', 'Nuevos', 'Recurrentes', 'Pedidos', 'Total', 'Ticket promedio', 'Entregados', 'Con 2+ intentos', 'Producto más pedido']}
               rows={data.zones.map(row => ({ key: `${row.commune}:${row.zone}`, values: [
                 row.commune, row.zone, row.customers, row.newCustomers, row.returningCustomers,
-                row.orders, currency.format(row.revenue), currency.format(row.averageTicket), row.delivered, row.multipleAttempts, row.favorite || '-',
+                row.orders, currency.format(row.revenue), currency.format(row.averageTicket), row.delivered, row.multipleAttempts, row.favorite || '—',
               ] }))}
             />
           </section>
 
           <section style={panel}>
-            <h2 style={heading}>Productos m�s pedidos</h2>
+            <h2 style={heading}>Productos más pedidos</h2>
             <DataTable colors={colors} empty="No hay productos para estos filtros."
               columns={['Producto', 'Pedidos', 'Unidades del formato']}
               rows={data.products.map(row => ({ key: row.name, values: [row.name, row.orders, number.format(row.units)] }))}
@@ -146,7 +146,7 @@ export default function CustomerStatisticsPanel() {
 
           {Object.values(data.demographics).some(Boolean) && (
             <section style={panel}>
-              <h2 style={heading}>G�nero informado por clientes con compra</h2>
+              <h2 style={heading}>Género informado por clientes con compra</h2>
               <DataTable colors={colors} columns={['Respuesta', 'Clientes']} rows={Object.entries(data.demographics)
                 .map(([key, value]) => ({ key, values: [genderLabels[key], number.format(value)] }))} />
               <p style={{ color: colors.textSecondary, fontSize: 12 }}>Usa las respuestas voluntarias registradas en Clientes. Las empresas se excluyen de este conteo.</p>
@@ -154,21 +154,20 @@ export default function CustomerStatisticsPanel() {
           )}
 
           <section style={panel}>
-            <h2 style={heading}>Recompras pr�ximas o atrasadas ({number.format(data.dueCount)})</h2>
-            {favoriteQuery && <p style={{ fontSize: 12, color: colors.textSecondary }}>Producto habitual filtrado por �{favoriteQuery}�.</p>}
-            <p style={{ color: colors.textSecondary, fontSize: 12 }}>Estimaciones a partir del historial, hasta tres d�as antes de la pr�xima compra. Se excluyen clientes con pedido vigente o que pidieron dejar de recibir mensajes.</p>
-            <DataTable colors={colors} empty="No hay clientes pr�ximos a recomprar con estos filtros."
-              columns={['Cliente', 'Comuna', 'Zona', 'Producto habitual', '�ltima compra', 'Pr�xima compra estimada', 'Cada cu�nto compra']}
+            <h2 style={heading}>Recompras próximas o atrasadas ({number.format(data.dueCount)})</h2>
+            {favoriteQuery && <p style={{ fontSize: 12, color: colors.textSecondary }}>Producto habitual filtrado por «{favoriteQuery}».</p>}
+            <p style={{ color: colors.textSecondary, fontSize: 12 }}>Estimaciones a partir del historial, hasta tres días antes de la próxima compra. Se excluyen clientes con pedido vigente o que pidieron dejar de recibir mensajes.</p>
+            <DataTable colors={colors} empty="No hay clientes próximos a recomprar con estos filtros."
+              columns={['Cliente', 'Comuna', 'Zona', 'Producto habitual', 'Última compra', 'Próxima compra estimada', 'Cada cuánto compra']}
               rows={data.due.map((row, index) => ({ key: index, values: [
-                row.name, row.commune || 'Sin comuna', row.zone || 'Sin zona', row.favorite || '-',
-                day(row.lastPurchase), day(row.nextPurchase), `${number.format(row.intervalDays)} d�as`,
+                row.name, row.commune || 'Sin comuna', row.zone || 'Sin zona', row.favorite || '—',
+                day(row.lastPurchase), day(row.nextPurchase), `${number.format(row.intervalDays)} días`,
               ] }))}
             />
-            {data.dueCount > data.due.length && <small>Se muestran las 30 fechas m�s antiguas.</small>}
+            {data.dueCount > data.due.length && <small>Se muestran las 30 fechas más antiguas.</small>}
           </section>
         </div>
       )}
     </div>
   );
 }
-

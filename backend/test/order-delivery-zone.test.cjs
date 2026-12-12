@@ -7,10 +7,10 @@ const zoneService = require('../src/services/order-delivery-zone');
 test('matches explicit sectors while leaving ambiguous and unknown addresses unassigned', () => {
   const { resolveOrderDeliveryZone } = zoneService;
   assert.equal(resolveOrderDeliveryZone({ address: 'Pasaje Uno 123, sector Altovalsol, La Serena' }).name, 'Altovalsol');
-  assert.equal(resolveOrderDeliveryZone({ sector: 'Pe�uelas', city: 'Coquimbo' }).name, 'Pe�uelas');
+  assert.equal(resolveOrderDeliveryZone({ sector: 'Peñuelas', city: 'Coquimbo' }).name, 'Peñuelas');
   assert.equal(resolveOrderDeliveryZone({ address: 'Calle Centro 123', city: 'La Serena' }), null);
-  assert.equal(resolveOrderDeliveryZone({ sector: 'El Milagro', city: 'Vicu�a' }), null);
-  assert.equal(resolveOrderDeliveryZone({ address: 'Calle Uno 123, Centro, San Joaqu�n' }), null);
+  assert.equal(resolveOrderDeliveryZone({ sector: 'El Milagro', city: 'Vicuña' }), null);
+  assert.equal(resolveOrderDeliveryZone({ address: 'Calle Uno 123, Centro, San Joaquín' }), null);
 });
 
 test('assigns historical Resel and Shopify orders and persists organization-scoped overrides', async () => {
@@ -60,4 +60,3 @@ test('assigns historical Resel and Shopify orders and persists organization-scop
     await engine.close();
   }
 });
-
