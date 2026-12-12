@@ -23,7 +23,7 @@ const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
 const deliveryNotifications = require('../services/delivery-notifications');
 const deliveryFollowUp = require('../services/delivery-follow-up');
 const { normalizePhone, resolveCustomerPhones } = require('../services/customer-identity');
-const { deliveryZones, orderDeliveryLocation, zoneById } = require('../services/order-delivery-zone');
+const { deliveryZones, orderDeliveryLocation, zoneById, loadVerifiedAddressZones } = require('../services/order-delivery-zone');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 async function sendOrderEditNotification(...args) {
@@ -187,6 +187,7 @@ router.get('/', async (req, res) => {
       [req.orgId]
     );
 
+    const verifiedAddressZones = await loadVerifiedAddressZones(getPool(), req.orgId);
     const parsed = orders.map(o => {
       const addr = shippingObject(o.shipping_address);
       // Si la orden no tiene dirección propia, usar la del contacto
@@ -204,7 +205,7 @@ router.get('/', async (req, res) => {
         delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
         items:            safeJSON(o.items, []),
         shipping_address: addr,
-        delivery_zone: o.warehouse_sale ? null : orderDeliveryLocation(o, 'bot').zone,
+        delivery_zone: orderDeliveryLocation(o, 'bot', verifiedAddressZones).zone,
       };
     });
 
@@ -369,9 +370,10 @@ router.get('/shopify', async (req, res) => {
 
     // La dirección guardada con el pedido incluye el departamento de esa entrega.
     // Los pedidos sin dirección pueden usar la ficha del contacto.
+    const verifiedAddressZones = await loadVerifiedAddressZones(pool, req.orgId);
     const orders = rows.map(o => {
       const result = { ...o, delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o) };
-      result.delivery_zone = orderDeliveryLocation(o, 'shopify').zone;
+      result.delivery_zone = orderDeliveryLocation(o, 'shopify', verifiedAddressZones).zone;
       const location = shopifyAddress(o);
       result.shipping_address1 = location.address || o.contact_address1;
       result.shipping_city = location.city || o.contact_city;

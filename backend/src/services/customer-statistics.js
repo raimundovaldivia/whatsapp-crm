@@ -1,6 +1,6 @@
 const { addDays, isValidISODate, todayISOChile } = require('./business-date');
 const { normalizePhone } = require('./customer-identity');
-const { deliveryZones, orderDeliveryLocation } = require('./order-delivery-zone');
+const { deliveryZones, orderDeliveryLocation, buildVerifiedAddressZones } = require('./order-delivery-zone');
 const { summarizeDates } = require('./purchase-frequency');
 const { canonicalizeProductItem, fold } = require('./product-identity');
 
@@ -53,6 +53,7 @@ function buildCustomerStatistics({ orders, contacts, routeAttempts = [], today, 
     });
   }
 
+  const verifiedAddressZones = buildVerifiedAddressZones(orders);
   const groups = new Map();
   for (const order of orders) {
     const key = keyFor(order);
@@ -69,7 +70,7 @@ function buildCustomerStatistics({ orders, contacts, routeAttempts = [], today, 
     const order = eligible.find(row => row.source === 'shopify') || eligible[0];
     if (!order || !isValidISODate(order.date) || order.date > today) continue;
     const phone = normalizePhone(order.phone) || copies.map(row => normalizePhone(row.phone)).find(Boolean);
-    const locations = copies.map(row => orderDeliveryLocation(row, row.source));
+    const locations = copies.map(row => orderDeliveryLocation(row, row.source, verifiedAddressZones));
     const manual = copies.find(row => row.delivery_zone_override);
     const location = (manual && orderDeliveryLocation(manual, manual.source))
       || locations.find(row => row.zone) || locations.find(row => row.commune) || {};
@@ -158,7 +159,7 @@ async function getCustomerStatistics(pool, orgId, filters) {
   const [orders, contacts, attempts] = await Promise.all([
     pool.query(`SELECT 'bot' AS source, o.id, o.shopify_order_id, COALESCE(NULLIF(o.customer_phone, ''), c.phone_number) AS phone,
         o.customer_name AS name, o.status, NULL AS financial_status, NULL AS fulfillment_status, false AS cancelled, o.delivered_at,
-        o.total_price::text, o.items::text, o.delivery_zone_override, o.shipping_address,
+        o.total_price::text, o.items::text, o.delivery_zone_override, o.shipping_address, o.warehouse_sale,
         NULL AS shipping_city, NULL AS shipping_address1, NULL AS shipping_address2, NULL::jsonb AS raw_json,
         to_char(o.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago', 'YYYY-MM-DD') AS date
       FROM orders o LEFT JOIN conversations c ON c.id = o.conversation_id AND c.organization_id = o.organization_id
@@ -166,7 +167,7 @@ async function getCustomerStatistics(pool, orgId, filters) {
       UNION ALL
       SELECT 'shopify', id, shopify_order_id, customer_phone, customer_name, crm_status, financial_status,
         fulfillment_status, COALESCE(NULLIF(raw_json->>'cancelledAt', ''), NULLIF(raw_json->>'cancelled_at', '')) IS NOT NULL,
-        delivered_at, total_price::text, items::text, delivery_zone_override, NULL, shipping_city, shipping_address1, shipping_address2,
+        delivered_at, total_price::text, items::text, delivery_zone_override, NULL, false, shipping_city, shipping_address1, shipping_address2,
         jsonb_build_object('shippingAddress', COALESCE(NULLIF(raw_json->'shippingAddress', 'null'::jsonb), raw_json->'shipping_address')),
         to_char(shopify_created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago', 'YYYY-MM-DD')
       FROM shopify_orders WHERE organization_id = $1`, [orgId]),

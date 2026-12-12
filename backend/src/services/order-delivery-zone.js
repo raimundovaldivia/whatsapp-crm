@@ -18,7 +18,7 @@ function zoneById(id) {
   return zonesById.get(id) ?? null;
 }
 
-function resolveOrderDeliveryZone({ override, city, sector, address }) {
+function resolveOrderDeliveryZone({ override, city, sector, address, addressKey }, verifiedAddressZones) {
   const manual = zoneById(override);
   if (manual) return manual;
 
@@ -33,17 +33,21 @@ function resolveOrderDeliveryZone({ override, city, sector, address }) {
           || part === `barrio ${normalize(zone.name)}`
           || part === `villa ${normalize(zone.name)}`))
   );
-  return candidates.length === 1 ? candidates[0] : null;
+  if (candidates.length === 1) return candidates[0];
+  if (candidates.length > 1 || !addressKey) return null;
+  return zoneById(verifiedAddressZones?.get(addressKey));
 }
 
-function orderDeliveryLocation(order, source) {
+function orderAddress(order, source) {
   let city;
-  let address;
+  let street;
+  let address2;
   let sector;
   if (source === 'shopify') {
     const original = order.raw_json?.shippingAddress || order.raw_json?.shipping_address;
     city = order.shipping_city || original?.city;
-    address = [order.shipping_address1 || original?.address1, order.shipping_address2 ?? original?.address2].filter(Boolean).join(', ');
+    street = order.shipping_address1 || original?.address1 || original?.address;
+    address2 = order.shipping_address2 ?? original?.address2;
   } else {
     let original = order.shipping_address;
     if (typeof original === 'string') {
@@ -51,9 +55,64 @@ function orderDeliveryLocation(order, source) {
     }
     city = original?.city || original?.commune || original?.comuna;
     sector = original?.sector || original?.neighborhood;
-    address = [original?.address1 || original?.address, original?.address2].filter(Boolean).join(', ');
+    street = original?.address1 || original?.address;
+    address2 = original?.address2;
   }
-  const zone = resolveOrderDeliveryZone({ override: order.delivery_zone_override, city, sector, address });
+  return { city, sector, street, address: [street, address2].filter(Boolean).join(', ') };
+}
+
+function keyForAddress({ city, street }) {
+  const parts = String(street ?? '').split(/[,;\n]/).map(normalize);
+  const communes = Object.keys(COVERED_SECTORS);
+  const explicitCommune = normalize(city);
+  const place = explicitCommune ? communes.find(commune => commune === explicitCommune)
+    : communes.find(commune => parts.slice(1).includes(commune));
+  if (!place || parts.slice(1).some(part => communes.includes(part) && part !== place)) return null;
+  const numberedStreet = parts[0].replace(/^calle /, '').replace(/^av (?:enida )?/, 'avenida ')
+    .replace(/ (?:numero|nro|no) (?=\d)/, ' ');
+  if (!/[a-z]/.test(numberedStreet) || !/ \d+[a-z]?$/.test(numberedStreet)
+    || /^(?:km|kilometro|ruta|lote|parcela|manzana|casa|departamento)\b/.test(numberedStreet)) return null;
+  return `${place}:${numberedStreet}`;
+}
+
+const inactiveStatuses = new Set(['cancelled', 'canceled', 'cancelado', 'voided', 'refunded']);
+
+function buildVerifiedAddressZones(orders) {
+  const index = new Map();
+  for (const order of orders) {
+    if (order.warehouse_sale || order.cancelled
+      || [order.status, order.financial_status].some(status => inactiveStatuses.has(String(status || '').toLowerCase()))) continue;
+    const zone = zoneById(order.delivery_zone_override);
+    if (!zone) continue;
+    const key = keyForAddress(orderAddress(order, order.source));
+    if (!key || !key.startsWith(`${normalize(zone.commune)}:`)) continue;
+    if (!index.has(key)) index.set(key, zone.id);
+    else if (index.get(key) !== zone.id) index.set(key, null);
+  }
+  return index;
+}
+
+async function loadVerifiedAddressZones(pool, orgId) {
+  const { rows } = await pool.query(`
+    SELECT 'bot' AS source, delivery_zone_override, shipping_address, status, NULL AS financial_status,
+      warehouse_sale, false AS cancelled, NULL AS shipping_city, NULL AS shipping_address1, NULL AS shipping_address2, NULL::jsonb AS raw_json
+    FROM orders WHERE organization_id = $1 AND delivery_zone_override IS NOT NULL
+    UNION ALL
+    SELECT 'shopify', delivery_zone_override, NULL, crm_status, financial_status, false,
+      COALESCE(NULLIF(raw_json->>'cancelledAt', ''), NULLIF(raw_json->>'cancelled_at', '')) IS NOT NULL,
+      shipping_city, shipping_address1, shipping_address2,
+      jsonb_build_object('shippingAddress', COALESCE(NULLIF(raw_json->'shippingAddress', 'null'::jsonb), raw_json->'shipping_address'))
+    FROM shopify_orders WHERE organization_id = $1 AND delivery_zone_override IS NOT NULL`, [orgId]);
+  return buildVerifiedAddressZones(rows);
+}
+
+function orderDeliveryLocation(order, source, verifiedAddressZones) {
+  if (order.warehouse_sale) return { zone: null, commune: null };
+  const details = orderAddress(order, source);
+  const { city, address } = details;
+  const zone = resolveOrderDeliveryZone({
+    ...details, override: order.delivery_zone_override, addressKey: keyForAddress(details),
+  }, verifiedAddressZones);
   const places = configuredPlaces(city || address);
   const commune = zone?.commune || (places.length === 1
     ? (places[0] === 'la serena' ? 'La Serena' : 'Coquimbo')
@@ -61,5 +120,5 @@ function orderDeliveryLocation(order, source) {
   return { zone, commune };
 }
 
-module.exports = { deliveryZones, orderDeliveryLocation, resolveOrderDeliveryZone, zoneById };
+module.exports = { deliveryZones, orderDeliveryLocation, resolveOrderDeliveryZone, zoneById, buildVerifiedAddressZones, loadVerifiedAddressZones };
 
