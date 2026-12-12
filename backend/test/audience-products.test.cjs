@@ -47,7 +47,7 @@ test('la ruta recupera compras del CRM y Shopify, consolida teléfonos y aísla 
   try {
     await pool.exec(`
       CREATE TABLE conversations (id int, organization_id int, phone_number text);
-      CREATE TABLE orders (organization_id int, customer_phone text, conversation_id int, status text, items jsonb);
+      CREATE TABLE orders (organization_id int, customer_phone text, conversation_id int, status text, items text);
       CREATE TABLE shopify_orders (organization_id int, customer_phone text, items jsonb, crm_status text,
         financial_status text, raw_json jsonb, shopify_created_at timestamp);
       CREATE TABLE contacts (organization_id int, phone text, name text, email text, address text,
@@ -60,7 +60,8 @@ test('la ruta recupera compras del CRM y Shopify, consolida teléfonos y aísla 
         (1, null, 3, 'entregado', '[{"productId":6}]'),
         (2, '966666666', null, 'entregado', '[{"productId":6}]'),
         (1, '933333333', null, 'entregado', '[{"productId":5}]'),
-        (1, '977777777', null, 'draft', '[{"productId":6}]');
+        (1, '977777777', null, 'draft', '[{"productId":6}]'),
+        (1, '911000000', null, 'entregado', 'historial sin detalle');
       INSERT INTO shopify_orders VALUES
         (1, '+56 9 1111 1111', '[{"name":"Queso de cabra"}]', 'nuevo', 'paid', '{}', '2026-01-01'),
         (1, '922222222', '[{"name":"Queso de cabra"}]', 'nuevo', 'paid', '{}', '2026-01-01'),

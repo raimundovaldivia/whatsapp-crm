@@ -325,14 +325,14 @@ async function buyersByProduct(req, res) {
     const [{ rows }, { rows: contacts }] = await Promise.all([
       pool.query(
         `SELECT COALESCE(NULLIF(TRIM(o.customer_phone), ''), c.phone_number) AS customer_phone,
-                o.items, false AS shopify
+                o.items::text AS items, false AS shopify
            FROM orders o
            LEFT JOIN conversations c ON c.id = o.conversation_id AND c.organization_id = o.organization_id
           WHERE o.organization_id = $1 AND o.items IS NOT NULL
             AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'draft')
             AND COALESCE(NULLIF(TRIM(o.customer_phone), ''), c.phone_number) IS NOT NULL
          UNION ALL
-         SELECT customer_phone, items, true AS shopify FROM shopify_orders
+         SELECT customer_phone, items::text AS items, true AS shopify FROM shopify_orders
           WHERE organization_id = $1 AND customer_phone IS NOT NULL AND customer_phone <> ''
             AND items IS NOT NULL
             AND LOWER(COALESCE(crm_status, '')) <> 'cancelled'
@@ -377,7 +377,7 @@ async function buyersByProduct(req, res) {
     });
   } catch (err) {
     console.error('[Contacts/by-product]', err.message);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: 'No se pudo filtrar el historial de compras. Vuelve a intentarlo.' });
   }
 }
 
