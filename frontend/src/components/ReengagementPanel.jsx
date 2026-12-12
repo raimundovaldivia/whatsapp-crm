@@ -2936,6 +2936,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div role="region" aria-label="Configuración y contactos de la campaña" tabIndex={0}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', scrollbarGutter: 'stable' }}>
 
       {frequencyAudience && <section aria-label="Seguimiento por frecuencia de compra" style={{ padding: '12px 20px', background: colors.bgPanel, color: colors.textPrimary, borderBottom: `1px solid ${colors.border}`, flexShrink: 0 }}>
         <button onClick={onBack} disabled={sending || drafting} style={{ background: 'transparent', border: 0, color: colors.green, cursor: 'pointer', padding: '0 0 8px' }}>← Volver a frecuencia de compra</button>
@@ -3509,8 +3511,6 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </div>
       )}
 
-      {/* Variables, vista previa y destinatarios comparten un único scroll. */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', scrollbarGutter: 'stable' }}>
       {/* El historial vive en un panel independiente para no desplazar el flujo de envío. */}
       {historyOpen && (
         <div
