@@ -98,11 +98,14 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
     assert.equal(+order.delivered_at, +order.payment_marked_at);
   }
   assert.equal((await submit({ phone: '987654321', paymentMethod: 'efectivo', receiverId: 18 }, 8)).code, 201);
-  const withoutPhone = await submit({ paymentMethod: 'tarjeta' });
+  const withoutPhone = await submit({ customerName: '  ', paymentMethod: 'tarjeta' });
   assert.equal(withoutPhone.code, 201);
+  assert.equal(withoutPhone.body.order.customer_name, null);
   assert.equal(withoutPhone.body.order.customer_phone, null);
+  assert.equal(withoutPhone.body.order.warehouse_payment_receiver_id, 17);
   assert.equal(withoutPhone.body.order.status, 'paid');
   assert.ok(withoutPhone.body.order.delivered_at);
+  assert.equal((await submit({ saleType: 'delivery', customerName: undefined })).code, 400);
   const summary = response();
   await handler(router, 'get', '/stats')({ orgId: 7 }, summary);
   assert.equal(summary.body.data.ventasTotal, 34000);
