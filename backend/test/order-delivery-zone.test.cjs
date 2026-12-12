@@ -10,7 +10,7 @@ test('matches explicit sectors while leaving ambiguous and unknown addresses una
   assert.equal(resolveOrderDeliveryZone({ sector: 'Peñuelas', city: 'Coquimbo' }).name, 'Peñuelas');
   assert.equal(resolveOrderDeliveryZone({ address: 'Calle Centro 123', city: 'La Serena' }), null);
   assert.equal(resolveOrderDeliveryZone({ sector: 'El Milagro', city: 'Vicuña' }), null);
-  assert.equal(resolveOrderDeliveryZone({ address: 'Calle Uno 123, Centro, San Joaquín' }), null);
+  assert.equal(resolveOrderDeliveryZone({ address: 'Calle Uno 123, El Milagro, San Joaquín' }), null);
 });
 
 test('assigns historical Resel and Shopify orders and persists organization-scoped overrides', async () => {
