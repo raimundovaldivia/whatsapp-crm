@@ -523,17 +523,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const totalPages  = Math.ceil(filtered.length / PAGE_SIZE);
   const paginated   = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  const { pending, salesVisible, salesMonth } = orderPanelTotals(allNormalized, filtered);
+  const { pending, salesYear, salesMonth } = orderPanelTotals(allNormalized, filtered);
   const totalsAvailable = ordersLoaded && shopifyLoaded;
   const formatSales = amount => totalsAvailable ? `$${amount.toLocaleString('es-CL')}` : '—';
-
-  const dateFilterLabel = {
-    all:    'Ventas en vista',
-    today:  'Ventas hoy',
-    week:   'Ventas 7 días',
-    month:  'Ventas 30 días',
-    custom: customDate ? `Ventas ${new Date(customDate + 'T12:00:00').toLocaleDateString('es-CL', { day: 'numeric', month: 'short' })}` : 'Ventas día',
-  }[dateFilter] || 'Ventas';
 
   // Reset página + selección si el filtro cambia
   const setSearchQueryR  = v => { setSearchQuery(v); setPage(1); setSelected(new Set()); };
@@ -1210,7 +1202,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
           {[
             { icon: <Package size={18} color={colors.textSecondary} />, label: 'En vista',        value: ordersLoaded ? filtered.length : '—',                                    color: colors.textPrimary },
             { icon: <Clock size={18} color={colors.yellow} />,          label: 'Sin despachar',   value: totalsAvailable ? pending : '—',                                   color: colors.yellow },
-            { icon: <DollarSign size={18} color={colors.green} />,      label: dateFilterLabel,   value: formatSales(salesVisible),      color: colors.green },
+            { icon: <DollarSign size={18} color={colors.green} />,      label: 'Ventas este año', value: formatSales(salesYear),      color: colors.green },
             { icon: <DollarSign size={18} color={colors.tealSoft} />,           label: 'Ventas este mes', value: formatSales(salesMonth),       color: colors.tealSoft },
           ].map(({ icon, label, value, color }) => (
             <div key={label} style={{ backgroundColor: colors.bgPanel, borderRadius: '12px', padding: '14px 16px', border: `1px solid ${colors.border}` }}>
