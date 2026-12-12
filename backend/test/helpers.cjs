@@ -25,7 +25,8 @@ function load(file, deps = {}, extra = {}) {
         return load('src/services/order-notices.js', { ...deps, '../db/database': database }, extra);
       }
       if (name === '../social-events') return require(path.join(root, 'src/services/social-events.js'));
-      if (name === './customer-identity') return require(path.join(root, 'src/services/customer-identity.js'));
+      if (name.endsWith('/customer-identity')) return require(path.join(root, 'src/services/customer-identity.js'));
+      if (name === '../services/order-delivery-zone') return require(path.join(root, 'src/services/order-delivery-zone.js'));
       if (name === './instagram-quotes') return require(path.join(root, 'src/services/instagram-quotes.js'));
       if (name === './quantity-pricing' || name === '../services/quantity-pricing') return require(path.join(root, 'src/services/quantity-pricing.js'));
       if (name === './kapso-webhook') return load('src/routes/kapso-webhook.js', deps, extra);
