@@ -46,6 +46,12 @@ function deliveryStopKey(stop) {
   return `${stop.source}_${stop.id}`;
 }
 
+function locationOptimizationNotice(optimization) {
+  return optimization?.optimized
+    ? { kind: 'success', message: 'Ubicación guardada. El recorrido se recalculó automáticamente.' }
+    : { kind: 'error', message: `Ubicación guardada. ${optimization?.error || 'No se pudo confirmar el nuevo recorrido.'}` };
+}
+
 function editableDeliveryStop(stop) {
   return ['bot', 'shopify', 'return'].includes(stop.source);
 }
@@ -549,15 +555,15 @@ function NuevoReparto({ colors }) {
   const reviewOrders = orders.filter(o => ['outside', 'unlocated'].includes(o.coverage?.status));
   const selectedForReview = reviewOrders.filter(o => selected.has(`${o.source}_${o.id}`)).length;
 
-  async function handleOptimize() {
-    if (selectedOrders.length === 0) return;
-    const selectedOutside = selectedOrders.filter(o => o.coverage?.status === 'outside');
-    if (selectedOutside.length && !window.confirm(`${selectedOutside.length} pedido(s) están fuera del rango configurado. ¿Ya verificaste sus direcciones y quieres incluirlos igualmente?`)) return;
+  async function handleOptimize(routeOrders = selectedOrders, addressChanged = false) {
+    if (!routeOrders.length || optimizing) return;
+    const selectedOutside = routeOrders.filter(o => o.coverage?.status === 'outside');
+    if (!addressChanged && selectedOutside.length && !window.confirm(`${selectedOutside.length} pedido(s) están fuera del rango configurado. ¿Ya verificaste sus direcciones y quieres incluirlos igualmente?`)) return;
     setOptimizing(true);
     setError(null);
     setLocationNotice('');
     try {
-      const r = await api.post('/delivery/optimize', { orders: selectedOrders, vehicles }, { timeout: 90000 });
+      const r = await api.post('/delivery/optimize', { orders: routeOrders, vehicles }, { timeout: 90000 });
       const routes = r.data.routes || (r.data.route ? [{ vehicle: 1, stops: r.data.route }] : []);
       setOptRoutes(routes);
       setOptimizedRoute(r.data);        // conserva warning/optimized/warehouse
@@ -569,10 +575,12 @@ function NuevoReparto({ colors }) {
         if (drivers.length === routes.length) preset[rt.vehicle] = String(drivers[i].id);
         else if (drivers.length === 1)        preset[rt.vehicle] = String(drivers[0].id);
       });
-      setRouteDrivers(preset);
+      setRouteDrivers(addressChanged ? { ...preset, ...routeDrivers } : preset);
       setStep('assign');
+      if (addressChanged && r.data.optimized) setLocationNotice('Ubicación guardada. El recorrido se recalculó automáticamente.');
     } catch (e) {
-      setError(e.response?.data?.error || e.message);
+      const message = e.response?.data?.error || e.message;
+      setError(addressChanged ? `Ubicación guardada. No se pudo recalcular el recorrido. ${message}` : message);
     } finally {
       setOptimizing(false);
     }
@@ -641,8 +649,19 @@ function NuevoReparto({ colors }) {
 
   function saveOptimizedLocation(updated) {
     applyLocation(updated);
+    const routeOrders = optRoutes.flatMap(route => route.stops || []);
+    const key = deliveryStopKey(updated);
+    if (!routeOrders.some(order => deliveryStopKey(order) === key)) return;
     setStep('select');
-    setLocationNotice('Ubicación guardada. Vuelve a optimizar para actualizar el recorrido antes de enviarlo.');
+    if (['outside', 'unlocated'].includes(updated.coverage?.status)) {
+      setLocationNotice('Ubicación guardada. Revisa la cobertura de este pedido antes de continuar.');
+      return;
+    }
+    const updatedOrders = routeOrders.map(stop => {
+      const order = orders.find(item => deliveryStopKey(item) === deliveryStopKey(stop)) || stop;
+      return deliveryStopKey(order) === key ? { ...order, ...updated } : order;
+    });
+    void handleOptimize(updatedOrders, true);
   }
 
   async function handleExportXlsx() {
@@ -858,7 +877,8 @@ function NuevoReparto({ colors }) {
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
                       <MapPin size={11} color={o.fullAddress || o.manualLocation ? colors.textMuted : colors.red} />
-                      <DeliveryLocationEditor order={o} colors={colors} onSaved={applyLocation} />
+                      <DeliveryLocationEditor order={o} colors={colors} disabled={optimizing || sending}
+                        onSaved={step === 'assign' ? saveOptimizedLocation : applyLocation} />
                     </div>
                     {o.coverage?.status === 'outside' && (
                       <div style={{ marginTop: 5, color: '#fca5a5', fontSize: '11px', fontWeight: 800 }}>
@@ -941,7 +961,7 @@ function NuevoReparto({ colors }) {
           </div>
 
           <button
-            onClick={handleOptimize}
+            onClick={() => handleOptimize()}
             disabled={selectedOrders.length === 0 || optimizing}
             style={{
               ...s.btn,
@@ -1278,6 +1298,7 @@ function DespachosRepartos({ colors }) {
   const [debtTooltip, setDebtTooltip] = useState(null);
   const [charging, setCharging] = useState('');   // día que está enviando cobros
   const [chargeMsg, setChargeMsg] = useState(null);
+  const [locationNotices, setLocationNotices] = useState({});
   const [chargeModal, setChargeModal] = useState(null);   // { day, rows } — modal de cobro
   const [chargeTpls,  setChargeTpls]  = useState([]);     // templates aprobados
   const [chargeTpl,   setChargeTpl]   = useState('');     // template elegido
@@ -1863,10 +1884,17 @@ function DespachosRepartos({ colors }) {
                           <td style={{ padding: '8px 12px' }}>
                             <div style={{ color: colors.textPrimary, fontWeight: 600 }}>{r.customer_name || '—'} <span style={{ color: colors.textMuted, fontWeight: 400 }}>{r.order_label}</span></div>
                             {r.status === 'pending' && ['sent', 'in_progress'].includes(r.route_status) && ['bot', 'shopify', 'return'].includes(r.source)
-                              ? <DeliveryLocationEditor routeId={r.route_id} colors={colors} onSaved={load}
+                              ? <DeliveryLocationEditor routeId={r.route_id} colors={colors} onSaved={(_, optimization) => {
+                                  const key = `${r.route_id}_${r.stop_key}`;
+                                  setLocationNotices(current => ({ ...current, [key]: locationOptimizationNotice(optimization) }));
+                                  load();
+                                }}
                                   order={{ source: r.source, id: r.order_id, customerName: r.customer_name, address: r.street, city: r.city, address2: r.address2, addressDescription: r.addressDescription, fullAddress: r.address,
                                     lat: r.lat, lng: r.lng, manualLocation: r.manualLocation }} />
                               : <div style={{ color: colors.textMuted, fontSize: '11px' }}>{[r.address, r.address2, r.addressDescription].filter(Boolean).join(' · ')}</div>}
+                            {locationNotices[`${r.route_id}_${r.stop_key}`] && <div role="status" style={{ color: colors.textSecondary, fontSize: 12 }}>
+                              {locationNotices[`${r.route_id}_${r.stop_key}`].message}
+                            </div>}
                             {r.note && <div style={{ color: '#fbbf24', fontSize: '11px' }}>📝 {r.note}</div>}
                           </td>
                           <td style={{ padding: '8px 12px', color: colors.textSecondary }}>
@@ -2213,16 +2241,17 @@ function HistorialRepartos({ colors }) {
     }
   }
 
-  function applyRouteLocation(routeId, updated) {
+  function applyRouteLocation(routeId, updated, optimization) {
     const replace = stops => Array.isArray(stops) ? stops.map(stop =>
       deliveryStopKey(stop) === deliveryStopKey(updated) ? { ...stop, ...updated } : stop) : stops;
     setRoutes(current => current.map(route => route.id === routeId ? {
-      ...route, orders: replace(route.orders), optimized_route: replace(route.optimized_route),
-      maps_url: null, total_distance: null, total_duration: null,
+      ...route,
+      ...(optimization?.route || {
+        orders: replace(route.orders), optimized_route: replace(route.optimized_route),
+        maps_url: null, total_distance: null, total_duration: null,
+      }),
     } : route));
-    setReoptimizeResult(current => ({
-      ...current, [routeId]: { kind: 'info', message: 'Ubicación guardada. Usa Reoptimizar para recalcular el recorrido.' },
-    }));
+    setReoptimizeResult(current => ({ ...current, [routeId]: locationOptimizationNotice(optimization) }));
   }
 
   async function handleReoptimize(route) {
@@ -2629,7 +2658,7 @@ function HistorialRepartos({ colors }) {
         })}
       </div>
       {editLocation?.order && <DeliveryLocationDialog order={editLocation.order} routeId={editLocation.routeId} colors={colors}
-        onSaved={updated => applyRouteLocation(editLocation.routeId, updated)} onClose={() => setEditLocation(null)} />}
+        onSaved={(updated, optimization) => applyRouteLocation(editLocation.routeId, updated, optimization)} onClose={() => setEditLocation(null)} />}
     </div>
   );
 }
