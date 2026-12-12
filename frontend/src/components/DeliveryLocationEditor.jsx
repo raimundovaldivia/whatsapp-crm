@@ -119,20 +119,19 @@ export function DeliveryLocationDialog({ order, routeId, colors, onSaved, onClos
     }
     setSaving(true);
     setError('');
-    let updated;
+    let data;
     try {
       const endpoint = routeId ? `/delivery/routes/${routeId}/stops/address` : '/delivery/orders/address';
       const target = routeId ? { stopKey: `${order.source}_${order.id}` } : { source: order.source, id: order.id };
       const location = manual ? { coordinates: coordinates.trim() } : { address: street.trim(), city: city.trim(), updateContact: true };
-      const { data } = await api.patch(endpoint, { ...target, ...location, ...details });
-      updated = data.stop;
+      ({ data } = await api.patch(endpoint, { ...target, ...location, ...details }, { timeout: 90000 }));
     } catch (e) {
       setError(e.response?.data?.error || 'No se pudo guardar la ubicación. Intenta nuevamente.');
       setSaving(false);
       return;
     }
     onClose();
-    onSaved(updated);
+    onSaved(data.stop, data.optimization);
   }
 
   return <dialog ref={dialog} aria-labelledby={titleId}
@@ -168,20 +167,20 @@ export function DeliveryLocationDialog({ order, routeId, colors, onSaved, onClos
       {error && <span role="alert" style={{ color: colors.red, fontSize: 13 }}>{error}</span>}
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
         <button type="button" disabled={saving} style={ui.btn(colors, 'secondary')} onClick={onClose}>Cancelar</button>
-        <button disabled={saving} style={ui.btn(colors, 'primary')}>{saving ? 'Guardando…' : 'Guardar ubicación'}</button>
+        <button disabled={saving} style={ui.btn(colors, 'primary')}>{saving ? (routeId ? 'Guardando y recalculando…' : 'Guardando…') : 'Guardar ubicación'}</button>
       </div>
     </form>
   </dialog>;
 }
 
-export default function DeliveryLocationEditor({ order, routeId, colors, onSaved }) {
+export default function DeliveryLocationEditor({ order, routeId, colors, onSaved, disabled = false }) {
   const [editing, setEditing] = useState(false);
   return <div style={{ flex: 1, minWidth: 0, fontSize: 12, color: colors.textMuted }}>
     {order.fullAddress && <span>{order.fullAddress} </span>}
     {order.address2 && <div>Casa / Depto. · {order.address2}</div>}
     {order.addressDescription && <div>Referencia · {order.addressDescription}</div>}
     {order.manualLocation && <span>{order.lat}, {order.lng} </span>}
-    <button type="button" style={{ background: 'none', border: 0, color: colors.blue, padding: 0, cursor: 'pointer', fontSize: 12 }}
+    <button type="button" disabled={disabled} style={{ background: 'none', border: 0, color: colors.blue, padding: 0, cursor: 'pointer', fontSize: 12 }}
       onClick={event => { event.stopPropagation(); setEditing(true); }}>
       {order.fullAddress || order.manualLocation ? 'Editar ubicación' : '+ Agregar ubicación'}
     </button>
