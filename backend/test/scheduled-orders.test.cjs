@@ -672,6 +672,62 @@ test('pipeline agenda la fecha respondida tras decir que aún queda stock sin es
   assert.equal(escalationChecks, 0);
 });
 
+
+test('una solicitud de entrega en dos mensajes retoma el pedido desde seguimiento', async () => {
+  const history = [
+    { direction: 'outbound', content: '¿Cuánto tiempo más te duran aproximadamente?' },
+    { direction: 'inbound', content: 'Hola, buenas tardes' },
+    { direction: 'inbound', content: 'Podré encargar huevitos' },
+    { direction: 'inbound', content: 'Para el lunes' },
+  ];
+  const date = require('../src/services/business-date');
+  const businessNow = new Date('2026-12-12T21:03:00Z');
+  let savedDraft;
+  const pipeline = load('src/services/pipeline.js', {
+    '../db/database': {
+      getConversationById: async () => ({ id: 8, organization_id: 1, phone_number: '56922222222', pipeline_state: 'future_interest', agent_mode: 'ai' }),
+      getLastMessages: async () => history,
+      getContact: async () => null,
+      getPrimaryDataSource: async () => null,
+      getCachedProducts: async () => [],
+      getProducts: async () => [],
+      getOrderDraft: async () => ({}),
+      getActiveOrderForBot: async () => null,
+      createScheduledOrder: async () => assert.fail('La fecha de entrega no es un recordatorio'),
+      createOrder: async () => assert.fail('Faltan datos y confirmación del cliente'),
+      updatePipelineState: async (_id, _state, draft) => { savedDraft = draft; },
+      getPool: () => ({ query: async () => ({ rows: [], rowCount: 0 }) }),
+    },
+    './commercial': { consumeBotTurn: async () => {}, permitted: async () => false },
+    './agents/orders': {
+      ...ordersAgent,
+      extractOrderData: async (_history, draft) => ({ ...draft, items: [] }),
+      generateOrderResponse: async () => '¿Cuántas bandejas quieres para el lunes?',
+    },
+    './order-pricing': require('../src/services/order-pricing'),
+    './order-quote': require('../src/services/order-quote'),
+    './business-date': { ...date, todayISOChile: () => '2026-12-12' },
+    './shopify-api': { formatProductsForAI: () => '' },
+  }, { Date: class extends Date { constructor(...args) { super(...(args.length ? args : [businessNow])); } } });
+  const result = await pipeline.processMessage(1, 8, 'Para el lunes');
+  assert.equal(result.newState, 'collecting_order');
+  assert.equal(savedDraft.delivery_date, '2026-12-14');
+  assert.match(result.response, /cuántas bandejas/i);
+});
+
+test('distingue un recordatorio explícito y una fecha suelta de una solicitud de entrega', () => {
+  const { classifyFutureRequest } = require('../src/services/order-input-policy');
+  assert.equal(classifyFutureRequest('Podré encargar huevitos para el lunes'), 'order');
+  assert.equal(classifyFutureRequest('Escríbeme el lunes, todavía me quedan'), 'reminder');
+  assert.equal(classifyFutureRequest('Para el lunes'), 'clarify');
+  assert.equal(classifyFutureRequest('Para el lunes', [
+    { direction: 'outbound', content: '¿Cuánto tiempo más te duran aproximadamente?' },
+  ]), 'follow_up');
+  assert.equal(classifyFutureRequest('Para el lunes', [
+    { direction: 'inbound', content: 'Escríbeme por favor' },
+  ]), 'reminder');
+});
+
 test('una conversación ya agendada recibe contexto humano y reglas contra repeticiones', async () => {
   let capturedSystem = '';
   class ConversationalAnthropic {
