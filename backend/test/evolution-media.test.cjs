@@ -44,15 +44,16 @@ test('media downloads use the configured Evolution endpoint, never untrusted med
   await assert.rejects(service.downloadMessageMedia(parsed, config), /10 MB/);
 });
 
-function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, scheduleResponse = null, onProcess = () => {}, history = [], setting = () => null } = {}) {
+function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, scheduleResponse = null, onProcess = () => {}, history = [], setting = () => null, pipelineState = 'exploring', draft = {} } = {}) {
   const saved = [], sent = [], pipelineCalls = [], queries = [];
-  const conv = { id: 5, agent_mode: mode, agent_mode_changed_at: new Date().toISOString() };
+  const conv = { id: 5, agent_mode: mode, pipeline_state: pipelineState, agent_mode_changed_at: new Date().toISOString() };
   const service = load('src/services/inbound-text.js', {
     '../db/database': {
       getSetting: async (_org, name) => setting(name),
       upsertConversation: async (...args) => { assert.equal(args[3], 9); return conv; },
       getConversationById: async () => conv,
       getLastMessages: async () => [...history, ...saved],
+      getOrderDraft: async () => draft,
       saveMessage: async message => { saved.push(message); return duplicate ? null : { ...message, id: saved.length }; },
       updateConversationLastMessage: async () => {}, updateLastInbound: async () => {},
       setAgentMode: async (_id, nextMode) => { conv.agent_mode = nextMode; },
@@ -65,8 +66,8 @@ function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, sche
     './pipeline': { processMessage: async (...args) => { pipelineCalls.push(args); onProcess(conv); return { response: 'Anotado', agentType: 'orders' }; } },
     './whatsapp-provider': { sendTextMessage: async (...args) => { sent.push(args); return { messageId: 'OUT1' }; }, messageId: result => result.messageId },
   });
-  const invoke = (prepareMedia, text = '🎤 [Audio]') => service.processInboundText({ org: { id: 1 }, whatsappConfig: config, whatsappChannelId: 9,
-    parsed: { from: '56911112222', messageId: 'MEDIA1', type: 'audio', text, mediaId: evolution.mediaReference(9, 'MEDIA1') }, prepareMedia, scheduleResponse });
+  const invoke = (prepareMedia, text = '🎤 [Audio]', type = 'audio') => service.processInboundText({ org: { id: 1 }, whatsappConfig: config, whatsappChannelId: 9,
+    parsed: { from: '56911112222', messageId: 'MEDIA1', type, text, mediaId: evolution.mediaReference(9, 'MEDIA1') }, prepareMedia, scheduleResponse });
   return { saved, sent, pipelineCalls, queries, invoke, conv };
 }
 
@@ -125,19 +126,26 @@ test('failed transcription gives an honest fallback without inventing audio cont
   assert.match(h.sent[0][1], /No pude transcribirlo/);
 });
 
-test('Evolution routes every attachment in a batch to the shared image/audio processors', async () => {
-  const images = [], audio = [];
+test('Evolution routes images, audio and stickers separately in the same batch', async () => {
+  const images = [], audio = [], stickers = [];
   const router = load('src/routes/evolution-webhook.js', {
     '../db/database': { getOrgById: async () => ({ id: 1 }), getWhatsappChannel: async () => config },
     '../services/evolution-whatsapp': { ...evolution, markAsRead: async () => {} },
     '../services/webhook-inbox': { durableWebhook: (_provider, fn) => fn },
     './kapso-webhook': { handlePaymentProof: async (...args) => images.push(args), transcribeAudio: async () => 'Necesito huevos' },
-    '../services/inbound-text': { processInboundText: async args => audio.push(await args.prepareMedia()) },
+    '../services/inbound-text': { processInboundText: async args => {
+      if (args.parsed.type !== 'sticker') return audio.push(await args.prepareMedia());
+      assert.equal(args.prepareMedia, null);
+      stickers.push(args.parsed);
+    } },
   }, { process: { env: { OPENAI_API_KEY: 'fake-test-key' } } });
   await handler(router, 'post', '/1/9/token')({ params: { orgId: '1', channelId: '9' },
-    body: { event: 'MESSAGES_UPSERT', data: [event({ imageMessage: {} }).data, event({ audioMessage: {} }).data] } }, response());
+    body: { event: 'MESSAGES_UPSERT', data: [event({ imageMessage: {} }).data, event({ audioMessage: {} }).data,
+      event({ stickerMessage: { mimetype: 'image/webp' } }).data] } }, response());
   assert.equal(images.length, 1);
   assert.equal(images[0][3].channelId, 9);
+  assert.equal(stickers.length, 1);
+  assert.match(stickers[0].mediaId, /^evolution:9:/);
   assert.equal(audio[0].text, '🎤 Necesito huevos');
 });
 
@@ -337,4 +345,31 @@ test('dispatcher receipts are linked by unique amount without a customer reply o
   await kapso.handlePaymentProof({ id: 1 }, config, parsed, { service, channelId: 9, dispatcher: true });
   assert.equal(proofs[1].orderId, null);
   assert.equal(proofs[1].status, 'pending');
+});
+
+test('guarda el sticker en CRM sin transcribir, interpretar ni activar el bot', async () => {
+  for (const mode of ['ai', 'human']) {
+    const h = inboundHarness({ mode });
+    await h.invoke(null, '[Sticker]', 'sticker');
+    assert.equal(h.saved[0].type, 'sticker');
+    assert.ok(h.saved[0].mediaId.startsWith('evolution:9:'));
+    assert.equal(h.pipelineCalls.length, 0);
+    assert.equal(h.sent.length, 0);
+    assert.equal(h.conv.agent_mode, mode);
+  }
+});
+
+test('pide el sí por el mismo número una vez y mantiene el pedido pendiente', async () => {
+  const checkout = require('../src/services/order-checkout');
+  const h = inboundHarness({ pipelineState: 'collecting_order', draft: { _reviewed_order: 'signed' }, history: [{
+    id: 0, direction: 'outbound', sent_by: 'ai',
+    content: 'Revisa el resumen antes de crear tu pedido:\n¿Todo correcto?',
+  }] });
+  await h.invoke(null, '[Sticker]', 'sticker');
+  await h.invoke(null, '[Sticker]', 'sticker');
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0][1], checkout.STICKER_REVIEW_REPLY);
+  assert.equal(h.sent[0][2], config);
+  assert.equal(h.pipelineCalls.length, 0);
+  assert.equal(h.conv.pipeline_state, 'collecting_order');
 });

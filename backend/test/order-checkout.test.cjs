@@ -113,3 +113,21 @@ test('verifica el stock total si el mismo producto tiene líneas promocionadas y
   assert.match(checkout.catalogIssue(split, [{ id: '1', stock: 3 }]), /No hay disponibilidad suficiente/);
   assert.equal(checkout.catalogIssue(split, [{ id: '1', stock: 4 }]), null);
 });
+
+test('un sticker pide el sí solo para un resumen vigente y una vez por revisión', () => {
+  const review = { ...history[0], id: 10, sent_by: 'ai' };
+  const reminder = { direction: 'outbound', content: checkout.STICKER_REVIEW_REPLY,
+    outbound_queue: { state: 'queued' } };
+  const payment = { direction: 'outbound', content: 'Recibimos el comprobante' };
+  const answer = { id: 13, direction: 'inbound', content: 'Sí', type: 'text' };
+  assert.equal(checkout.shouldRequestStickerConfirmation([review], 12), true);
+  assert.equal(checkout.shouldRequestStickerConfirmation([review, reminder], 14), false);
+  assert.equal(checkout.shouldRequestStickerConfirmation([review, payment], 12), false);
+  assert.equal(checkout.shouldRequestStickerConfirmation([review, answer], 12), false);
+  assert.equal(checkout.shouldRequestStickerConfirmation([review], 9), false);
+  assert.equal(checkout.shouldRequestStickerConfirmation([
+    { ...review, outbound_queue: { state: 'queued' } },
+  ], 12), false);
+  assert.equal(checkout.matchesReview({ ...draft, _reviewed_order: checkout.signature(draft, priced) },
+    draft, priced, [review, reminder]), true);
+});

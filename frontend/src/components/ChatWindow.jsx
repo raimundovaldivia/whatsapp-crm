@@ -1,8 +1,8 @@
 import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.jsx';
 import { PromotionalPricingDialog } from './PromotionalPricingControl.jsx';
 import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
-import { Bot, User, Send, Play, ThumbsUp, ThumbsDown, Trash2, FileText, X, Loader, AlertCircle, ChevronLeft, ShoppingCart, Plus, Minus, GitMerge, Search, History, BellOff, BarChart2, MessagesSquare, MoreVertical, Pencil, Paperclip, Image as ImageIcon, CircleDollarSign, CheckCircle2, Pin, StickyNote, Megaphone, Link2, Tag } from 'lucide-react';
-import MessageBubble from './MessageBubble.jsx';
+import { Bot, User, Send, Play, ThumbsUp, ThumbsDown, Trash2, FileText, X, Loader, AlertCircle, ChevronLeft, ShoppingCart, Plus, Minus, GitMerge, Search, History, BellOff, BarChart2, MessagesSquare, MoreVertical, Pencil, Paperclip, Image as ImageIcon, CircleDollarSign, CheckCircle2, Pin, StickyNote, Megaphone, Link2, Tag, Smile } from 'lucide-react';
+import MessageBubble, { mediaUrl } from './MessageBubble.jsx';
 import QuickReplies from './QuickReplies.jsx';
 import AgentToggle from './AgentToggle.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
@@ -48,6 +48,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const sending = useConversationDraft(drafts, conversation.id, drafts.isSending);
   const [creatingTrackingLink, setCreatingTrackingLink] = useState(false);
   const [attachment, setAttachment] = useState(null);
+  const [stickerPicker, setStickerPicker] = useState(null);
+  const stickerInputRef = useRef(null);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState(null);
   const [feedbackSent, setFeedbackSent] = useState(null); // 'correct' | 'unnecessary' | null
@@ -70,6 +72,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     setMobileActionsOpen(false);
     setShowPromotionalPricing(false);
     setAttachment(null);
+    setStickerPicker(null);
     setAlternateSend(null);
     setAlternateError('');
     setIsPinned(!!conversation.is_pinned);
@@ -841,15 +844,17 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     try {
       if (pendingAttachment) {
         await conversationsAPI.sendMedia(conversation.id, {
-          data: pendingAttachment.data,
+          data: pendingAttachment.stickerId ? undefined : pendingAttachment.data,
           mimeType: pendingAttachment.mimeType,
           fileName: pendingAttachment.fileName,
-          caption: text,
+          caption: pendingAttachment.type === 'sticker' ? '' : text,
+          type: pendingAttachment.type,
+          stickerId: pendingAttachment.stickerId,
         });
       } else {
         await onSendMessage(conversation.id, text);
       }
-      setInputText(current => current === inputText ? '' : current);
+      if (pendingAttachment?.type !== 'sticker') setInputText(current => current === inputText ? '' : current);
       setAttachment(current => current === pendingAttachment ? null : current);
     } catch (err) {
       const is24h = err.response?.data?.error === 'WINDOW_EXPIRED';
@@ -891,7 +896,22 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     }
   };
 
-  const prepareAttachment = (file) => {
+  const toggleStickers = async () => {
+    if (stickerPicker) {
+      setStickerPicker(null);
+      return;
+    }
+    const loading = { loading: true };
+    setStickerPicker(loading);
+    try {
+      const items = await conversationsAPI.listStickers();
+      setStickerPicker(current => current === loading ? { items } : current);
+    } catch {
+      setStickerPicker(current => current === loading ? { error: true } : current);
+    }
+  };
+
+  const prepareAttachment = (file, type) => {
     if (!file) return;
     if (file.size > 6 * 1024 * 1024) {
       setError('El archivo supera el máximo de 6 MB.');
@@ -915,6 +935,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'text/csv', 'text/plain',
     ];
+    if (type === 'sticker' && mimeType !== 'image/webp') {
+      setError('Selecciona un sticker en formato WebP.');
+      return;
+    }
     if (!allowed.includes(mimeType)) {
       setError('Formato no permitido. Usa imágenes, videos MP4, PDF, Word, Excel, CSV o TXT.');
       return;
@@ -927,7 +951,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         'image/webp': 'webp',
       }[mimeType];
       const fileName = file.name || (imageExtension ? `imagen-pegada.${imageExtension}` : 'archivo-adjunto');
-      setAttachment({ data: reader.result, mimeType, fileName, size: file.size });
+      setAttachment({ data: reader.result, mimeType, fileName, size: file.size, type });
+      if (type === 'sticker') setStickerPicker(null);
       setError(null);
       inputRef.current?.focus();
     };
@@ -2861,6 +2886,28 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         backgroundColor: colors.bgPanel,
         borderTop: `1px solid ${colors.border}`,
       }}>
+        {stickerPicker && (
+          <div aria-label="Stickers guardados" style={{ padding:'8px', marginBottom:'8px', border:`1px solid ${colors.border}`, borderRadius:'9px', backgroundColor:colors.bgInput }}>
+            <div style={{ display:'flex', gap:'7px', flexWrap:'wrap', alignItems:'center' }}>
+              {(stickerPicker.items || []).map(sticker => (
+                <button type="button" key={sticker.id} disabled={sending} aria-label={`Seleccionar sticker ${sticker.id}`}
+                  onClick={() => {
+                    setAttachment({ type:'sticker', stickerId:sticker.id, mimeType:'image/webp', fileName:'Sticker guardado', data:mediaUrl(sticker.media_id) });
+                    setStickerPicker(null);
+                  }}
+                  style={{ width:'52px', height:'52px', padding:'4px', border:`1px solid ${colors.border}`, borderRadius:'7px', background:colors.bgInput, cursor:'pointer' }}>
+                  <img src={mediaUrl(sticker.media_id)} alt="" style={{ width:'100%', height:'100%', objectFit:'contain' }} />
+                </button>
+              ))}
+              <button type="button" disabled={sending} onClick={() => stickerInputRef.current?.click()} className="btn-sm">
+                Subir WebP
+              </button>
+              {stickerPicker.loading && <span>Cargando stickers…</span>}
+              {stickerPicker.error && <span>No se pudieron cargar los stickers guardados.</span>}
+              {stickerPicker.items?.length === 0 && <span>Aquí aparecerán los stickers que envíe el equipo.</span>}
+            </div>
+          </div>
+        )}
         {attachment && (
           <div style={{ display:'flex', alignItems:'center', gap:'10px', padding:'7px 9px', marginBottom:'8px', borderRadius:'9px', backgroundColor:colors.bgInput, border:`1px solid ${colors.border}` }}>
             {attachment.mimeType.startsWith('image/')
@@ -2868,7 +2915,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
               : <FileText size={25} color={colors.infoSoft || colors.green} />}
             <div style={{ flex:1, minWidth:0 }}>
               <div style={{ color:colors.textPrimary, fontSize:'12px', fontWeight:600, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>{attachment.fileName}</div>
-              <div style={{ color:colors.textMuted, fontSize:'10px', marginTop:'2px' }}>{(attachment.size / 1024).toFixed(0)} KB · agrega una descripción si quieres</div>
+              <div style={{ color:colors.textMuted, fontSize:'10px', marginTop:'2px' }}>{attachment.type === 'sticker' ? 'Se enviará como sticker' : `${(attachment.size / 1024).toFixed(0)} KB · agrega una descripción si quieres`}</div>
             </div>
             <button onClick={() => setAttachment(null)} aria-label="Quitar archivo" style={{ border:'none', background:'transparent', color:colors.textMuted, cursor:'pointer', padding:'5px', display:'flex' }}><X size={17} /></button>
           </div>
@@ -2889,6 +2936,21 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             style={{ width:'42px', height:'42px', borderRadius:'50%', border:`1px solid ${colors.border}`, backgroundColor:colors.bgInput, color:colors.textSecondary, cursor:sending?'default':'pointer', display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
             <Paperclip size={18} />
           </button>
+          {conversation.whatsapp_provider === 'evolution' && conversation.whatsapp_channel_id && (
+            <>
+              <input ref={stickerInputRef} type="file" accept="image/webp,.webp" style={{ display:'none' }}
+                onChange={event => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  prepareAttachment(file, 'sticker');
+                }} />
+              <button type="button" onClick={toggleStickers} disabled={sending}
+                aria-label="Stickers" aria-expanded={!!stickerPicker} title="Stickers"
+                style={{ width:'42px', height:'42px', borderRadius:'50%', border:`1px solid ${colors.border}`, backgroundColor:colors.bgInput, color:colors.textSecondary, cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0 }}>
+                <Smile size={18} />
+              </button>
+            </>
+          )}
           <button
             onClick={handleCreateTrackingLink}
             disabled={sending || creatingTrackingLink}

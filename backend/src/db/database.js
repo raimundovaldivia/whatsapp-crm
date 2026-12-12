@@ -2067,12 +2067,14 @@ async function getMessagesByCustomerPhone(orgId, phoneNumber, limit = 80, exclud
 }
 
 
-async function getLastMessages(conversationId, limit = 10) {
+async function getLastMessages(conversationId, limit = 10, { includeQueued = false, excludeStickers = false } = {}) {
   const rows = await query(
     `SELECT * FROM messages m WHERE conversation_id = $1
-      AND COALESCE(to_jsonb(m)->'outbound_queue'->>'state','sent')='sent'
+      AND (COALESCE(to_jsonb(m)->'outbound_queue'->>'state','sent')='sent'
+        OR ($3 AND to_jsonb(m)->'outbound_queue'->>'state' IN ('queued', 'processing')))
+      AND (NOT $4 OR m.type IS DISTINCT FROM 'sticker')
       ORDER BY created_at DESC, id DESC LIMIT $2`,
-    [conversationId, limit]
+    [conversationId, limit, includeQueued, excludeStickers]
   );
   return rows.reverse();
 }

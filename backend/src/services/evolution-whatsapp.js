@@ -89,14 +89,19 @@ async function sendTextMessage(to, text, config, { botReply = false } = {}) {
 
 async function sendMediaMessage(to, media, config) {
   const { instance } = credentials(config);
-  const response = await trackedSend(config, () => client(config).post(`/message/sendMedia/${encodeURIComponent(instance)}`, {
-    number: String(to).replace(/\D/g, ''),
+  const number = String(to).replace(/\D/g, '');
+  const instancePath = encodeURIComponent(instance);
+  const sticker = media.type === 'sticker';
+  const method = sticker ? 'sendSticker' : 'sendMedia';
+  const payload = sticker ? { number, sticker: media.buffer.toString('base64') } : {
+    number,
     mediatype: ['image', 'video'].includes(media.type) ? media.type : 'document',
     mimetype: media.mimeType,
     caption: media.caption || '',
     media: media.mediaUrl || media.buffer?.toString('base64'),
     fileName: media.fileName,
-  }));
+  };
+  const response = await trackedSend(config, () => client(config).post(`/message/${method}/${instancePath}`, payload));
   const messageId = response.data?.key?.id || response.data?.message?.key?.id || response.data?.id || null;
   // Evolution identifica el adjunto por canal y mensaje, no por un ID de subida.
   // Reutilizar esa referencia permite conservarlo y abrirlo sin una URL pública.
@@ -207,9 +212,9 @@ function parseWebhookMessage(body, { includeOwn = false, ownPhone = null } = {})
     message = nested;
   }
   if (message.reactionMessage) return null;
-  const type = message.imageMessage ? 'image' : message.audioMessage ? 'audio'
+  const type = message.stickerMessage ? 'sticker' : message.imageMessage ? 'image' : message.audioMessage ? 'audio'
     : message.documentMessage ? 'document' : message.videoMessage ? 'video' : 'text';
-  const text = textFromMessage(message);
+  const text = type === 'sticker' ? '[Sticker]' : textFromMessage(message);
   const attributionService = require('./whatsapp-attribution');
   const attribution = attributionService.fromEvolution?.(message, data, body) || null;
   const adReferral = require('./ad-attribution').evolutionReferral(message, data);
@@ -259,13 +264,13 @@ async function downloadMessageMedia(parsed, config) {
   return { data, contentType };
 }
 
-async function downloadMediaReference(orgId, ref) {
+async function downloadMediaReference(orgId, ref, mimeType) {
   const match = /^evolution:(\d+):([A-Za-z0-9_-]+)$/.exec(ref);
   if (!match) throw new Error('Referencia Evolution inválida');
   const channel = await require('../db/database').getWhatsappChannel(orgId, Number(match[1]));
   if (!channel || channel.provider !== 'evolution') throw new Error('Canal no disponible');
   const messageId = Buffer.from(match[2], 'base64url').toString('utf8');
-  return downloadMessageMedia({ messageId }, channel);
+  return downloadMessageMedia({ messageId, mimeType }, channel);
 }
 
 function parseStatusUpdate(body) {

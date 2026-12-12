@@ -437,7 +437,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
       agentType: 'orchestrator', newState: 'exploring', reason: 'PURCHASE_DECLINED',
     };
   }
-  let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16);
+  let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16, { excludeStickers: true });
   if (conversation?.source_channel === 'instagram') {
     history = await require('./instagram-quotes').loadInstagramQuotes(getPool(), orgId, conversationId, history);
   }
