@@ -134,6 +134,79 @@ const getWINDOWS = (colors) => [
 const confColor = (conf, colors) =>
   conf >= 80 ? colors.greenLight : conf >= 60 ? colors.green : conf >= 40 ? colors.yellow : colors.textSecondary;
 
+function CampaignPacingFields({ pacing, setPacing, manualReplies, setManualReplies, disabled, manualDisabled = disabled, colors }) {
+  return <>
+    <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 8 }}>
+      {[
+        ['intervalSeconds', 'Espera máxima entre mensajes (segundos)', 1, 86400],
+        ['batchSize', 'Máximo de mensajes por lote', 1, 5000],
+        ['batchPauseSeconds', 'Espera máxima entre lotes (segundos)', 0, 86400],
+      ].map(([key, label, min, max]) => <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {label}
+        <input type="number" min={min} max={max} step="1" required value={pacing[key]} disabled={disabled}
+          onChange={event => setPacing(current => ({ ...current, [key]: event.target.value === '' ? '' : Number(event.target.value) }))}
+          style={{ width: 150, padding: 8, background: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 6 }} />
+      </label>)}
+    </div>
+    <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+      <input type="checkbox" checked={manualReplies} disabled={manualDisabled}
+        onChange={event => setManualReplies(event.target.checked)} />
+      Dejar los chats en modo manual antes de enviar
+    </label>
+  </>;
+}
+
+function ActiveCampaignPacing({ campaign, colors, onSaved }) {
+  const [editing, setEditing] = useState(false);
+  const [pacing, setPacing] = useState(null);
+  const [manualReplies, setManualReplies] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  function openEditor() {
+    const settings = campaign.pacing_settings || {};
+    setPacing({
+      intervalSeconds: settings.intervalSeconds ?? 60,
+      batchSize: settings.batchSize ?? 10,
+      batchPauseSeconds: settings.batchPauseSeconds ?? 300,
+    });
+    setManualReplies(settings.manualReplies === true);
+    setError('');
+    setEditing(true);
+  }
+
+  async function save(event) {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const { data } = await api.patch(`/reengagement/campaigns/${campaign.id}/pacing`, { ...pacing, manualReplies });
+      onSaved(data.pacing);
+      setEditing(false);
+    } catch (err) {
+      setError(err.response?.data?.error || 'No se pudo guardar el ritmo de envío.');
+    } finally { setSaving(false); }
+  }
+
+  if (!editing) {
+    return <button type="button" style={{ marginLeft: 12 }} onClick={openEditor}>Editar ritmo de envío</button>;
+  }
+
+  return (
+    <form onSubmit={save} style={{ marginTop: 12 }}>
+      <CampaignPacingFields pacing={pacing} setPacing={setPacing} manualReplies={manualReplies}
+        setManualReplies={setManualReplies} disabled={saving} colors={colors} />
+      <p style={{ margin: '6px 0 8px', color: colors.textMuted }}>
+        El servidor completará la espera ya programada. A partir de ahí usará estos valores para los envíos pendientes.
+      </p>
+      {error && <div role="alert" style={{ marginBottom: 8, color: colors.red }}>{error}</div>}
+      <button type="submit" disabled={saving}>{saving ? 'Guardando…' : 'Guardar cambios'}</button>
+      <button type="button" disabled={saving} style={{ marginLeft: 8 }} onClick={() => setEditing(false)}>Cancelar</button>
+    </form>
+  );
+}
+
 export default function ReengagementPanel({ filterPhone = null, onClearFilter = null, testPhone = null, onNavigateToSettings = null }) {
   const { colors } = useTheme();
   const WINDOWS = getWINDOWS(colors);
@@ -3173,23 +3246,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         {reviewPlan && <div style={{ width: '100%', fontSize: 12 }}>Cierra la revisión para cambiar el método de envío.</div>}
         {selectedMethod && <div style={{ fontSize: 12, marginTop: 6 }}>
           {selectedMethod.provider === 'evolution' && <>
-          <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 8 }}>
-            {[
-              ['intervalSeconds', 'Espera máxima entre mensajes (segundos)', 1, 86400],
-              ['batchSize', 'Máximo de mensajes por lote', 1, 5000],
-              ['batchPauseSeconds', 'Espera máxima entre lotes (segundos)', 0, 86400],
-            ].map(([key, label, min, max]) => <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {label}
-              <input type="number" min={min} max={max} step="1" value={directPacing[key]} disabled={sending || !!reviewPlan}
-                onChange={event => setDirectPacing(current => ({ ...current, [key]: event.target.value === '' ? '' : Number(event.target.value) }))}
-                style={{ width: 150, padding: 8, background: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 6 }} />
-            </label>)}
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-            <input type="checkbox" checked={manualReplies} disabled={sending || drafting || !!reviewPlan}
-              onChange={event => setManualReplies(event.target.checked)} />
-            Dejar los chats en modo manual antes de enviar
-          </label>
+            <CampaignPacingFields pacing={directPacing} setPacing={setDirectPacing} manualReplies={manualReplies}
+              setManualReplies={setManualReplies} disabled={sending || !!reviewPlan}
+              manualDisabled={sending || drafting || !!reviewPlan} colors={colors} />
           </>}
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
             Inicio programado (opcional, hora de Chile)
@@ -3615,6 +3674,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   {campaign.status === 'processing' ? 'Enviando desde el servidor · puedes cerrar el navegador' : campaign.status === 'completed' ? 'Envío finalizado' : 'Envío detenido'}
                   {Number(campaign.queue_unknown_count) > 0 && <div style={{ color: colors.yellow }}>Hay mensajes pendientes de revisión. No los reenvíes sin confirmar su estado.</div>}
                   {campaign.status === 'processing' && <button style={{ marginLeft: 12 }} onClick={() => stopServerCampaign(campaign)}>Detener pendientes</button>}
+                  {campaign.status === 'processing' && campaign.sending_provider === 'evolution' && Number(campaign.queue_pending_count) > 0 && (
+                    <ActiveCampaignPacing campaign={campaign} colors={colors} onSaved={pacing => {
+                      setCampaigns(current => current.map(row => row.id === campaign.id ? { ...row, pacing_settings: pacing } : row));
+                      showToast('Ritmo de envío actualizado para los pendientes.');
+                      loadCampaigns();
+                    }} />
+                  )}
                   {campaign.status === 'interrupted' && Number(campaign.queue_pending_count) > 0 && (
                     <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
                       {campaign.sending_provider === 'evolution' && campaign.pacing_settings?.generationMode === 'instruction' && (
