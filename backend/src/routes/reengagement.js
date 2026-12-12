@@ -2129,6 +2129,30 @@ router.post('/campaigns/:id/start', async (req, res) => {
   } finally { client?.release(); }
 });
 
+router.patch('/campaigns/:id/pacing', async (req, res) => {
+  try {
+    const { intervalSeconds, batchSize, batchPauseSeconds, manualReplies } = req.body || {};
+    if (![intervalSeconds, batchSize, batchPauseSeconds].every(Number.isInteger)
+      || typeof manualReplies !== 'boolean') {
+      return res.status(400).json({ error: 'Ingresa los tiempos y el tamaño del lote como números enteros e indica el modo de los chats.' });
+    }
+    const { pacingSettings } = require('../services/broadcast-sender');
+    const pacing = { ...pacingSettings({ intervalSeconds, batchSize, batchPauseSeconds }), manualReplies };
+    const { rows: [campaign] } = await getPool().query(`
+      UPDATE broadcast_campaigns c
+      SET pacing_settings = COALESCE(c.pacing_settings, '{}'::jsonb) || $3::jsonb
+      WHERE c.id = $1 AND c.organization_id = $2
+        AND c.server_managed AND c.sending_provider = 'evolution' AND c.status = 'processing'
+        AND EXISTS (SELECT 1 FROM broadcast_jobs j
+                    WHERE j.campaign_id = c.id AND j.state = 'pending')
+      RETURNING c.pacing_settings`, [req.params.id, req.orgId, JSON.stringify(pacing)]);
+    if (!campaign) {
+      return res.status(409).json({ error: 'La campaña ya no está activa con envíos pendientes.' });
+    }
+    res.json({ pacing: campaign.pacing_settings });
+  } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+});
+
 router.post('/campaigns/:id/stop', async (req, res) => {
   try {
     const { rows } = await getPool().query(`UPDATE broadcast_campaigns
