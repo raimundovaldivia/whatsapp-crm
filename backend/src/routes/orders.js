@@ -23,6 +23,7 @@ const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
 const deliveryNotifications = require('../services/delivery-notifications');
 const deliveryFollowUp = require('../services/delivery-follow-up');
 const { resolveCustomerPhones } = require('../services/customer-identity');
+const { deliveryZones, orderDeliveryLocation, zoneById } = require('../services/order-delivery-zone');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 async function sendOrderEditNotification(...args) {
@@ -45,6 +46,27 @@ router.use((req, res, next) => {
   if (req.method === 'GET') return next();
   const deliveryEdit = req.method === 'PATCH' && (/^\/(set-items|history-edit|reschedule|schedule-delivery)$/.test(req.path) || /^\/(?:shopify\/)?\d+\/address$/.test(req.path));
   return requireRole('owner', 'admin', 'supervisor', ...(deliveryEdit ? ['coordinador'] : []))(req, res, next);
+});
+
+router.patch('/delivery-zone', async (req, res) => {
+  const { source, id, zoneId } = req.body || {};
+  if (!['bot', 'shopify'].includes(source) || !/^\d+$/.test(String(id))
+    || (zoneId !== null && !zoneById(zoneId))) {
+    return res.status(400).json({ success: false, error: 'Pedido o zona inválida' });
+  }
+
+  try {
+    const table = source === 'shopify' ? 'shopify_orders' : 'orders';
+    const result = await getPool().query(
+      `UPDATE ${table} SET delivery_zone_override = $1 WHERE id = $2 AND organization_id = $3`,
+      [zoneId, id, req.orgId]
+    );
+    if (!result.rowCount) return res.status(404).json({ success: false, error: 'Pedido no encontrado' });
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[Orders] Error al guardar zona de despacho:', error.message);
+    res.status(500).json({ success: false, error: 'No se pudo guardar la zona de despacho' });
+  }
 });
 
 /**
@@ -159,10 +181,11 @@ router.get('/', async (req, res) => {
         delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
         items:            safeJSON(o.items, []),
         shipping_address: addr,
+        delivery_zone: orderDeliveryLocation(o, 'bot').zone,
       };
     });
 
-    res.json({ success: true, data: parsed });
+    res.json({ success: true, data: parsed, deliveryZones });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, error: err.message });
   }
@@ -358,6 +381,7 @@ router.get('/shopify', async (req, res) => {
     // Los pedidos sin dirección pueden usar la ficha del contacto.
     const orders = rows.map(o => {
       const result = { ...o, delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o) };
+      result.delivery_zone = orderDeliveryLocation(o, 'shopify').zone;
       const location = shopifyAddress(o);
       result.shipping_address1 = location.address || o.contact_address1;
       result.shipping_city = location.city || o.contact_city;

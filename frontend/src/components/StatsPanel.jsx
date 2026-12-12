@@ -8,6 +8,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { RefreshCw, DollarSign, ShoppingBag, TrendingUp, TrendingDown, Minus } from 'lucide-react';
 import { ordersAPI, api } from '../utils/api.js';
 import { useTheme } from '../theme.js';
+import CustomerStatisticsPanel from './CustomerStatisticsPanel.jsx';
 
 const clp = (n) => `$${Number(n || 0).toLocaleString('es-CL')}`;
 
@@ -77,6 +78,24 @@ function Trend({ current, prev }) {
 }
 
 export default function StatsPanel() {
+  const [tab, setTab] = useState('customers');
+  const { colors } = useTheme();
+  return (
+    <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <nav aria-label="Estadísticas" style={{ display: 'flex', gap: 8, padding: '12px 24px', borderBottom: `1px solid ${colors.border}`, background: colors.bg }}>
+        {[['customers', 'Clientes y zonas'], ['sales', 'Ventas']].map(([key, label]) => (
+          <button key={key} onClick={() => setTab(key)} aria-pressed={tab === key}
+            style={{ padding: '7px 12px', borderRadius: 8, border: `1px solid ${colors.border}`, background: tab === key ? colors.bgHover : colors.bgPanel, color: colors.textPrimary, cursor: 'pointer' }}>
+            {label}
+          </button>
+        ))}
+      </nav>
+      {tab === 'customers' ? <CustomerStatisticsPanel /> : <SalesStatsPanel />}
+    </div>
+  );
+}
+
+function SalesStatsPanel() {
   const { colors } = useTheme();
   const [shopifyOrders, setShopifyOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -177,7 +196,7 @@ export default function StatsPanel() {
   );
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100vh', overflow: 'hidden', backgroundColor: colors.bg }}>
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', backgroundColor: colors.bg }}>
       {/* Header */}
       <div style={{ padding: '16px 24px', borderBottom: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
         <div>

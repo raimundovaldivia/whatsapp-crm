@@ -10,8 +10,30 @@ const { getPool }  = require('../db/database');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { getMarketingFunnel } = require('../services/marketing-funnel');
 
+const { getCustomerStatistics } = require('../services/customer-statistics');
+const { zoneById } = require('../services/order-delivery-zone');
+
 router.use(requireAuth);
 router.use(requireRole('owner', 'admin'));
+
+router.get('/customers', async (req, res) => {
+  const { commune = '', zone = '', clientType = '', favoriteQuery = '' } = req.query;
+  const days = Number(req.query.days ?? 30);
+  if (![7, 30, 90, 365].includes(days)
+    || !['', 'La Serena', 'Coquimbo', 'unknown'].includes(commune)
+    || (zone !== '' && zone !== 'unknown' && !zoneById(zone))
+    || !['', 'personal', 'empresa', 'unknown'].includes(clientType)
+    || typeof favoriteQuery !== 'string' || favoriteQuery.length > 80) {
+    return res.status(400).json({ success: false, error: 'Los filtros de estadísticas no son válidos' });
+  }
+  try {
+    const data = await getCustomerStatistics(getPool(), req.orgId, { days, commune, zone, clientType, favoriteQuery });
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('[Dashboard/Customers]', error.message);
+    res.status(500).json({ success: false, error: 'No se pudieron calcular las estadísticas de clientes' });
+  }
+});
 
 router.get('/repurchase', async (req, res) => {
   try {
