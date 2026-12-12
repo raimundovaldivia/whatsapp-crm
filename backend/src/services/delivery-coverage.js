@@ -95,6 +95,7 @@ function guardResponse({ message, response, zone }) {
 }
 
 module.exports = {
+  COVERED_SECTORS,
   configuredPlaces,
   guardResponse,
   isCoverageRejection,

@@ -320,6 +320,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const [customDate,   setCustomDate]   = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [zoneFilter, setZoneFilter] = useState('all');
+  const [deliveryZones, setDeliveryZones] = useState([]);
+  const [savingZone, setSavingZone] = useState(false);
   const [deliveryFilter, setDeliveryFilter] = useState('all');
   const [sendingDeliveryFollowUp, setSendingDeliveryFollowUp] = useState(false);
   const [deliveryFollowUpResults, setDeliveryFollowUpResults] = useState(null);
@@ -334,13 +337,14 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [botData, statsData, shopifyRes, scheduledRes] = await Promise.all([
-        ordersAPI.getAll(),
+      const [botRes, statsData, shopifyRes, scheduledRes] = await Promise.all([
+        api.get('/orders'),
         ordersAPI.getStats(),
         api.get('/orders/shopify').catch(() => ({ data: { orders: [], lastSync: null } })),
         api.get('/orders/scheduled').catch(() => ({ data: { orders: [] } })),
       ]);
-      setBotOrders(botData || []);
+      setBotOrders(botRes.data?.data || []);
+      setDeliveryZones(botRes.data?.deliveryZones || []);
       setStats(statsData);
       setShopifyOrders(shopifyRes.data?.orders || []);
       setScheduledOrders(scheduledRes.data?.orders || []);
@@ -353,6 +357,22 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   }, []);
 
   // ─── Cobranza ───────────────────────────────────────────────────
+  const saveDeliveryZone = async (order, zoneId) => {
+    setSavingZone(true);
+    try {
+      await api.patch('/orders/delivery-zone', {
+        source: order.source,
+        id: order.raw.id,
+        zoneId: zoneId || null,
+      });
+      await load();
+    } catch (error) {
+      showToast(error.response?.data?.error || 'No se pudo guardar la zona', 'error');
+    } finally {
+      setSavingZone(false);
+    }
+  };
+
   const hasReviewableProof = o => ['pending', 'pre_verified'].includes(o?.proof_status);
 
   const loadCharges = useCallback(async () => {
@@ -466,6 +486,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   // Aplicar filtros
   let filtered = statusFilter === 'upcoming' ? allNormalized : filterByDate(allNormalized, dateFilter, customDate);
   filtered = filterBySource(filtered, sourceFilter);
+  if (zoneFilter !== 'all') {
+    filtered = filtered.filter(order => (order.raw.delivery_zone?.id || 'unassigned') === zoneFilter);
+  }
   if (deliveryFilter !== 'all') {
     filtered = filtered.filter(({ raw: { delivery_follow_up: delivery } }) =>
       deliveryFilter === 'issues' ? delivery?.repeated || delivery?.pending : delivery?.[deliveryFilter]
@@ -1329,6 +1352,25 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
           </select>
         </label>
 
+        {deliveryZones.length > 0 && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+            Zona de despacho
+            <select value={zoneFilter} onChange={event => {
+              setZoneFilter(event.target.value);
+              setPage(1);
+              setSelected(new Set());
+            }}>
+              <option value="all">Todas las zonas</option>
+              <option value="unassigned">Sin zona</option>
+              {deliveryZones.map(({ name, sectors }) => (
+                <optgroup key={name} label={name}>
+                  {sectors.map(sector => <option key={sector.id} value={sector.id}>{sector.name}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+        )}
+
         {/* Barra de selección masiva */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <button onClick={allSelected ? deselectAll : selectAll}
@@ -1428,6 +1470,26 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                       onAddressUpdated={load}
                       onDispatch={handleDispatch}
                     />}
+                  {deliveryZones.length > 0 && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: 8, fontSize: 12 }}>
+                      Zona de despacho
+                      <select
+                        aria-label={`Zona de despacho del pedido ${order.orderName || order.shopifyName || order.rawId}`}
+                        value={order.raw.delivery_zone_override || ''}
+                        disabled={savingZone}
+                        onChange={event => saveDeliveryZone(order, event.target.value)}
+                      >
+                        <option value="">
+                          {order.raw.delivery_zone_override ? 'Usar zona de la dirección' : order.raw.delivery_zone?.name || 'Sin zona'}
+                        </option>
+                        {deliveryZones.map(({ name, sectors }) => (
+                          <optgroup key={name} label={name}>
+                            {sectors.map(sector => <option key={sector.id} value={sector.id}>{sector.name}</option>)}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   <button onClick={()=>setReturnOrder(order)} style={{background:'none',border:0,color:colors.textSecondary,cursor:'pointer',padding:8}}>↩ Registrar devolución o cambio</button>
                   {(order.raw.delivery_follow_up?.repeated || order.raw.delivery_follow_up?.pending) && (
                     <span style={{ color: colors.warning, fontSize: 12, marginLeft: 8 }}>

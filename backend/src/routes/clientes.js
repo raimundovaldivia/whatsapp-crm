@@ -17,6 +17,31 @@ const { getPurchaseFrequency } = require('../services/purchase-frequency');
 
 router.use(requireAuth);
 
+router.patch('/reported-gender/:id', requireRole('owner', 'admin'), async (req, res) => {
+  const id = Number(req.params.id);
+  const gender = req.body?.gender;
+  if (!Number.isInteger(id) || id <= 0 || id > 2147483647
+    || ![null, 'woman', 'man', 'nonbinary', 'other', 'undisclosed'].includes(gender)) {
+    return res.status(400).json({ success: false, error: 'Cliente o respuesta inválida' });
+  }
+  try {
+    const pool = getPool();
+    if (gender === null) {
+      await pool.query(`DELETE FROM customer_reported_gender g USING contacts c
+        WHERE c.id = $1 AND c.organization_id = $2 AND g.contact_id = c.id`, [id, req.orgId]);
+    } else {
+      const result = await pool.query(`INSERT INTO customer_reported_gender (contact_id, gender)
+        SELECT id, $3 FROM contacts WHERE id = $1 AND organization_id = $2
+        ON CONFLICT (contact_id) DO UPDATE SET gender = EXCLUDED.gender`, [id, req.orgId, gender]);
+      if (!result.rowCount) return res.status(404).json({ success: false, error: 'Cliente no encontrado' });
+    }
+    res.json({ success: true, gender });
+  } catch (error) {
+    console.error('[Clientes] Error al guardar género informado:', error.message);
+    res.status(500).json({ success: false, error: 'No se pudo guardar la respuesta' });
+  }
+});
+
 router.get('/egg-repurchase', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
@@ -43,6 +68,7 @@ function contactToCustomer(c) {
     firstName:   (c.name || '').split(' ')[0],
     email:       c.email,
     phone:       c.phone,
+    ...(Object.hasOwn(c, 'reported_gender') ? { reportedGender: c.reported_gender } : {}),
     ordersCount,
     totalSpent,
     currency:    c.currency || 'CLP',
@@ -137,6 +163,7 @@ router.get('/all', async (req, res) => {
       return res.json(await getPurchaseFrequency(getPool(), req.orgId));
     }
     const q = (req.query.query || '').toLowerCase();
+    const canReadGender = ['owner', 'admin'].includes(req.role);
     const params = [req.orgId];
 
     let whereExtra = '';
@@ -151,11 +178,13 @@ router.get('/all', async (req, res) => {
     const sql = `
       SELECT
         co.*,
+        ${canReadGender ? 'gender.gender AS reported_gender,' : ''}
         COALESCE(ord.real_orders, 0)          AS real_orders,
         COALESCE(ord.real_spent,  0)          AS real_spent,
         ord.last_shipping_address             AS last_raw,
         ord.last_shipping_city                AS ord_city
       FROM contacts co
+      ${canReadGender ? 'LEFT JOIN customer_reported_gender gender ON gender.contact_id = co.id' : ''}
       LEFT JOIN LATERAL (
         SELECT
           COUNT(*)                            AS real_orders,

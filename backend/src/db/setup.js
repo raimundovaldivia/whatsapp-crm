@@ -98,6 +98,27 @@ async function ensureDispatchAddressColumns(client) {
   `);
 }
 
+async function ensureCustomerStatisticsSchema(client) {
+  await client.query(`
+    DO $customer_stats$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'orders'::regclass
+          AND attname = 'delivery_zone_override' AND NOT attisdropped) THEN
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_zone_override TEXT;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'shopify_orders'::regclass
+          AND attname = 'delivery_zone_override' AND NOT attisdropped) THEN
+        ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS delivery_zone_override TEXT;
+      END IF;
+      IF to_regclass('customer_reported_gender') IS NULL THEN
+        CREATE TABLE IF NOT EXISTS customer_reported_gender (
+          contact_id INTEGER PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
+          gender TEXT NOT NULL CHECK (gender IN ('woman', 'man', 'nonbinary', 'other', 'undisclosed'))
+        );
+      END IF;
+    END $customer_stats$;
+  `);
+}
+
 async function setupDatabase() {
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
@@ -2067,6 +2088,7 @@ async function setupDatabase() {
     await ensureOrderInstallments(client);
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);
+    await ensureCustomerStatisticsSchema(client);
     console.log('✅ DB PostgreSQL multi-tenant configurada');
   } finally {
     client.release();
@@ -2074,4 +2096,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims };
+module.exports = { setupDatabase, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema };

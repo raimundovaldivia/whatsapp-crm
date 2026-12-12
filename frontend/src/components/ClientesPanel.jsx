@@ -147,6 +147,20 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
   const [addrCity,    setAddrCity]    = useState('');
   const [addrSaving,  setAddrSaving]  = useState(false);
   const [addrErr,     setAddrErr]     = useState('');
+  const [genderSaving, setGenderSaving] = useState(false);
+  const [genderError, setGenderError] = useState(null);
+  const saveReportedGender = async (customer, gender) => {
+    setGenderSaving(true);
+    setGenderError(null);
+    try {
+      await api.patch(`/clientes/reported-gender/${customer.id}`, { gender: gender || null });
+      setAllCustomers(current => current.map(row => row.id === customer.id ? { ...row, reportedGender: gender || null } : row));
+    } catch (error) {
+      setGenderError({ id: customer.id, message: error.response?.data?.error || 'No se pudo guardar la respuesta' });
+    } finally {
+      setGenderSaving(false);
+    }
+  };
   const startAddrEdit = (c) => {
     setAddrEditId(c.id);
     setAddrName(c.name || '');
@@ -806,6 +820,25 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
                               <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '12px', color: colors.textSecondary }}>
                                 <div><span style={{ color: colors.textPrimary }}>Cliente desde:</span> {formatDate(c.createdAt)}</div>
                                 {c.phone && <div><span style={{ color: colors.textPrimary }}>Teléfono:</span> {c.phone}</div>}
+
+                                {Object.hasOwn(c, 'reportedGender') && (
+                                  <div>
+                                    <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                                      Género informado voluntariamente
+                                      <select value={c.reportedGender || ''} disabled={genderSaving}
+                                        onChange={event => saveReportedGender(c, event.target.value)}
+                                        style={{ color: colors.textPrimary, background: colors.bgPanel, border: `1px solid ${colors.border}`, borderRadius: 6, padding: 4 }}>
+                                        <option value="">Sin dato</option>
+                                        <option value="woman">Mujer</option>
+                                        <option value="man">Hombre</option>
+                                        <option value="nonbinary">No binario</option>
+                                        <option value="other">Otra identidad</option>
+                                        <option value="undisclosed">Prefiere no responder</option>
+                                      </select>
+                                    </label>
+                                    {genderError?.id === c.id && <div role="alert" style={{ color: colors.dangerSoft }}>{genderError.message}</div>}
+                                  </div>
+                                )}
 
                                 {/* Dirección — editable */}
                                 {addrEditId === c.id ? (
