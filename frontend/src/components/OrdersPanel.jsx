@@ -2,6 +2,7 @@ import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.
 import ReturnsPanel from './ReturnsPanel.jsx';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { formatDateTime } from '../utils/dates.js';
+import { orderDay, orderPanelTotals } from '../utils/order-panel-totals.js';
 import {
   ShoppingBag, RefreshCw, ExternalLink, Send, RotateCcw,
   CheckCircle, Clock, XCircle, Package, DollarSign, Store, Calendar, Download,
@@ -77,19 +78,13 @@ function normalizeShopifyOrder(o) {
 
 // ─── Filtros de fecha ─────────────────────────────────────────────
 function filterByDate(orders, dateFilter, customDate) {
-  if (dateFilter === 'custom' && customDate) {
-    // Filtrar por día exacto (hora local)
-    return orders.filter(o => {
-      const d = o.date;
-      const y = d.getFullYear(), m = d.getMonth() + 1, day = d.getDate();
-      const key = `${y}-${String(m).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
-      return key === customDate;
-    });
-  }
   if (dateFilter === 'all') return orders;
   const now = new Date();
+  if (dateFilter === 'today' || (dateFilter === 'custom' && customDate)) {
+    const day = dateFilter === 'today' ? orderDay(now) : customDate;
+    return orders.filter(order => orderDay(order.date) === day);
+  }
   const cutoffs = {
-    today: new Date(now.getFullYear(), now.getMonth(), now.getDate()),
     week:  new Date(now - 7  * 24 * 60 * 60 * 1000),
     month: new Date(now - 30 * 24 * 60 * 60 * 1000),
   };
@@ -167,7 +162,8 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const [shopifyOrders,    setShopifyOrders]    = useState([]);
   const [scheduledOrders,  setScheduledOrders]  = useState([]);
   const [loading,          setLoading]          = useState(true);
-  const [stats,            setStats]            = useState(null);
+  const [ordersLoaded,     setOrdersLoaded]     = useState(false);
+  const [shopifyLoaded,    setShopifyLoaded]    = useState(false);
   const [toast,            setToast]            = useState(null);
   const [syncing,          setSyncing]          = useState(null);
   const [activeTab,        setActiveTab]        = useState(paymentsMode ? 'accounts' : 'orders');
@@ -337,19 +333,24 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [botRes, statsData, shopifyRes, scheduledRes] = await Promise.all([
+      const [botRes, shopifyRes, scheduledRes] = await Promise.all([
         api.get('/orders'),
-        ordersAPI.getStats(),
-        api.get('/orders/shopify').catch(() => ({ data: { orders: [], lastSync: null } })),
+        api.get('/orders/shopify').catch(() => null),
         api.get('/orders/scheduled').catch(() => ({ data: { orders: [] } })),
       ]);
       setBotOrders(botRes.data?.data || []);
       setDeliveryZones(botRes.data?.deliveryZones || []);
-      setStats(statsData);
-      setShopifyOrders(shopifyRes.data?.orders || []);
+      setOrdersLoaded(true);
       setScheduledOrders(scheduledRes.data?.orders || []);
-      if (shopifyRes.data?.lastSync) setLastSync(new Date(shopifyRes.data.lastSync));
+      setShopifyLoaded(Boolean(shopifyRes));
+      if (shopifyRes) {
+        setShopifyOrders(shopifyRes.data?.orders || []);
+        if (shopifyRes.data?.lastSync) setLastSync(new Date(shopifyRes.data.lastSync));
+      } else {
+        showToast('No se pudieron cargar los pedidos de Shopify. Los totales están pendientes.', 'error');
+      }
     } catch {
+      setOrdersLoaded(false);
       showToast('Error cargando pedidos', 'error');
     } finally {
       setLoading(false);
@@ -502,7 +503,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       const legacyMap = { draft: 'nuevo', sent: 'nuevo', payment_received: 'por_despachar' };
       const effective = legacyMap[crmKey] || crmKey;
       if (statusFilter === 'entregado' && o.raw.warehouse_sale && o.raw.delivered_at && crmKey === 'paid') return true;
-      if (statusFilter === 'upcoming') return String(o.raw.delivery_date || '').slice(0, 10) > new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date()) && !['cancelled', 'entregado'].includes(effective);
+      if (statusFilter === 'upcoming') return String(o.raw.delivery_date || '').slice(0, 10) > orderDay(new Date()) && !['cancelled', 'entregado'].includes(effective);
       return effective === statusFilter;
     });
   }
@@ -522,27 +523,12 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const totalPages  = Math.ceil(filtered.length / PAGE_SIZE);
   const paginated   = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  // Los pedidos del CRM que pasan por Shopify ya se cuentan en Shopify.
-  const sumarValidos = (orders) => orders.reduce((sum, o) => {
-    if (o.source === 'bot' && !(o.raw.warehouse_sale && o.botStatus === 'paid')) return sum;
-    if (['VOIDED', 'REFUNDED'].includes(o.financialStatus)) return sum;
-    return sum + (o.total || 0);
-  }, 0);
-
-  // Ventas: si el filtro es "Todo", usar el total real del backend (DB completa)
-  // Para otros filtros, calcular desde los pedidos cargados en frontend
-  const ventasFiltradas = dateFilter === 'all'
-    ? (stats?.ventasTotal ?? sumarValidos(filtered))
-    : sumarValidos(filtered);
-
-  // Ventas este mes: calculado desde allNormalized (todos los pedidos cargados)
-  const now = new Date();
-  const ventasMesFront = sumarValidos(
-    allNormalized.filter(o => o.date.getFullYear() === now.getFullYear() && o.date.getMonth() === now.getMonth())
-  );
+  const { pending, salesVisible, salesMonth } = orderPanelTotals(allNormalized, filtered);
+  const totalsAvailable = ordersLoaded && shopifyLoaded;
+  const formatSales = amount => totalsAvailable ? `$${amount.toLocaleString('es-CL')}` : '—';
 
   const dateFilterLabel = {
-    all:    'Ventas total',
+    all:    'Ventas en vista',
     today:  'Ventas hoy',
     week:   'Ventas 7 días',
     month:  'Ventas 30 días',
@@ -741,29 +727,6 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     } catch (err) { showToast(err.response?.data?.error || 'Error sincronizando', 'error'); }
     finally { setSyncing(null); }
   };
-
-  // Solo sumar órdenes efectivamente pagadas
-  const totalRevenue = filtered
-    .filter(o => o.source === 'bot'
-      ? ['paid', 'payment_received'].includes(o.botStatus)
-      : o.financialStatus === 'PAID')
-    .reduce((s, o) => s + o.total, 0);
-
-  const DONE_STATES = ['asignado_ruta', 'en_camino', 'entregado', 'paid', 'cancelled'];
-  // Sin despachar = solo nuevo y por_despachar
-  const totalUnfulfilled = filtered.filter(o => {
-    const crmKey  = o.source === 'bot' ? o.botStatus : o.crmStatus;
-    // payment_received = pagado pero pendiente de envío → cuenta como sin despachar
-    const legacyMap = { draft: 'nuevo', sent: 'nuevo', payment_received: 'por_despachar' };
-    const effective = legacyMap[crmKey] || crmKey;
-    return ['nuevo', 'por_despachar'].includes(effective);
-  }).length;
-
-  const totalPaid = filtered.filter(o =>
-    o.source === 'bot'
-      ? ['paid', 'payment_received'].includes(o.botStatus)
-      : o.financialStatus === 'PAID'
-  ).length;
 
   return (
     <>
@@ -1245,10 +1208,10 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
         {/* Stats */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '12px' }}>
           {[
-            { icon: <Package size={18} color={colors.textSecondary} />, label: 'En vista',        value: filtered.length,                                    color: colors.textPrimary },
-            { icon: <Clock size={18} color={colors.yellow} />,          label: 'Sin despachar',   value: totalUnfulfilled,                                   color: colors.yellow },
-            { icon: <DollarSign size={18} color={colors.green} />,      label: dateFilterLabel,   value: `$${ventasFiltradas.toLocaleString('es-CL')}`,      color: colors.green },
-            { icon: <DollarSign size={18} color={colors.tealSoft} />,           label: 'Ventas este mes', value: `$${ventasMesFront.toLocaleString('es-CL')}`,       color: colors.tealSoft },
+            { icon: <Package size={18} color={colors.textSecondary} />, label: 'En vista',        value: ordersLoaded ? filtered.length : '—',                                    color: colors.textPrimary },
+            { icon: <Clock size={18} color={colors.yellow} />,          label: 'Sin despachar',   value: totalsAvailable ? pending : '—',                                   color: colors.yellow },
+            { icon: <DollarSign size={18} color={colors.green} />,      label: dateFilterLabel,   value: formatSales(salesVisible),      color: colors.green },
+            { icon: <DollarSign size={18} color={colors.tealSoft} />,           label: 'Ventas este mes', value: formatSales(salesMonth),       color: colors.tealSoft },
           ].map(({ icon, label, value, color }) => (
             <div key={label} style={{ backgroundColor: colors.bgPanel, borderRadius: '12px', padding: '14px 16px', border: `1px solid ${colors.border}` }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>{icon}<span style={{ fontSize: '11px', color: colors.textSecondary }}>{label}</span></div>
@@ -2129,7 +2092,7 @@ function DeliverySchedule({ source, id, currentDate, onSaved }) {
   const [date, setDate] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date());
+  const today = orderDay(new Date());
   const style = { padding: '7px 12px', borderRadius: 8, background: colors.bgHover, color: colors.textPrimary, border: `1px solid ${colors.border}` };
   const save = async () => {
     setBusy(true); setError('');
