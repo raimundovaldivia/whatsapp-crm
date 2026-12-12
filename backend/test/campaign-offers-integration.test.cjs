@@ -192,3 +192,35 @@ test('el despacho de campaña conserva los términos del envío y se canjea con 
     assert.equal((await store.activeForConversation(pool, 1, 10))[0].status, 'redeemed');
   } finally { await engine.close(); }
 });
+
+test('el combo convive con una oferta individual y se canjea completo una sola vez', async () => {
+  const { engine, pool } = await setup();
+  try {
+    const solo = await store.createDraft(pool, 1, 10, fields);
+    await store.markSent(pool, 1, solo.id, 100, T0);
+    const combo = await store.createDraft(pool, 1, 10, {
+      ...fields, offer_price: 15001, expires_at: new Date(Date.now() + 86400000).toISOString(),
+      scope: { combo_name: 'Combo de campo', combo_groups: [
+        { label: 'Huevos', quantity: 1, product_ids: ['51'] },
+        { label: 'Aceitunas', quantity: 1, product_ids: ['61', '62'] },
+        { label: 'Queso', quantity: 1, product_ids: ['71'] },
+      ] },
+    });
+    await store.markSent(pool, 1, combo.id, 101, LATER);
+    const current = await store.activeForConversation(pool, 1, 10);
+    assert.equal(current.length, 2);
+    assert.equal(current.find(offer => offer.id === solo.id).status, 'sent');
+    assert.deepEqual(current.find(offer => offer.id === combo.id).scope.combo_groups[1].product_ids, ['61', '62']);
+    const lines = ['51', '62', '71'].map((product_id, campaign_combo_group) => ({
+      product_id, campaign_combo_group, campaign_group_id: combo.id,
+      quantity: 1, price: campaign_combo_group === 0 ? 5001 : 5000,
+    }));
+    await assert.rejects(store.redeemGroups(pool, 1, 10, 500, lines.slice(1)), /cambió/);
+    await store.redeemGroups(pool, 1, 10, 500, lines);
+    await assert.rejects(store.redeemGroups(pool, 1, 10, 501, lines));
+    await store.releaseOnCancel(pool, 1, 500);
+    assert.equal((await store.activeForConversation(pool, 1, 10)).find(offer => offer.id === combo.id).status, 'sent');
+  } finally {
+    await engine.close();
+  }
+});

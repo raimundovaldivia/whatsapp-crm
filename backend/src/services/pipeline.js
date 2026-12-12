@@ -20,6 +20,7 @@ const { client: conversationalAI, modelFor: conversationalModelFor, responseText
 const pricing      = require('./order-pricing');
 const promotions   = require('./promotion-context');
 const campaignOffers = require('./campaign-offers');
+const campaignCombos = require('./campaign-combos');
 const campaignShipping = require('./campaign-shipping');
 const keywordOffers = require('./instagram-keyword-offers');
 const campaignOffersStore = require('./campaign-offers-store');
@@ -622,7 +623,14 @@ async function processMessageInternal(orgId, conversationId, userMessage, log = 
   const campaignOfferRows = promotionsEnabled
     ? await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => [])
     : [];
-  const sentCampaignOffers = campaignOfferRows.filter(o => o.status === 'sent' && !campaignOffers.isExpiredOffer(o));
+  const sentOffers = campaignOfferRows.filter(o => o.status === 'sent' && !campaignOffers.isExpiredOffer(o, nowCl));
+  const sentCampaignOffers = sentOffers.filter(offer => !campaignCombos.groupsOf(offer));
+  const sentCampaignCombos = sentOffers.filter(campaignCombos.groupsOf);
+  const comboMessageIds = new Set(campaignOfferRows.filter(campaignCombos.groupsOf).map(offer => String(offer.message_id)));
+  if (comboMessageIds.size) {
+    promotionContext = promotions.fromHistory(promotionHistory.filter(entry => !comboMessageIds.has(String(entry.id))), products, nowCl)
+      || promotions.restore(savedPromotion, nowCl);
+  }
 
   if (sentCampaignOffers.length) {
     personalOffer = null;
@@ -710,7 +718,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
 
   // Contexto que necesita el agente de pedidos para valorizar el carrito
   const orderCtx = {
-    products, specialPrices, baseSpecialPrices, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
+    products, specialPrices, baseSpecialPrices, sentCampaignCombos, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
     newEggBoxes,
     xlContext: personalOffer ? { ...xlContext, enabled: false, eligible: false } : xlContext,
     shippingRule: await require('./quantity-pricing').loadShipping(db, orgId, previousXlContext.enabled),
@@ -1443,6 +1451,48 @@ REGLAS ABSOLUTAS:
     return { response: 'Le paso tu mensaje al equipo para que te atiendan por aquí.',
       agentType: 'orchestrator', newState: currentState, switchToHuman: true,
       escalationReason: priorityHandoff.reason };
+  }
+
+  if (!activeOrder && !['confirmed', 'awaiting_payment', 'opted_out'].includes(currentState)
+      && (sentCampaignCombos.length || orderDraft?.campaign_combo)) {
+    const previous = orderDraft?.campaign_combo;
+    const comboTurn = campaignCombos.turn({
+      offers: sentCampaignCombos, previous, products, message: userMessage,
+      affirmative: currentState === 'template_sent' && !sentCampaignOffers.length && sentCampaignCombos.length === 1
+        && (promotions.isBareAffirmative(userMessage)
+          || /\b(?:quiero|me interesa|dame|llevo)\s+(?:la|esa|esta)\s+(?:promo(?:ci[oó]n)?|oferta)\b/iu.test(userMessage)),
+    });
+    if (comboTurn) {
+      if (comboTurn.state && await db.getSetting(orgId, 'bot_sales_enabled') === 'false') {
+        return { response: 'La tienda tiene las ventas pausadas. Puedo ayudarte a consultar la oferta.',
+          agentType: 'sales', newState: currentState };
+      }
+      if (comboTurn.state || comboTurn.clear) {
+        const nextDraft = { ...orderDraft };
+        delete nextDraft._reviewed_order;
+        if (previous?.complete && (comboTurn.clear || comboTurn.state)) {
+          nextDraft.items = campaignCombos.withoutItems(nextDraft.items, previous.items);
+        }
+        if (comboTurn.clear) delete nextDraft.campaign_combo;
+        else nextDraft.campaign_combo = { ...comboTurn.state, ...(comboTurn.items && { items: comboTurn.items }) };
+        if (comboTurn.items) nextDraft.items = [...(nextDraft.items || []), ...comboTurn.items];
+        const nextState = nextDraft.items?.length ? 'collecting_order' : 'interested';
+        await db.updatePipelineState(conversationId, nextState, nextDraft);
+        if (comboTurn.items) {
+          const extra = userMessage.match(/(?:^|[,;.]\s*|\b(?:y|también)\s+)(?:además|aparte|extra)\s+(.+)$/iu)?.[1];
+          const delivery = resolveExplicitDeliveryDate(userMessage, todayISOChile(nowCl));
+          if (extra || delivery.date || orderInputPolicy.isPickupRequest(userMessage)) {
+            return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, nextDraft, productosTexto,
+              { ...orderCtx, preserveComboItems: !extra });
+          }
+          const productsChosen = comboTurn.items.map(item => item.quantity + ' × ' + item.product_name).join('\n');
+          return { response: 'Anoté tu ' + comboTurn.intro + ':\n' + productsChosen + '\n\n¿Qué día te acomoda recibir el pedido?',
+            agentType: 'orders', newState: nextState };
+        }
+        return { response: comboTurn.response, agentType: 'orders', newState: nextState };
+      }
+      return { response: comboTurn.response, agentType: 'sales', newState: currentState };
+    }
   }
 
   // Las respuestas rápidas de precio o reparto cubren una sola parte de una consulta mixta.
@@ -3018,7 +3068,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     ];
   }
   const keywordQuote = promotionContext?.templateName === keywordOffers.TEMPLATE;
-  const catalogReference = keywordQuote
+  const comboSelection = orderDraft.campaign_combo?.complete ? orderDraft.campaign_combo : null;
+  const comboOffer = comboSelection && orderCtx.sentCampaignCombos?.find(offer =>
+    String(offer.id) === String(comboSelection.id) && !campaignOffers.isExpiredOffer(offer, orderNow));
+  const catalogReference = comboSelection
+    ? 'Conserva los productos elegidos para el combo en el borrador actual. No agregues opciones del menú ni interpretes sus números como cantidades. Agrega artículos extra únicamente si el cliente los pide expresamente.'
+    : keywordQuote
     ? 'Productos de la oferta: ' + promotionContext.offers.map(o => o.title).join(' | ') +
       '. Incluye únicamente los productos que pidió el cliente. Conserva sus elecciones salvo que las cambie: ' +
       JSON.stringify((orderDraft.items || []).map(item => [item.product_name || item.name, item.quantity]))
@@ -3033,6 +3088,11 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     (preservesReviewedDraft || asksPrice) ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, catalogReference),
     userMessage
   ));
+  delete updatedDraft.campaign_combo;
+  if (comboSelection) {
+    updatedDraft.campaign_combo = comboSelection;
+    if (orderCtx.preserveComboItems) updatedDraft.items = orderDraft.items;
+  }
   if (keywordQuote) {
     updatedDraft.promotion = promotions.snapshot(promotionContext);
     delete updatedDraft.keyword_quantity;
@@ -3229,19 +3289,29 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       ? promotionContext.discountPct
       : (isLead && !campaignApplies && !orderCtx.xlContext?.enabled && !personalOffer ? updatedDraft.discount_pct : 0),
     maxDiscountPct: promotionApplies && promotionContext.discountPct ? 100 : undefined,
+    ...(comboOffer && { campaignCombo: { offer: comboOffer, choices: comboSelection.choices },
+      specialPrices: baseSpecialPrices, discountPct: 0, categoryDiscounts: [], secondUnitDiscounts: [] }),
   };
   let priced = pricing.priceItems(updatedDraft.items, products, pricingOptions);
-  let personalOfferDiscount = personalOffers.applicableDiscount(priced, personalOffer, orderNow);
+  if (comboSelection && (!comboOffer || !priced.items.some(item => item.campaign_combo_group != null))) {
+    delete updatedDraft._reviewed_order;
+    await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+    return { response: comboOffer
+      ? 'Falta un producto de los que elegiste para el combo. ¿Quieres cambiar alguna variedad o quitar el combo?'
+      : 'Ese combo ya no está disponible. Si quieres, puedo cotizarte los productos por separado.',
+      agentType: 'orders', newState: 'collecting_order' };
+  }
+  let personalOfferDiscount = comboOffer ? 0 : personalOffers.applicableDiscount(priced, personalOffer, orderNow);
   if (personalOfferDiscount) {
     priced = pricing.priceItems(updatedDraft.items, products, { ...pricingOptions, fixedDiscountAmount: personalOfferDiscount });
   }
-  const tieredGiftDiscount = promotionApplies
+  const tieredGiftDiscount = promotionApplies && !comboOffer
     ? (promotions.applicableTieredGiftDiscount?.(priced, promotionContext, orderNow) || 0)
     : 0;
   if (tieredGiftDiscount) {
     priced = pricing.priceItems(updatedDraft.items, products, { ...pricingOptions, fixedDiscountAmount: tieredGiftDiscount });
   }
-  const giftQualifies = freeGiftRule && promotions.giftQualifies(freeGiftRule, priced.total);
+  const giftQualifies = !comboOffer && freeGiftRule && promotions.giftQualifies(freeGiftRule, priced.total);
   if (giftQualifies && !selectedGift && freeGiftRule.candidates?.length === 1) {
     selectedGift = freeGiftRule.candidates[0];
   }
@@ -3261,8 +3331,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     delete updatedDraft.free_gift_choice;
     delete updatedDraft.awaiting_free_gift;
   }
-  priced = require('./xl-welcome-pricing').applyQuote(priced, orderCtx.xlContext);
-  const offerShipping = promotionApplies
+  if (!comboOffer) priced = require('./xl-welcome-pricing').applyQuote(priced, orderCtx.xlContext);
+  const offerShipping = promotionApplies && !comboOffer
     ? campaignShipping.apply(priced, promotionContext, updatedDraft.city, orderCtx.deliveryZone)
     : null;
   priced = offerShipping || require('./quantity-pricing').withShipping(priced, orderCtx.shippingRule);
@@ -3405,6 +3475,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       product_id: it.product_id || null, variant_id: it.variant_id || null,
       ...(it.locked_quote ? { locked_quote: true } : {}),
       ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}),
+      ...(it.campaign_combo_group != null ? { campaign_combo_group: it.campaign_combo_group } : {}),
       ...(it.free_gift ? { free_gift: true, promotion_offer: true } : {}),
     }));
     const shippingAddress = { address: updatedDraft.address, city: updatedDraft.city, ...addressDetails(updatedDraft),
@@ -3744,7 +3815,7 @@ async function createShopifyOrder(orgId, conversationId, draft) {
   const order = await db.createOrder({
     conversationId,
     organizationId: orgId,
-    items: items.map(it => ({ name: it.name || it.product_name, title: it.name || it.product_name, quantity: it.quantity, price: it.price, product_id: it.product_id || null, variant_id: it.variant_id || null, ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}) })),
+    items: items.map(it => ({ name: it.name || it.product_name, title: it.name || it.product_name, quantity: it.quantity, price: it.price, product_id: it.product_id || null, variant_id: it.variant_id || null, ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}), ...(it.campaign_combo_group != null ? { campaign_combo_group: it.campaign_combo_group } : {}) })),
     customerName: draft.customer_name,
     customerPhone,
     shippingAddress: { address: draft.address, city: draft.city, ...addressDetails(draft),

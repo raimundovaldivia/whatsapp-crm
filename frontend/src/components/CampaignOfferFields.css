@@ -196,3 +196,39 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+.campaign-combo-fields, .campaign-combo-group {
+  min-width: 0;
+}
+.campaign-combo-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.campaign-combo-group {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid var(--offer-border);
+  border-radius: 8px;
+}
+.campaign-combo-group legend {
+  color: var(--offer-text);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 0 4px;
+}
+.campaign-combo-options {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  max-height: 145px;
+  overflow: auto;
+}
+.campaign-combo-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

@@ -30,6 +30,11 @@ export function evolutionInstruction(type, { segment, audienceType, offers = [],
   const typeDescription = audienceType === 'empresa' ? ' (empresas)' : audienceType === 'natural' ? ' (personas naturales)' : '';
   const groups = groupedEggOffers(products);
   const terms = offers.flatMap(offer => {
+    if (Array.isArray(offer.scope?.combo_groups)) {
+      if (!offer.scope.combo_name || !Number.isSafeInteger(offer.offer_price) || offer.offer_price <= 0) return [];
+      const contents = offer.scope.combo_groups.map(group => group.quantity + ' × ' + group.label).join(' + ');
+      return [offer.scope.combo_name + ' (' + contents + ') por ' + currency.format(offer.offer_price) + ' el combo completo'];
+    }
     const ids = offerProductIds(offer);
     const group = groups.find(candidate => candidate.ids.length === ids.length && ids.every(id => candidate.ids.includes(id)));
     const title = group?.title || ids.map(id => products.find(product => String(product.id) === id)?.title).filter(Boolean).join(' / ');
