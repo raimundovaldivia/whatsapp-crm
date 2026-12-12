@@ -1310,7 +1310,119 @@ function campaignOfferTheme(colors) {
   };
 }
 
-function CampaignOfferFields({ offer, number, products, excludedProducts, disabled, onChange }) {
+function ComboGroupFields({ group, index, products, disabled, onChange, onRemove }) {
+  const [search, setSearch] = useState('');
+  const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const visible = products.filter(product => normalize(product.title).includes(normalize(search.trim())));
+  const visibleIds = visible.map(product => String(product.id));
+  const eggGroups = ['natural', 'empresa'].flatMap(type => groupedEggOffers(offerProductsForAudience(products, type)));
+  const toggle = id => onChange({ product_ids: group.product_ids.includes(id)
+    ? group.product_ids.filter(current => current !== id)
+    : [...group.product_ids, id] });
+  return (
+    <fieldset className="campaign-combo-group">
+      <legend>Grupo {index + 1}</legend>
+      <div className="campaign-offer-grid">
+        <label className="campaign-offer-field campaign-offer-product">
+          <span>Nombre del grupo</span>
+          <input maxLength={80} value={group.label} placeholder="Ej. Aceitunas de 250 g"
+            onChange={event => onChange({ label: event.target.value })} />
+        </label>
+        <label className="campaign-offer-field">
+          <span>Cantidad</span>
+          <input type="number" min="1" step="1" value={group.quantity ?? ''}
+            onChange={event => onChange({ quantity: event.target.value ? Number(event.target.value) : null })} />
+        </label>
+        {eggGroups.length > 0 && <label className="campaign-offer-field campaign-offer-product">
+          <span>Añadir todos los colores de un calibre y formato</span>
+          <select value="" onChange={event => {
+            const format = eggGroups[Number(event.target.value)];
+            if (format && event.target.value !== '') onChange({ label: group.label || format.title.split(' · ')[0], product_ids: format.ids });
+          }}>
+            <option value="">Selecciona calibre y formato</option>
+            {eggGroups.map((format, n) => <option key={format.ids.join(',')} value={n}>{format.title}</option>)}
+          </select>
+        </label>}
+      </div>
+      <label className="campaign-offer-field">
+        <span>Opciones de este grupo</span>
+        <input type="search" placeholder="Busca queso, aceituna o un formato" value={search} onChange={event => setSearch(event.target.value)} />
+      </label>
+      <div className="campaign-combo-options">
+        {visible.map(product => {
+          const id = String(product.id);
+          return <label key={id} className="campaign-offer-margin">
+            <input type="checkbox" checked={group.product_ids.includes(id)} onChange={() => toggle(id)} />
+            {product.title}
+          </label>;
+        })}
+        {!visible.length && <p className="campaign-offer-note">No hay productos que coincidan con la búsqueda.</p>}
+      </div>
+      <div className="campaign-combo-actions">
+        <button type="button" className="campaign-offer-add" disabled={disabled || !visibleIds.length}
+          onClick={() => onChange({ product_ids: [...new Set([...group.product_ids, ...visibleIds])] })}>Incluir todos los visibles</button>
+        <span className="campaign-offer-note">{group.product_ids.length} opciones incluidas</span>
+        {onRemove && <button type="button" className="campaign-offer-remove" onClick={onRemove}>Quitar grupo</button>}
+      </div>
+    </fieldset>
+  );
+}
+
+const emptyComboGroup = () => ({ label: '', quantity: 1, product_ids: [] });
+
+function CampaignComboFields({ offer, number, products, excludedProducts, disabled, onChange }) {
+  const { colors, isDark } = useTheme();
+  const groups = offer.scope.combo_groups;
+  const selected = offerProductIds(offer);
+  const active = products.filter(product => selected.includes(String(product.id)) || !excludedProducts.includes(String(product.id)));
+  const anchor = active.find(product => String(product.id) === offer.product_id);
+  const available = anchor ? active.filter(product => Boolean(product.is_business) === Boolean(anchor.is_business)) : active;
+  const update = (next, name = offer.scope.combo_name) => onChange({
+    product_id: next[0]?.product_ids[0] || '',
+    scope: { combo_name: name, combo_groups: next },
+    margin_confirmed: false,
+  });
+  return (
+    <fieldset className="campaign-offer-fields campaign-combo-fields" disabled={disabled}
+      style={{ ...campaignOfferTheme(colors), colorScheme: isDark ? 'dark' : 'light' }}>
+      <div className="campaign-offer-grid">
+        <label className="campaign-offer-field campaign-offer-product">
+          <span>Tipo de oferta</span>
+          <select value="combo" onChange={() => onChange({ product_id: '', scope: 'all_units', offer_price: null, margin_confirmed: false })}>
+            <option value="product">Producto</option><option value="combo">Combo</option>
+          </select>
+        </label>
+        <label className="campaign-offer-field campaign-offer-product">
+          <span>Nombre del combo</span>
+          <input maxLength={80} placeholder="Ej. Combo de campo" value={offer.scope.combo_name} onChange={event => update(groups, event.target.value)} />
+        </label>
+        <label className="campaign-offer-field">
+          <span>Precio total del combo ($)</span>
+          <input type="number" min="1" step="1" value={offer.offer_price ?? ''}
+            onChange={event => onChange({ offer_price: event.target.value ? Number(event.target.value) : null, margin_confirmed: false })} />
+        </label>
+        <label className="campaign-offer-field">
+          <span>Vence</span>
+          <input type="datetime-local" step="1" aria-label={'Vencimiento de oferta ' + number + ' (hora de Chile)'}
+            value={offerExpiryInput(offer.expires_at)} onChange={event => onChange({ expires_at: event.target.value || null })} />
+          <small>Hora de Chile</small>
+        </label>
+      </div>
+      {groups.map((group, index) => <ComboGroupFields key={index} index={index} group={group} products={available}
+        disabled={disabled} onChange={patch => update(groups.map((current, i) => i === index ? { ...current, ...patch } : current))}
+        onRemove={groups.length > 2 ? () => update(groups.filter((_, i) => i !== index)) : null} />)}
+      <button type="button" className="campaign-offer-add" onClick={() => update([...groups, emptyComboGroup()])}>
+        <Plus size={16} aria-hidden="true" /> Agregar grupo
+      </button>
+    </fieldset>
+  );
+}
+
+function CampaignOfferFields(props) {
+  return Array.isArray(props.offer.scope?.combo_groups) ? <CampaignComboFields {...props} /> : <CampaignProductOfferFields {...props} />;
+}
+
+function CampaignProductOfferFields({ offer, number, products, excludedProducts, disabled, onChange }) {
   const { colors, isDark } = useTheme();
   const currentIds = offerProductIds(offer);
   const available = products.filter(product => currentIds.includes(String(product.id)) || !excludedProducts.includes(String(product.id)));
@@ -1335,6 +1447,15 @@ function CampaignOfferFields({ offer, number, products, excludedProducts, disabl
   return (
     <div className="campaign-offer-fields" style={{ ...campaignOfferTheme(colors), colorScheme: isDark ? 'dark' : 'light' }}>
       <div className="campaign-offer-grid">
+        <label className="campaign-offer-field campaign-offer-product">
+          <span>Tipo de oferta</span>
+          <select value="product" disabled={disabled} onChange={() => onChange({
+            product_id: '', scope: { combo_name: '', combo_groups: [emptyComboGroup(), emptyComboGroup()] },
+            offer_price: null, margin_confirmed: false,
+          })}>
+            <option value="product">Producto</option><option value="combo">Combo</option>
+          </select>
+        </label>
         <label className="campaign-offer-field campaign-offer-product">
           <span>Producto</span>
           <select value={productValue} disabled={disabled} onChange={event => changeProduct(event.target.value)}>
@@ -2417,11 +2538,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     const offerShipping = canConfigureOffers && campaignShippingEnabled;
     const fee = Number(campaignDeliveryFee);
     const freeFrom = Number(campaignFreeFrom);
-    if (offerShipping && (!campaignOffers.length || campaignDeliveryFee === '' || !Number.isSafeInteger(fee) || fee < 0 || !Number.isSafeInteger(freeFrom) || freeFrom < 2)) {
+    if (offerShipping && (!campaignOffers.some(offer => !Array.isArray(offer.scope?.combo_groups)) || campaignDeliveryFee === '' || !Number.isSafeInteger(fee) || fee < 0 || !Number.isSafeInteger(freeFrom) || freeFrom < 2)) {
       showToast('Agrega las ofertas y define un costo válido y un mínimo de 2 bandejas para despacho gratis.', 'error');
       return;
     }
-    const offersForDrafts = offerShipping ? campaignOffers.map(offer => ({
+    const offersForDrafts = offerShipping ? campaignOffers.map(offer => Array.isArray(offer.scope?.combo_groups) ? offer : ({
       ...offer,
       scope: {
         ...(typeof offer.scope === 'object' ? offer.scope : {}),

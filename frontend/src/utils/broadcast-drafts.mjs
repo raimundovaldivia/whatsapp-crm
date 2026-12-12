@@ -55,6 +55,9 @@ export function offerProductsForAudience(products, audience) {
 }
 
 export function offerProductIds(offer) {
+  if (Array.isArray(offer.scope?.combo_groups)) {
+    return [...new Set(offer.scope.combo_groups.flatMap(group => group.product_ids))];
+  }
   return offer.scope?.product_ids ?? (offer.product_id ? [String(offer.product_id)] : []);
 }
 

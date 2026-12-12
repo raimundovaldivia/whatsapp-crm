@@ -7,6 +7,7 @@
  */
 
 const rules = require('./campaign-offers');
+const combos = require('./campaign-combos');
 
 const COLUMNS = 'id, organization_id, conversation_id, product_id, offer_price, scope, status, expires_at, sent_at, created_at, message_id, redeemed_order_id, redeemed_at, superseded_at, expired_at';
 
@@ -26,21 +27,23 @@ async function latestForConversation(pool, orgId, conversationId) {
 /** Última oferta enviada por cada producto de la conversación (una vigente por producto). */
 async function activeForConversation(pool, orgId, conversationId) {
   const { rows } = await pool.query(
-    `SELECT DISTINCT ON (member.product_id) po.*, member.product_id AS eligible_product_id,
-            pr.title AS product_title
+    `SELECT DISTINCT ON (offer_key, member.product_id) po.*, member.product_id AS eligible_product_id,
+            pr.title AS product_title,
+            CASE WHEN po.scope ? 'combo_groups' THEN 'combo:' || lower(trim(po.scope->>'combo_name')) ELSE 'product' END AS offer_key
        FROM campaign_offers po
        CROSS JOIN LATERAL jsonb_array_elements_text(
-         COALESCE(po.scope->'product_ids', jsonb_build_array(po.product_id))
+         CASE WHEN po.scope ? 'combo_groups' THEN '[null]'::jsonb
+              ELSE COALESCE(po.scope->'product_ids', jsonb_build_array(po.product_id)) END
        ) member(product_id)
        LEFT JOIN products pr ON pr.id::text = member.product_id AND pr.organization_id = po.organization_id
       WHERE po.organization_id = $1 AND po.conversation_id = $2
         AND po.status IN ('sent', 'redeemed', 'expired', 'superseded')
-      ORDER BY member.product_id, COALESCE(po.sent_at, po.created_at) DESC, po.id DESC`,
+      ORDER BY offer_key, member.product_id, COALESCE(po.sent_at, po.created_at) DESC, po.id DESC`,
     [orgId, conversationId],
   );
   const offers = new Map();
   for (const row of rows) {
-    const { eligible_product_id: member, ...offer } = row;
+    const { eligible_product_id: member, offer_key: _offerKey, ...offer } = row;
     if (!Array.isArray(offer.scope?.product_ids)) {
       offers.set(offer.id, offer);
       continue;
@@ -75,9 +78,11 @@ async function markSent(pool, orgId, offerId, messageId, now = new Date()) {
   if (!current) throw new Error('Oferta no encontrada');
   await pool.query(
     `UPDATE campaign_offers SET status = 'superseded', superseded_at = $3::timestamptz
-      WHERE organization_id = $1 AND conversation_id = $2 AND product_id = $5 AND status = 'sent' AND id <> $4
-        AND scope->'product_ids' IS NULL`,
-    [orgId, current.conversation_id, now.toISOString(), offerId, current.product_id],
+      WHERE organization_id = $1 AND conversation_id = $2 AND status = 'sent' AND id <> $4
+        AND CASE WHEN $6::text IS NOT NULL THEN scope ? 'combo_groups' AND lower(trim(scope->>'combo_name')) = lower(trim($6))
+          ELSE product_id = $5 AND scope->'product_ids' IS NULL AND scope->'combo_groups' IS NULL END`,
+    [orgId, current.conversation_id, now.toISOString(), offerId, current.product_id,
+      combos.groupsOf(current) ? current.scope.combo_name : null],
   );
   const { rows } = await pool.query(
     `UPDATE campaign_offers SET status = 'sent', sent_at = $3::timestamptz, message_id = $4::integer
@@ -112,11 +117,12 @@ async function redeemGroups(client, orgId, conversationId, orderId, items) {
     const lines = groupedItems.filter(item => String(item.campaign_group_id) === id);
     const units = lines.reduce((sum, item) => sum + Number(item.quantity), 0);
     const members = offer && rules.offerProductIds(offer);
+    const combo = combos.groupsOf(offer);
     if (!offer || offer.status !== 'sent' || !rules.usesGroupPricing(offer)
-      || units < (offer.scope.min_units ?? 1)
+      || (combo ? !combos.matchesRedemption(offer, lines) : (units < (offer.scope.min_units ?? 1)
       || (offer.scope.cap_units != null && units > offer.scope.cap_units)
-      || lines.some(item => !members.includes(String(item.product_id)) || Number(item.price) !== Number(offer.offer_price))) {
-      throw new Error('La oferta por colores cambió. Hay que cotizar el pedido nuevamente.');
+      || lines.some(item => !members.includes(String(item.product_id)) || Number(item.price) !== Number(offer.offer_price))))) {
+      throw new Error('La oferta de campaña cambió. Hay que cotizar el pedido nuevamente.');
     }
     const updated = await client.query(
       `UPDATE campaign_offers SET status = 'redeemed', redeemed_order_id = $4, redeemed_at = NOW()
@@ -124,7 +130,7 @@ async function redeemGroups(client, orgId, conversationId, orderId, items) {
           AND status = 'sent' AND expires_at > clock_timestamp() RETURNING id`,
       [orgId, conversationId, id, orderId],
     );
-    if (!updated.rows.length) throw new Error('La oferta por colores venció o ya fue utilizada.');
+    if (!updated.rows.length) throw new Error('La oferta de campaña venció o ya fue utilizada.');
   }
 }
 

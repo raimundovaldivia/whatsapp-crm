@@ -713,3 +713,45 @@ test('el resumen de campaña suma los calibres pedidos al precio enviado aunque 
   assert.match(partial.response, /Subtotal de productos: \$8\.400/);
   assert.match(partial.response, /despacho cuando tenga la comuna/);
 });
+
+test('el bot toma un combo de campaña, guarda las variedades y cotiza el adicional', async () => {
+  const products = [
+    [51, 'Huevos XL blancos · Bandeja de 30', 8000],
+    [52, 'Huevos XL cafés · Bandeja de 30', 8300],
+    [61, 'Aceitunas verdes 250 g', 4700],
+    [62, 'Aceitunas negras 250 g', 4800],
+    [71, 'Queso fresco de cabra', 6200],
+    [72, 'Queso madurado de cabra', 7200],
+  ].map(([id, title, price]) => ({ id, title, price, active: true, stock: 12 }));
+  const stateUpdates = [];
+  const options = {
+    activeOrder: false, deliveryEnabled: true, products, stateUpdates, intent: 'order', pipelineState: 'template_sent',
+    campaignOffers: [{
+      id: 91, product_id: '51', offer_price: 15301, status: 'sent', expires_at: '2030-01-02',
+      scope: { combo_name: 'Combo de campo', combo_groups: [
+        { label: 'Huevos XL', quantity: 1, product_ids: ['51', '52'] },
+        { label: 'Aceitunas', quantity: 1, product_ids: ['61', '62'] },
+        { label: 'Queso', quantity: 1, product_ids: ['71', '72'] },
+      ] },
+    }],
+  };
+  const run = message => buildPipeline(null, 'draft', {
+    ...options, orderDraft: stateUpdates.at(-1)?.draft, pipelineState: stateUpdates.at(-1)?.state || options.pipelineState,
+  }).processMessage(1, 71, message);
+  const first = await run('Quiero el combo con huevos cafés y aceitunas verdes');
+  assert.match(first.response, /qué opción prefieres para Queso/i);
+  assert.deepEqual(stateUpdates.at(-1).draft.campaign_combo.choices, { 0: '52', 1: '61' });
+  const second = await run('2');
+  assert.match(second.response, /Queso madurado/);
+  assert.match(second.response, /\$15\.301/);
+  assert.equal(stateUpdates.at(-1).draft.campaign_combo.complete, true);
+  const draft = stateUpdates.at(-1).draft;
+  await buildPipeline(null, 'draft', {
+    ...options, pipelineState: 'collecting_order',
+    orderDraft: { ...draft, items: [...draft.items, { product_name: 'Queso madurado de cabra', quantity: 1 }] },
+  }).processMessage(1, 71, '¿Cuál es el total?');
+  const quote = stateUpdates.at(-1).draft;
+  assert.equal(quote.subtotal, 22501);
+  assert.equal(quote.items.filter(line => line.campaign_combo_group != null).length, 3);
+  assert.equal(quote.items.find(line => line.campaign_combo_group == null).price, 7200);
+});

@@ -345,7 +345,16 @@ function priceItems(items = [], products = [], opts = {}) {
     }
     return [promoted, ...quantityPricing.apply([ordinary], products, specialPrices)];
   });
-  merged.splice(0, merged.length, ...allocated);
+  const combo = opts.campaignCombo;
+  const finalItems = combo
+    ? require('./campaign-combos').allocate(allocated, combo.offer, combo.choices, (item, quantity) => {
+      const candidate = catalog.find(p => String(p.product_id) === String(item.product_id)
+        && String(p.variant_id || '') === String(item.variant_id || ''));
+      const { price, source } = unitPriceFor(candidate, quantity, specialPrices);
+      return quantityPricing.apply([{ ...item, quantity, price, unit_source: source }], products, specialPrices);
+    })
+    : allocated;
+  merged.splice(0, merged.length, ...finalItems);
 
   const subtotal = merged.reduce((s, it) => s + it.price * it.quantity, 0);
   const categoryDiscounts = Array.isArray(opts.categoryDiscounts) ? opts.categoryDiscounts : [];

@@ -4,6 +4,7 @@ const { modelFor } = require('./ai-provider');
 const { resolveCustomerPhones } = require('./customer-identity');
 const { todayISOChile } = require('./business-date');
 const { createHash } = require('node:crypto');
+const combos = require('./campaign-combos');
 const { validateOfferDraft, offerExpiryDate, offerCatalogForAudience, offerProductIds, duplicateOfferProducts } = require('./campaign-offers');
 
 const MODE = 'instruction';
@@ -369,7 +370,14 @@ async function generateDrafts(orgId, body, aiClient, { withoutOffers = false } =
       return { phone, name: customer.name, decision: 'skip', reasonCode: 'offer_audience', reason: 'La campaña no tiene una oferta para este tipo de cliente.' };
     }
     const shipping = customerOffers.map(({ fields }) => campaignShipping.parse(fields.scope?.shipping)).find(Boolean);
-    const offerTerms = customerOffers.map(({ fields }) => ({
+    const offerTerms = customerOffers.map(({ fields }) => combos.groupsOf(fields) ? {
+      combo: fields.scope.combo_name,
+      precioTotal: fields.offer_price,
+      venceHoraChile: fields.expires_at,
+      grupos: combos.groupsOf(fields).map(group => ({
+        nombre: group.label, cantidad: group.quantity, opciones: group.product_ids.map(id => customerProducts.get(id)),
+      })),
+    } : ({
       producto: offerProductIds(fields).map(id => customerProducts.get(id)).join(' / '),
       precioPorUnidad: fields.offer_price, venceHoraChile: fields.expires_at, topePorCliente: fields.scope?.cap_units ?? null,
       ...(fields.scope?.min_units != null ? { compraMinima: fields.scope.min_units } : {}),
@@ -391,6 +399,7 @@ Si la instrucción trae una tabla de precios, copia los totales exactamente de l
 Ofertas: si la instrucción define ofertas concretas, llena "offers" con una entrada por producto (máximo 5, un solo precio por producto), sólo con lo que diga textualmente: product_id (exactamente uno de catalogoProductos), offer_price (entero, precio final por unidad en pesos), expires_at (YYYY-MM-DDTHH:mm en hora de Chile cuando se indica hora de cierre; YYYY-MM-DD sólo cuando vale hasta el fin del día), cap_units (entero si hay tope de unidades, null si no hay tope) y min_units (entero si hay compra mínima, null si no se indica). Conserva siempre la hora explícita: "hasta las 13:00" no es fin del día. Cada dato que no aparezca va en null: nunca lo inventes ni lo deduzcas. Si la instrucción no define ofertas, usa offers []. El mensaje menciona sólo las ofertas presentes en "offers".
 ${shipping ? [campaignShipping.terms(shipping), usesDiezRiosDelivery && deliveryTiming].filter(Boolean).join(' ') : deliveryGuidance}
 ${shipping ? 'Menciona la condición de despacho junto al precio. El despacho configurado prevalece sobre la instrucción y las reglas generales del catálogo.' : ''}
+Para un combo configurado, menciona su nombre, todos los grupos, la cantidad de cada grupo y un único precio total condicionado a comprar el combo completo. Presenta las variedades como opciones dentro de su grupo. Nunca publiques precios separados para los componentes.
 Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. Si hay compraMinima, menciona que el precio sólo aplica desde esa cantidad. Si aparecen varios colores en una misma oferta, indica que pueden combinarse. Si hay compra mínima o tope, aclara que se cuentan en total entre esos colores. No agregues otras ofertas y devuelve offers [] porque Resel las vincula por separado.
 ${withoutOffers ? 'Se quitaron las ofertas de este borrador. Omite promociones y precios promocionales aunque figuren en la instrucción del operador y devuelve offers [].' : ''}
 La fecha de hoy es ${today}, zona America/Santiago. Resuelve mañana desde esa fecha. No reveles cálculos de frecuencia, notas internas ni datos de terceros al cliente.`,

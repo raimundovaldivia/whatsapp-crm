@@ -20,6 +20,8 @@
 const campaignShipping = require('./campaign-shipping');
 const { isPurchasedEggTray } = require('./quantity-pricing');
 
+const combos = require('./campaign-combos');
+
 const REQUIRED_FIELDS = ['product_id', 'offer_price', 'expires_at', 'scope', 'recipients'];
 
 // Dates without an offset are business dates/times in Chile, never server-local
@@ -58,6 +60,8 @@ function toDate(value) {
 }
 
 function offerProductIds(offer = {}) {
+  const combo = combos.groupsOf(offer);
+  if (combo) return combos.productIds(combo);
   return Array.isArray(offer.scope?.product_ids)
     ? offer.scope.product_ids
     : offer.product_id ? [String(offer.product_id)] : [];
@@ -112,7 +116,13 @@ function validateOfferDraft(fields = {}, { catalog = [], now = new Date() } = {}
   const errors = [];
   const warnings = [];
 
-  if (!missing.includes('product_id')) {
+  const combo = combos.groupsOf(fields);
+  if (combo) {
+    const result = combos.validate(fields, catalog);
+    errors.push(...result.errors);
+    warnings.push(...result.warnings);
+    if (warnings.length && fields.margin_confirmed !== true) missing.push('margin_confirmed');
+  } else if (!missing.includes('product_id')) {
     const ids = offerProductIds(fields);
     const grouped = Array.isArray(fields.scope?.product_ids);
     const matches = ids.map(id => catalog.find(p => p.available !== false && String(p.product_id) === id
@@ -154,7 +164,7 @@ function validateOfferDraft(fields = {}, { catalog = [], now = new Date() } = {}
     else if (expires.getTime() <= now.getTime()) errors.push('expires_at ya pasó');
   }
 
-  if (!missing.includes('scope')) {
+  if (!combo && !missing.includes('scope')) {
     const scopeError = validateScope(fields.scope);
     if (scopeError) errors.push(scopeError);
   }
@@ -243,12 +253,12 @@ const TEMPLATE = 'oferta_personal_campana';
 
 function usesGroupPricing(offer) {
   const scope = offer.scope;
-  return Array.isArray(scope?.product_ids) || scope?.min_units != null
+  return combos.groupsOf(offer) != null || Array.isArray(scope?.product_ids) || scope?.min_units != null
     || scope?.cap_units != null || campaignShipping.parse(scope?.shipping) != null;
 }
 
 function toPromotionContext(offer, now = new Date()) {
-  if (!offer || offer.product_id == null || offer.offer_price == null) return null;
+  if (!offer || combos.groupsOf(offer) || offer.product_id == null || offer.offer_price == null) return null;
   const ids = offerProductIds(offer);
   const grouped = Array.isArray(offer.scope?.product_ids);
   const price = Number(offer.offer_price);
