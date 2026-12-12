@@ -55,6 +55,7 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin telÃ
   const router = load('src/routes/orders.js', {
     '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
     '../db/database': { getPool: () => db },
+    '../services/customer-identity': require('../src/services/customer-identity'),
   });
   const payload = {
     customerName: '  Cliente de prueba  ', saleType: 'warehouse',
