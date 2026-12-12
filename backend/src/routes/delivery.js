@@ -1336,6 +1336,8 @@ router.patch('/routes/:id/reorder', requireRole('owner', 'admin', 'supervisor', 
  * recibe las pendientes. El guardado usa una comprobacion optimista para no
  * sobrescribir cambios hechos mientras Directions estaba respondiendo.
  */
+const EDITABLE_DELIVERY_ROUTE_STATUSES = ['draft', 'sent', 'in_progress'];
+
 router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const routeId = Number(req.params.id);
   if (!Number.isInteger(routeId) || routeId <= 0) {
@@ -1360,8 +1362,8 @@ router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor'
   }
 
   if (!originalRoute) return res.status(404).json({ success: false, error: 'Ruta no encontrada' });
-  if (!['sent', 'in_progress'].includes(originalRoute.status)) {
-    return res.status(409).json({ success: false, error: 'Solo se puede reoptimizar una ruta enviada o en reparto' });
+  if (!EDITABLE_DELIVERY_ROUTE_STATUSES.includes(originalRoute.status)) {
+    return res.status(409).json({ success: false, error: 'Solo se puede reoptimizar una ruta en borrador, enviada o en reparto' });
   }
 
   const originalStops = routeStops(originalRoute);
@@ -1416,7 +1418,7 @@ router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor'
       [routeId, req.orgId]
     );
     if (!latestRoute) throw Object.assign(new Error('Ruta no encontrada'), { status: 404 });
-    if (!['sent', 'in_progress'].includes(latestRoute.status)) {
+    if (latestRoute.status !== originalRoute.status) {
       throw Object.assign(new Error('La ruta cambió de estado mientras se optimizaba. El orden anterior se mantuvo.'), { status: 409 });
     }
 
@@ -2899,6 +2901,7 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
   try {
     const addressData = cleanAddressPayload(req.body);
     const [source, orderId] = splitStopKey(stopKey);
+    const allowedStatuses = req.role === 'repartidor' ? ['sent', 'in_progress'] : EDITABLE_DELIVERY_ROUTE_STATUSES;
     const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
     const { rows: [visibleRoute] } = await getPool().query(
       `SELECT status, orders, optimized_route
@@ -2908,8 +2911,8 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
       [Number(req.params.id), req.orgId, driverScope]
     );
     if (!visibleRoute) throw Object.assign(new Error('Ruta no encontrada o no asignada a ti'), { status: 404 });
-    if (!['sent', 'in_progress'].includes(visibleRoute.status)) {
-      throw Object.assign(new Error('Solo se puede corregir una dirección de una ruta activa'), { status: 409 });
+    if (!allowedStatuses.includes(visibleRoute.status)) {
+      throw Object.assign(new Error('La ruta ya no admite cambios de ubicación'), { status: 409 });
     }
     if (![...jsonList(visibleRoute.optimized_route), ...jsonList(visibleRoute.orders)].some(stop => orderKey(stop) === stopKey)) {
       throw Object.assign(new Error('El pedido no pertenece a la ruta'), { status: 404 });
@@ -2927,8 +2930,8 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
       [Number(req.params.id), req.orgId, driverScope]
     );
     if (!route) throw Object.assign(new Error('Ruta no encontrada o no asignada a ti'), { status: 404 });
-    if (!['sent', 'in_progress'].includes(route.status)) {
-      throw Object.assign(new Error('Solo se puede corregir una dirección de una ruta activa'), { status: 409 });
+    if (!allowedStatuses.includes(route.status)) {
+      throw Object.assign(new Error('La ruta ya no admite cambios de ubicación'), { status: 409 });
     }
     const orders = jsonList(route.orders);
     const optimized = jsonList(route.optimized_route);

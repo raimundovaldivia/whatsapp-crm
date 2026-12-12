@@ -5,10 +5,11 @@
  *   - Tab "Historial": ver rutas enviadas/en progreso/completadas
  */
 import { useState, useEffect, useCallback, useRef } from 'react';
+import L from 'leaflet';
 import ReturnsPanel from './ReturnsPanel.jsx';
 import CajaRepartos from './CajaRepartos.jsx';
 import RouteDispatchControls from './RouteDispatchControls.jsx';
-import DeliveryLocationEditor from './DeliveryLocationEditor.jsx';
+import DeliveryLocationEditor, { DeliveryLocationDialog } from './DeliveryLocationEditor.jsx';
 import { api, API_BASE } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
 import { useTheme } from '../theme.js';
@@ -41,16 +42,26 @@ function mapCoordinates(point) {
   return [lat, lng];
 }
 
-// ─── Mapa (Leaflet + OpenStreetMap, cargado desde index.html vía window.L) ────
+function deliveryStopKey(stop) {
+  return `${stop.source}_${stop.id}`;
+}
+
+function editableDeliveryStop(stop) {
+  return ['bot', 'shopify', 'return'].includes(stop.source);
+}
+
+// ─── Mapa (Leaflet + OpenStreetMap) ────
 //
 // Pinta los puntos de reparto. `ordered` dibuja además la línea de la ruta en
 // el orden recibido. Usa divIcon (HTML) para los pines numerados, evitando los
 // assets de icono de Leaflet que suelen romperse con los bundlers.
 
-function RouteMap({ routes, points = [], ordered = false, warehouse, colors, height = '100%' }) {
+function RouteMap({ routes, points = [], ordered = false, warehouse, colors, height = '100%', onEditLocation }) {
   const elRef    = useRef(null);
   const mapRef   = useRef(null);
   const layerRef = useRef(null);
+  const editLocation = useRef(onEditLocation);
+  editLocation.current = onEditLocation;
 
   // Normalizar a lista de rutas: cada una { points, color, ordered }
   const routeList = routes && routes.length
@@ -58,12 +69,14 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
     : [{ points, color: '#22c55e', ordered }];
 
   useEffect(() => {
-    const L = window.L;
-    if (!L || !elRef.current) return;
+    if (!elRef.current) return;
 
     if (!mapRef.current) {
-      mapRef.current = L.map(elRef.current, { zoomControl: true, attributionControl: false });
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 })
+      mapRef.current = L.map(elRef.current);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+        maxZoom: 19, referrerPolicy: 'origin',
+      })
         .addTo(mapRef.current);
       layerRef.current = L.layerGroup().addTo(mapRef.current);
     }
@@ -118,8 +131,24 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
           html: `<div style="background:${pinColor};color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)">${label || '●'}</div>`,
           iconSize: [26, 26], iconAnchor: [13, 13],
         });
-        L.marker(ll, { icon }).addTo(layer)
-          .bindPopup(`<b>${(p.name || '').replace(/</g, '')}</b><br>${(p.address || '').replace(/</g, '')}`);
+        const popup = document.createElement('div');
+        const name = document.createElement('strong');
+        name.textContent = p.name || '';
+        const address = document.createElement('div');
+        address.textContent = p.address || '';
+        popup.append(name, address);
+        const marker = L.marker(ll, { icon }).addTo(layer).bindPopup(popup);
+        if (p.editKey) {
+          const edit = document.createElement('button');
+          edit.type = 'button';
+          edit.textContent = 'Editar ubicación';
+          edit.style.marginTop = '6px';
+          edit.addEventListener('click', () => {
+            marker.closePopup();
+            editLocation.current?.(p.editKey);
+          });
+          popup.append(edit);
+        }
       });
       // Mostrar el trazado real devuelto por Google. Si no existe, dejamos
       // solamente los puntos: una línea recta entre domicilios sería engañosa.
@@ -134,22 +163,14 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
     } else {
       map.fitBounds(allLatLngs, { padding: [40, 40], maxZoom: 15 });
     }
-    setTimeout(() => map.invalidateSize(), 60); // el contenedor pudo cambiar de tamaño
+    const resize = setTimeout(() => map.invalidateSize(), 60);
+    return () => clearTimeout(resize);
   }, [JSON.stringify(routeList), JSON.stringify(warehouse)]);
 
   // Destruir el mapa al desmontar
   useEffect(() => () => {
     if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; }
   }, []);
-
-  if (!window.L) {
-    return (
-      <div style={{ width: '100%', height, display: 'flex', alignItems: 'center', justifyContent: 'center',
-        color: colors.textMuted, fontSize: '13px', border: `1px solid ${colors.border}`, borderRadius: '12px' }}>
-        Cargando mapa…
-      </div>
-    );
-  }
 
   return <div ref={elRef} style={{ width: '100%', height, minHeight: '200px', borderRadius: '12px', overflow: 'hidden', border: `1px solid ${colors.border}` }} />;
 }
@@ -444,6 +465,8 @@ function NuevoReparto({ colors }) {
   const [routeDrivers,  setRouteDrivers]  = useState({});       // vehicleIndex → driverUserId
   const [reschedId,     setReschedId]     = useState(null);     // `${source}_${id}` con el selector de fecha abierto
   const [reschedDate,   setReschedDate]   = useState('');       // YYYY-MM-DD elegida
+  const [locationOrder, setLocationOrder] = useState(null);
+  const [locationNotice, setLocationNotice] = useState('');
 
   useEffect(() => {
     setLoadingOrders(true);
@@ -532,6 +555,7 @@ function NuevoReparto({ colors }) {
     if (selectedOutside.length && !window.confirm(`${selectedOutside.length} pedido(s) están fuera del rango configurado. ¿Ya verificaste sus direcciones y quieres incluirlos igualmente?`)) return;
     setOptimizing(true);
     setError(null);
+    setLocationNotice('');
     try {
       const r = await api.post('/delivery/optimize', { orders: selectedOrders, vehicles }, { timeout: 90000 });
       const routes = r.data.routes || (r.data.route ? [{ vehicle: 1, stops: r.data.route }] : []);
@@ -609,6 +633,16 @@ function NuevoReparto({ colors }) {
       else if (updated.coverage?.status === 'inside') next.add(key);
       return next;
     });
+  }
+
+  function openLocation(key) {
+    setLocationOrder(orders.find(order => deliveryStopKey(order) === key) || null);
+  }
+
+  function saveOptimizedLocation(updated) {
+    applyLocation(updated);
+    setStep('select');
+    setLocationNotice('Ubicación guardada. Vuelve a optimizar para actualizar el recorrido antes de enviarlo.');
   }
 
   async function handleExportXlsx() {
@@ -937,16 +971,18 @@ function NuevoReparto({ colors }) {
 
       {/* Panel derecho: resultado de optimización + formulario */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+        {locationNotice && <div role="status" style={{ color: colors.textPrimary, padding: '12px 16px', fontSize: 13 }}>{locationNotice}</div>}
         {step === 'select' && !optimizing && (() => {
           const pts = selectedOrders.map(o => ({
             lat: o.lat, lng: o.lng, name: o.customerName, address: o.fullAddress, coverageStatus: o.coverage?.status,
+            editKey: editableDeliveryStop(o) ? deliveryStopKey(o) : undefined,
           }));
           const withCoords   = pts.filter(p => mapCoordinates(p));
           const sinUbicar    = selectedOrders.length - withCoords.length;
           return (
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               <div style={{ flex: 1, minHeight: 0, padding: '16px' }}>
-                <RouteMap points={pts} warehouse={warehouse} colors={colors} />
+                <RouteMap points={pts} warehouse={warehouse} colors={colors} onEditLocation={openLocation} />
               </div>
               <div style={{ padding: '0 16px 14px', color: colors.textMuted, fontSize: '12px' }}>
                 {withCoords.length > 0
@@ -990,12 +1026,14 @@ function NuevoReparto({ colors }) {
                 <RouteMap
                   colors={colors}
                   warehouse={warehouse}
+                  onEditLocation={openLocation}
                   routes={optRoutes.map((rt, i) => ({
                     color: vehicleColor(i),
                     ordered: true,
                     path: rt.path || [],
                     points: (rt.stops || []).map(s => ({
                       lat: s.lat, lng: s.lng, label: s.stopNumber, name: s.customerName, address: s.fullAddress, coverageStatus: s.coverage?.status,
+                      editKey: !sending && editableDeliveryStop(s) ? deliveryStopKey(s) : undefined,
                     })),
                   }))}
                 />
@@ -1051,6 +1089,8 @@ function NuevoReparto({ colors }) {
                           <div style={{ color: colors.textPrimary, fontWeight: 600, fontSize: '13px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{stop.customerName}</div>
                           <div style={{ color: colors.textMuted, fontSize: '12px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{[stop.fullAddress || mapCoordinates(stop)?.join(', ') || 'Sin dirección', stop.address2, stop.addressDescription].filter(Boolean).join(' · ')}</div>
                         </div>
+                        {editableDeliveryStop(stop) && <button type="button" disabled={sending} style={ui.btn(colors, 'secondary')}
+                          onClick={() => openLocation(deliveryStopKey(stop))}>Editar ubicación</button>}
                         {stop.durationText && (
                           <span style={{ color: colors.textMuted, fontSize: '11px', flexShrink: 0 }}>{stop.durationText}</span>
                         )}
@@ -1086,6 +1126,8 @@ function NuevoReparto({ colors }) {
           </div>
         )}
       </div>
+      {locationOrder && <DeliveryLocationDialog order={locationOrder} colors={colors}
+        onSaved={step === 'assign' ? saveOptimizedLocation : applyLocation} onClose={() => setLocationOrder(null)} />}
     </div>
   );
 }
@@ -1822,7 +1864,7 @@ function DespachosRepartos({ colors }) {
                             <div style={{ color: colors.textPrimary, fontWeight: 600 }}>{r.customer_name || '—'} <span style={{ color: colors.textMuted, fontWeight: 400 }}>{r.order_label}</span></div>
                             {r.status === 'pending' && ['sent', 'in_progress'].includes(r.route_status) && ['bot', 'shopify', 'return'].includes(r.source)
                               ? <DeliveryLocationEditor routeId={r.route_id} colors={colors} onSaved={load}
-                                  order={{ source: r.source, id: r.order_id, address: r.street, city: r.city, address2: r.address2, addressDescription: r.addressDescription, fullAddress: r.address,
+                                  order={{ source: r.source, id: r.order_id, customerName: r.customer_name, address: r.street, city: r.city, address2: r.address2, addressDescription: r.addressDescription, fullAddress: r.address,
                                     lat: r.lat, lng: r.lng, manualLocation: r.manualLocation }} />
                               : <div style={{ color: colors.textMuted, fontSize: '11px' }}>{[r.address, r.address2, r.addressDescription].filter(Boolean).join(' · ')}</div>}
                             {r.note && <div style={{ color: '#fbbf24', fontSize: '11px' }}>📝 {r.note}</div>}
@@ -2069,6 +2111,7 @@ function HistorialRepartos({ colors }) {
   const [cloneBusy, setCloneBusy] = useState(null);
   const [reoptimizeBusy, setReoptimizeBusy] = useState(null);
   const [reoptimizeResult, setReoptimizeResult] = useState({});
+  const [editLocation, setEditLocation] = useState(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -2170,6 +2213,18 @@ function HistorialRepartos({ colors }) {
     }
   }
 
+  function applyRouteLocation(routeId, updated) {
+    const replace = stops => Array.isArray(stops) ? stops.map(stop =>
+      deliveryStopKey(stop) === deliveryStopKey(updated) ? { ...stop, ...updated } : stop) : stops;
+    setRoutes(current => current.map(route => route.id === routeId ? {
+      ...route, orders: replace(route.orders), optimized_route: replace(route.optimized_route),
+      maps_url: null, total_distance: null, total_duration: null,
+    } : route));
+    setReoptimizeResult(current => ({
+      ...current, [routeId]: { kind: 'info', message: 'Ubicación guardada. Usa Reoptimizar para recalcular el recorrido.' },
+    }));
+  }
+
   async function handleReoptimize(route) {
     const inProgress = route.status === 'in_progress';
     const prompt = inProgress
@@ -2261,7 +2316,11 @@ function HistorialRepartos({ colors }) {
           const meta    = STATUS_META[route.status] || { label: route.status, color: '#fff' };
           const isExp   = expanded === route.id;
           const total   = parseInt(route.order_count) || 0;
-          const statuses = typeof route.stop_statuses === 'object' ? route.stop_statuses : {};
+          const statuses = route.stop_statuses || {};
+          const canEditStops = ['draft', 'sent', 'in_progress'].includes(route.status);
+          const routeStops = route.optimized_route?.length ? route.optimized_route : (route.orders || []);
+          const editableStops = canEditStops ? routeStops.filter(stop => editableDeliveryStop(stop)
+            && (statuses[deliveryStopKey(stop)] || 'pending') === 'pending') : [];
           const done    = Object.values(statuses).filter(v => v === 'entregado').length;
           const partial = Object.values(statuses).filter(v => v === 'partial').length;
           const failed  = Object.values(statuses).filter(v => v === 'cancelled' || v === 'not_delivered').length;
@@ -2309,14 +2368,16 @@ function HistorialRepartos({ colors }) {
                       <X size={13} />
                     </button>
                   )}
-                  {(route.status === 'sent' || route.status === 'in_progress') && (
-                    <>
+                  {canEditStops && (
                       <button onClick={e => { e.stopPropagation(); handleReoptimize(route); }}
                         disabled={reoptimizeBusy !== null}
                         title={route.status === 'in_progress' ? 'Conserva las paradas atendidas y reordena solamente las pendientes' : 'Vuelve a calcular el orden de las paradas'}
                         style={{ display: 'flex', alignItems: 'center', gap: '5px', background: '#38bdf818', border: '1px solid #38bdf866', borderRadius: '6px', padding: '4px 8px', cursor: reoptimizeBusy !== null ? 'wait' : 'pointer', color: '#38bdf8', fontSize: '12px', whiteSpace: 'nowrap', opacity: reoptimizeBusy !== null ? 0.65 : 1 }}>
                         <RotateCcw size={12} /> {reoptimizeBusy === route.id ? 'Reoptimizando…' : 'Reoptimizar'}
                       </button>
+                  )}
+                  {(route.status === 'sent' || route.status === 'in_progress') && (
+                    <>
                       <button onClick={e => { e.stopPropagation(); handleFinish(route); }}
                         title="Dar por terminada la ruta"
                         style={{ background: '#22c55e18', border: '1px solid #22c55e66', borderRadius: '6px', padding: '4px 8px', cursor: 'pointer', color: '#22c55e', fontSize: '12px', whiteSpace: 'nowrap' }}>
@@ -2365,6 +2426,30 @@ function HistorialRepartos({ colors }) {
                       <Phone size={13} />
                       {route.driver_name} {route.driver_phone}
                     </div>
+                  )}
+                  {canEditStops && routeStops.length > 0 && (
+                    <section aria-label="Ubicaciones de la ruta" style={{ marginBottom: 16 }}>
+                      {routeStops.some(mapCoordinates) && <RouteMap colors={colors} height={280}
+                        points={routeStops.map((stop, index) => ({
+                          lat: stop.lat, lng: stop.lng, label: index + 1, name: stop.customerName, address: stop.fullAddress,
+                          coverageStatus: stop.coverage?.status,
+                          editKey: reoptimizeBusy === null && editableStops.includes(stop) ? deliveryStopKey(stop) : undefined,
+                        }))}
+                        onEditLocation={key => setEditLocation({ routeId: route.id, order: editableStops.find(stop => deliveryStopKey(stop) === key) })} />}
+                      {editableStops.map(stop => (
+                        <div key={deliveryStopKey(stop)} style={{ display: 'flex', gap: 10, justifyContent: 'space-between', alignItems: 'center',
+                          padding: '8px 0', borderBottom: `1px solid ${colors.border}`, fontSize: 12 }}>
+                          <div style={{ minWidth: 0 }}>
+                            <strong style={{ color: colors.textPrimary }}>{stop.customerName || stop.orderName}</strong>
+                            <div style={{ color: colors.textMuted, overflowWrap: 'anywhere' }}>
+                              {[stop.fullAddress, stop.address2, stop.addressDescription].filter(Boolean).join(' · ') || 'Sin dirección'}
+                            </div>
+                          </div>
+                          <button type="button" disabled={reoptimizeBusy !== null} style={ui.btn(colors, 'secondary')}
+                            onClick={() => setEditLocation({ routeId: route.id, order: stop })}>Editar ubicación</button>
+                        </div>
+                      ))}
+                    </section>
                   )}
                   {/* Carga consolidada y auditoría por parada. El administrador
                       puede marcarla aquí antes de que el chofer inicie la ruta. */}
@@ -2543,6 +2628,8 @@ function HistorialRepartos({ colors }) {
           );
         })}
       </div>
+      {editLocation?.order && <DeliveryLocationDialog order={editLocation.order} routeId={editLocation.routeId} colors={colors}
+        onSaved={updated => applyRouteLocation(editLocation.routeId, updated)} onClose={() => setEditLocation(null)} />}
     </div>
   );
 }
