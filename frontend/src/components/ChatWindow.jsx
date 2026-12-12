@@ -1076,15 +1076,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     }
   };
 
-  const repeatOrder = (order, label) => {
-    const normalizeTitle = value => normalizeProductSearch(value).replace(/[·–—]|\s-\s/g, ' ').replace(/\s+/g, ' ').trim();
+  const repeatOrder = (lines, label) => {
     const quantities = new Map();
     const uncertainItems = [];
-    for (const item of order.items) {
-      const title = normalizeTitle(item.catalogTitle);
-      const matches = title ? products.filter(product => ![0, '0'].includes(product.stock) && normalizeTitle(product.title) === title) : [];
-      const product = matches.length === 1 ? matches[0]
-        : order.source === 'bot' && matches.find(candidate => String(candidate.id) === String(item.productId));
+    for (const { item, product } of lines) {
       if (!product || !item.quantity) {
         const detail = item.quantity ? ` × ${item.quantity}` : '';
         uncertainItems.push(`${item.catalogTitle || item.name}${detail} (${product ? 'revisar cantidad' : 'revisar disponibilidad en el catálogo'})`);
@@ -2380,7 +2375,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 <History size={14} aria-hidden="true" /> Compras anteriores
               </button>
             </div>
-            {showOrderPurchases ? <NewOrderPurchaseHistory phone={conversation.phone_number} onRepeat={repeatOrder} productsLoading={productsLoading} /> : <>
+            {showOrderPurchases ? <NewOrderPurchaseHistory phone={conversation.phone_number} onRepeat={repeatOrder} products={products} productsLoading={productsLoading} /> : <>
             {/* Buscador de productos */}
             <div className="new-order-search">
               <div style={{ position:'relative' }}>
