@@ -39,8 +39,10 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
         return JSON.stringify({
           schedule: options.schedule || 'Lunes a Sábado de 15:00 a 21:00',
           zone: options.deliveryZone || '',
+          cutoffTime: options.cutoffTime,
         });
       }
+      if (key === 'store_context') return options.storeContext || null;
       if (key === 'store_free_shipping') return options.freeShipping || null;
       if (key === 'payment_info') return options.paymentInfo || null;
       if (key === 'charge_settings' && options.bankDetails) {
@@ -754,4 +756,51 @@ test('el bot toma un combo de campaña, guarda las variedades y cotiza el adicio
   assert.equal(quote.subtotal, 22501);
   assert.equal(quote.items.filter(line => line.campaign_combo_group != null).length, 3);
   assert.equal(quote.items.find(line => line.campaign_combo_group == null).price, 7200);
+});
+
+test('el horario configurado manda sobre el contexto antiguo del sábado y aplica el corte inclusivo', async () => {
+  const pipeline = buildPipeline(null, 'draft', {
+    activeOrder: false,
+    deliveryEnabled: true,
+    deliveryZone: 'La Serena y Coquimbo',
+    cutoffTime: '15:00',
+    storeContext: 'Repartimos de lunes a viernes. Los sábados no entregamos.',
+    intent: 'delivery_inquiry',
+    salesAgent: { generateSalesResponse: async () => assert.fail('El horario de hoy se resuelve por configuración') },
+  });
+
+  for (const time of ['14:31:00Z', '18:00:59Z']) {
+    const result = await pipeline.processMessage(1, 71, '¿Entregan hoy?', null, { now: new Date(`2026-12-12T${time}`) });
+    assert.match(result.response, /despacho hoy en La Serena y Coquimbo hasta las 15:00 inclusive/);
+    assert.match(result.response, /sujeto a cobertura y cupo/);
+  }
+
+  const late = await pipeline.processMessage(1, 71, '¿Entregan hoy?', null, { now: new Date('2026-12-12T18:01:00Z') });
+  assert.match(late.response, /Ya cerraron los pedidos/);
+  const sunday = await pipeline.processMessage(1, 71, '¿Entregan hoy?', null, { now: new Date('2026-12-13T14:31:00Z') });
+  assert.match(sunday.response, /Hoy no hay reparto/);
+});
+
+test('corrige un cierre de despacho inventado por la IA antes de responder', async () => {
+  const pipeline = buildPipeline(null, 'draft', {
+    activeOrder: false,
+    deliveryEnabled: true,
+    deliveryZone: 'La Serena y Coquimbo',
+    cutoffTime: '15:00',
+    intent: 'delivery_inquiry',
+    salesAgent: {
+      isReadyToOrder: () => false,
+      generateSalesResponse: async (_history, _message, _products, prompt) => {
+        assert.match(prompt, /^## Regla prioritaria de despacho/);
+        return prompt.includes('Todavía se puede iniciar')
+          ? 'El despacho ya cerró. Estás fuera del rango de horario.'
+          : 'Tenemos despacho hoy.';
+      },
+    },
+  });
+
+  const result = await pipeline.processMessage(1, 71, '¿Alcanzo para el despacho?', null, { now: new Date('2026-12-12T14:38:00Z') });
+  assert.match(result.response, /despacho hoy en La Serena y Coquimbo hasta las 15:00 inclusive/);
+  const late = await pipeline.processMessage(1, 71, '¿Alcanzo para el despacho?', null, { now: new Date('2026-12-12T18:01:00Z') });
+  assert.match(late.response, /Ya cerraron los pedidos/);
 });

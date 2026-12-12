@@ -94,6 +94,36 @@ function sameDayPolicy({ now = new Date(), startedAt = null, holdUntil = null, c
   };
 }
 
+function deliveryAvailabilityReply({ policy, cutoffTime, zone = '' }) {
+  if (!policy.dispatchDay) {
+    return 'Hoy no hay reparto. Podemos preparar tu pedido para el próximo día de despacho.';
+  }
+  if (policy.needsHumanReview) {
+    return 'Como empezaste el pedido antes del cierre, el equipo puede revisar si todavía alcanza el despacho de hoy.';
+  }
+  if (!policy.canContinueSameDay) {
+    return 'Ya cerraron los pedidos para despacho hoy. Podemos prepararlo para el próximo reparto.';
+  }
+  const area = zone ? ` en ${zone}` : '';
+  return `Puedes confirmar tu pedido para despacho hoy${area} hasta las ${cutoffTime} inclusive, sujeto a cobertura y cupo. ¿Qué te gustaría pedir?`;
+}
+
+function contradictsSameDayDelivery(policy, response, message) {
+  const fold = text => String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const reply = fold(response);
+  if (!policy.canContinueSameDay) {
+    return /\b(?:(?:tenemos|hay)\s+(?:despacho|reparto|entrega)|podemos\s+(?:despachar|entregar|repartir))\s+(?:para\s+)?hoy\b/.test(reply)
+      && !/\bno\s+(?:tenemos|hay|podemos)\b/.test(reply);
+  }
+  const hasDeliveryContext = /\b(?:despacho|reparto|entrega)\b/.test(reply)
+    || /\b(?:despach\w*|repart\w*|entreg\w*|lleg\w*)\b/.test(fold(message));
+  const mentionsCoverage = /\b(?:fuera (?:del|de la|de nuestra) (?:rango de )?cobertura|fuera de (?:la |nuestra )?zona)\b/.test(reply);
+  return hasDeliveryContext && !mentionsCoverage && (
+    /\b(?:fuera del (?:rango|horario)|(?:ya )?(?:cerro|termino) (?:el |la )?(?:despacho|reparto|horario|entrega|toma de pedidos)|(?:despacho|reparto|entrega|horario)[^.!?\n]{0,35}\b(?:cerrado|cerrada|terminado|terminada))\b/.test(reply)
+    || /\b(?:hoy[^.!?\n]{0,30}\bno (?:hay|hacemos|alcanz\w*|podemos|repart\w*|despach\w*|entreg\w*)|no (?:hay|hacemos|alcanz\w*|podemos|repart\w*|despach\w*|entreg\w*)[^.!?\n]{0,35}\bhoy)\b/.test(reply)
+  );
+}
+
 function normalizedDraft(value) {
   if (value && typeof value === 'object') return value;
   try { return JSON.parse(value || '{}'); } catch { return {}; }
@@ -210,5 +240,7 @@ module.exports = {
   followUpDelayMinutes,
   buildHotFollowUpMessage,
   closingPromptSection,
+  deliveryAvailabilityReply,
+  contradictsSameDayDelivery,
   isHotClosingHour,
 };
