@@ -143,6 +143,10 @@ async function ensureWarehouseSalesSchema(client) {
           AND attname = 'warehouse_payment_receiver_id' AND NOT attisdropped) THEN
         ALTER TABLE orders ADD COLUMN IF NOT EXISTS warehouse_payment_receiver_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
       END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'orders'::regclass
+          AND attname = 'warehouse_note' AND NOT attisdropped) THEN
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS warehouse_note TEXT;
+      END IF;
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'orders'::regclass
           AND conname = 'orders_payment_method_check'
           AND pg_get_constraintdef(oid) LIKE '%tarjeta%') THEN
