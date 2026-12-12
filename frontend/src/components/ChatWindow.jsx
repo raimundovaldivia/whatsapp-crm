@@ -2429,7 +2429,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                     </div>
                     <div style={{ flex:1, minWidth:0 }}>
                       <div style={{ fontWeight:600, fontSize:'13px', color:colors.textPrimary }}>{p.title}</div>
-                      <button type="button" aria-label={`Editar ${p.title}`} disabled={creatingOrder} onClick={() => setEditingOrderProduct(p)} style={{ display:'inline-flex', alignItems:'center', gap:'4px', padding:'5px 0', background:'none', border:0, color:colors.green, cursor:'pointer', fontSize:'12px' }}><Pencil size={12} /> Editar</button>
+                      <button type="button" aria-label={`${p._specialPrice ? "Editar precio especial de" : "Editar"} ${p.title}`} disabled={creatingOrder} onClick={() => setEditingOrderProduct(p)} style={{ display:'inline-flex', alignItems:'center', gap:'4px', padding:'5px 0', background:'none', border:0, color:colors.green, cursor:'pointer', fontSize:'12px' }}><Pencil size={12} /> {p._specialPrice ? "Editar precio especial" : "Editar"}</button>
                       <div className="new-order-price">
                         <span style={{ fontSize:'12px', color:colors.green, fontWeight:700 }}>${Number(p.promotion_price ?? p.price).toLocaleString('es-CL')}</span>
                         {p.promotion_price != null && <span style={{ fontSize:'10px', color:colors.green }}>Precio promocional</span>}
