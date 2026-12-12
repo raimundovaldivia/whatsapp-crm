@@ -14,6 +14,7 @@ const db         = require('../db/database');
 const shopifyApi = require('../services/shopify-api');
 const r2         = require('../services/r2-storage');
 const manualPricing = require('../services/manual-order-pricing');
+const { getOrderProductCatalog } = require('../services/order-product-catalog');
 const { getFavoriteCounts } = require('../services/product-favorites');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
@@ -45,6 +46,36 @@ router.post('/order-quote', requireRole('owner', 'admin', 'supervisor'), async (
 });
 
 router.use(requireRole('owner', 'admin'));
+
+router.put('/order-options/:id/customer-price', async (req, res) => {
+  try {
+    const { phone, price } = req.body;
+    if (typeof phone !== 'string' || !phone.trim() || !Number.isSafeInteger(price) || price < 0) {
+      return res.status(400).json({ error: 'Ingresa un teléfono y un precio válido en pesos.' });
+    }
+
+    const pool = db.getPool();
+    const catalog = await getOrderProductCatalog(pool, req.orgId, phone, { includeSpecialPriceId: true });
+    const product = catalog.find(item => String(item.id) === req.params.id);
+    if (!product?.special_price_id) {
+      return res.status(404).json({ error: 'El precio especial ya no está disponible. Vuelve a abrir la orden.' });
+    }
+
+    const { rows: [updated] } = await pool.query(
+      `UPDATE contact_price_overrides
+          SET custom_price = $1, updated_at = NOW()
+        WHERE id = $2 AND organization_id = $3
+        RETURNING custom_price`,
+      [price, product.special_price_id, req.orgId]
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'El precio especial ya no está disponible. Vuelve a abrir la orden.' });
+    }
+    res.json({ price: updated.custom_price });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message });
+  }
+});
 
 // ── GET /api/products ──────────────────────────────────────────────
 router.get('/', async (req, res) => {
