@@ -1,6 +1,10 @@
 .payment-account__summary::-webkit-details-marker { display: none; }
 
 .payment-accounts {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: clamp(12px, 2vw, 24px);
   font-size: 15px;
   line-height: 1.4;
 }
@@ -11,6 +15,222 @@
 
 .payment-accounts button:disabled {
   opacity: .6;
+}
+
+.payment-accounts__overview {
+  container: accounts-overview / inline-size;
+  display: grid;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.payment-accounts__header,
+.payment-accounts__period,
+.payment-accounts__collection,
+.payment-accounts__collection-title,
+.payment-accounts__collection-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.payment-accounts__header,
+.payment-accounts__collection {
+  justify-content: space-between;
+}
+
+.payment-accounts__header h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: 700;
+  letter-spacing: -.025em;
+}
+
+.payment-accounts__header h1 svg {
+  color: var(--accounts-accent);
+}
+
+.payment-accounts__period {
+  min-width: 0;
+  gap: 8px;
+}
+
+.payment-accounts__period :is(input, select, button),
+.payment-accounts__field :is(input, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 40px;
+  color: inherit;
+  background: var(--accounts-panel);
+  border: 1px solid var(--accounts-border);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
+.payment-accounts__period button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.payment-accounts__overview :is(button, input, select, summary):focus-visible {
+  outline: 2px solid var(--accounts-accent);
+  outline-offset: 2px;
+}
+
+.payment-accounts__stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.payment-accounts__stat {
+  min-width: 0;
+  padding: 12px;
+  background: var(--accounts-panel);
+  border: 1px solid var(--accounts-border);
+  border-radius: 10px;
+}
+
+.payment-accounts__stat--receivable {
+  color: var(--accounts-receivable);
+  background: color-mix(in srgb, var(--accounts-receivable) 8%, var(--accounts-panel));
+  border-color: color-mix(in srgb, var(--accounts-receivable) 45%, var(--accounts-border));
+}
+
+.payment-accounts__stat-label {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.payment-accounts__stat-value {
+  display: block;
+  margin-block: 4px 3px;
+  font-size: clamp(18px, 6cqi, 27px);
+  line-height: 1.2;
+  letter-spacing: -.025em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.payment-accounts__stat-caption,
+.payment-accounts__notes,
+.payment-accounts__collection {
+  color: var(--accounts-secondary);
+  font-size: 13px;
+}
+
+.payment-accounts__collection {
+  padding: 9px 12px;
+  background: var(--accounts-panel);
+  border: 1px solid var(--accounts-border);
+  border-radius: 8px;
+}
+
+.payment-accounts__collection-title {
+  gap: 6px 8px;
+}
+
+.payment-accounts__collection-error {
+  padding: 3px 8px;
+  color: var(--accounts-error);
+  background: color-mix(in srgb, var(--accounts-error) 12%, transparent);
+  border-radius: 6px;
+}
+
+.payment-accounts__notes summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.payment-accounts__notes p {
+  margin: 6px 0 0;
+}
+
+.payment-accounts__filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--accounts-border);
+}
+
+.payment-accounts__field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.payment-accounts__field > span:first-child {
+  color: var(--accounts-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.payment-accounts__search {
+  grid-column: 1 / -1;
+}
+
+.payment-accounts__search-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.payment-accounts__search-input svg {
+  position: absolute;
+  inset-inline-start: 10px;
+  color: var(--accounts-secondary);
+  pointer-events: none;
+}
+
+.payment-accounts__search-input input {
+  width: 100%;
+  padding-inline-start: 34px;
+}
+
+.payment-accounts__debt-filter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  cursor: pointer;
+}
+
+.payment-accounts__debt-filter input {
+  margin: 0;
+  accent-color: var(--accounts-accent);
+}
+
+@container accounts-overview (width >= 550px) {
+  .payment-accounts__stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container accounts-overview (width >= 880px) {
+  .payment-accounts__filters {
+    grid-template-columns: minmax(220px, 2fr) repeat(3, minmax(140px, 1fr)) auto;
+  }
+
+  .payment-accounts__search {
+    grid-column: auto;
+  }
+}
+
+@container accounts-overview (width >= 1120px) {
+  .payment-accounts__stats {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }
 
 .payment-accounts__name {
@@ -107,21 +327,6 @@
 }
 
 @media (max-width: 760px) {
-  .payment-accounts {
-    padding: 12px !important;
-  }
-
-  .payment-accounts__toolbar > * {
-    margin-left: 0 !important;
-  }
-
-  .payment-accounts__search {
-    box-sizing: border-box;
-    flex-basis: 100% !important;
-    min-width: 0 !important;
-    width: 100%;
-  }
-
   .payment-account__summary {
     grid-template-columns: minmax(0, 1fr) minmax(105px, auto) 18px !important;
     gap: 8px !important;
