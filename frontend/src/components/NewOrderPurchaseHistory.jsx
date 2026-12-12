@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { RotateCcw } from 'lucide-react';
 import { ordersAPI } from '../utils/api.js';
 import { crmOrderLabel } from '../utils/order-reference.js';
 
@@ -13,8 +14,14 @@ function historicalItems(raw) {
   if (!Array.isArray(items)) return [];
   return items.flatMap(item => {
     const name = String(item?.name || item?.title || item?.product_name || '').trim();
+    const variant = String(item?.variantTitle || item?.variant_title || '').trim();
     const quantity = Number(item?.quantity);
-    return name ? [{ name, quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : null }] : [];
+    return [{
+      name: name || 'Producto sin nombre',
+      catalogTitle: name && variant && variant.toLowerCase() !== 'default title' ? `${name} ${variant}` : name,
+      productId: item?.product_id ?? item?.productId,
+      quantity: Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null,
+    }];
   });
 }
 
@@ -29,7 +36,7 @@ function recentOrders(history) {
   }).sort((first, second) => second.timestamp - first.timestamp);
 }
 
-export default function NewOrderPurchaseHistory({ phone }) {
+export default function NewOrderPurchaseHistory({ phone, onRepeat, productsLoading }) {
   const [result, setResult] = useState(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -57,18 +64,25 @@ export default function NewOrderPurchaseHistory({ phone }) {
   if (!result.orders.length) return <p className="new-order-message">No hay compras anteriores con productos registrados.</p>;
 
   return <ul className="new-order-history" aria-label="Productos de compras anteriores">
-    {result.orders.map((order, index) => (
-      <li key={`${order.source}-${order.id || order.shopify_order_id || index}`}>
-        <div className="new-order-history-order">
-          <strong>{order.source === 'bot' ? crmOrderLabel(order.id) : order.shopify_name || `#${order.id}`}</strong>
-          {order.timestamp > 0 && <time dateTime={order.date}>{orderDate.format(order.timestamp)}</time>}
-        </div>
-        <ul className="new-order-history-items">
-          {order.items.map((item, line) => (
-            <li key={line}><span>{item.name}</span>{item.quantity !== null && <span>× {item.quantity}</span>}</li>
-          ))}
-        </ul>
-      </li>
-    ))}
+    {result.orders.map((order, index) => {
+      const label = order.source === 'bot' ? crmOrderLabel(order.id) : order.shopify_name || `#${order.id}`;
+      return (
+        <li key={`${order.source}-${order.id || order.shopify_order_id || index}`}>
+          <div className="new-order-history-order">
+            <strong>{label}</strong>
+            {order.timestamp > 0 && <time dateTime={order.date}>{orderDate.format(order.timestamp)}</time>}
+          </div>
+          <ul className="new-order-history-items">
+            {order.items.map((item, line) => (
+              <li key={line}><span>{item.name}</span>{item.quantity !== null && <span>× {item.quantity}</span>}</li>
+            ))}
+          </ul>
+          <button type="button" className="new-order-prepare new-order-repeat" disabled={productsLoading}
+            aria-label={`Repetir orden ${label}`} onClick={() => onRepeat(order, label)}>
+            <RotateCcw size={14} aria-hidden="true" /> Repetir orden
+          </button>
+        </li>
+      );
+    })}
   </ul>;
 }

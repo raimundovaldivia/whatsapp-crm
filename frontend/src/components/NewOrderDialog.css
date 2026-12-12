@@ -150,6 +150,7 @@
 .new-order-history-items { display: grid; gap: 6px; margin: 8px 0 0; padding: 8px 0 0; list-style: none; border-top: 1px solid var(--order-line); }
 .new-order-history-items li { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
 .new-order-history-items li span + span { flex: none; color: var(--order-muted); font-variant-numeric: tabular-nums; }
+.new-order-repeat { margin-top: 8px; min-height: 36px; padding: 6px 10px; }
 .new-order-history-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--order-error); font-size: 13px; }
 .new-order-product-list { display: grid; gap: 6px; }
 .new-order-product {
