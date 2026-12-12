@@ -9,6 +9,7 @@ import { collectionOrders, groupByDeliveryRoute } from '../utils/account-collect
 
 const CLP = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
 const todayMonth = () => new Date().toLocaleDateString('en-CA', { year:'numeric', month:'2-digit', timeZone:'America/Santiago' }).slice(0, 7);
+const monthLabel = new Intl.DateTimeFormat('es-CL', { month: 'long', timeZone: 'UTC' });
 const fmtDate = value => value ? new Date(value).toLocaleDateString('es-CL', { day:'2-digit', month:'short', year:'numeric', timeZone:'America/Santiago' }) : '—';
 const orderKey = order => `${order.source}:${order.id}`;
 const reminderCount = order => Number(order.charge_request_count) || 0;
@@ -468,8 +469,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
 
         {data?.summary && <div className="payment-accounts__stats" role="group" aria-label="Resumen del período">
           {card('Por cobrar al cierre', CLP(data.summary.receivable), `${data.summary.debtors} cuentas con deuda`, true)}
-          {card('Total pedidos del mes', CLP(data.summary.order_total), `${data.summary.orders} pedidos creados`)}
-          {card('Pedidos entregados', CLP(data.summary.charges), `${data.summary.charged_orders} pedidos cargados`)}
+          {card(`Pedidos creados en ${monthLabel.format(new Date(`${data.month || month}-01`))}`, CLP(data.summary.order_total), `${data.summary.orders} pedidos`)}
           {card('Efectivo recibido', CLP(data.summary.cash_payments), 'Registrado al entregar')}
           {card('Transferencias respaldadas', CLP(data.summary.transfer_payments), 'Voucher, cartola o ambos')}
           {card('Cuentas activas', data.summary.customers, 'Personas y empresas')}
