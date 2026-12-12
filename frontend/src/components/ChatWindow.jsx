@@ -826,7 +826,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       setError(null);
       if (inputRef.current) await onAlternateConversationStarted?.(result.data);
     } catch (err) {
-      setAlternateError(err.response?.data?.error || err.message || 'No se pudo enviar por el canal alternativo.');
+      setAlternateError(err.response?.data?.message || err.response?.data?.error || 'No se pudo confirmar el envío por el canal alternativo.');
     } finally {
       drafts.setSending(conversation.id, false);
     }
@@ -866,7 +866,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             ? serverMessage
             : (typeof serverError === 'string' && !/^ERR_/i.test(serverError)
                 ? serverError
-                : 'Error enviando el mensaje. Intenta de nuevo.')
+                : 'No se pudo confirmar el envío. Revisa el chat antes de reenviar.')
         );
       }
     } finally {
