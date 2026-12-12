@@ -518,6 +518,10 @@ function NuevoReparto({ colors }) {
   }
 
   const selectedOrders = orders.filter(o => selected.has(`${o.source}_${o.id}`));
+  const pendingLoad = summarizeRouteLoad(orders);
+  const selectedLoad = selectedOrders.length === orders.length
+    ? pendingLoad
+    : summarizeRouteLoad(selectedOrders);
   const outsideOrders = orders.filter(o => o.coverage?.status === 'outside');
   const reviewOrders = orders.filter(o => ['outside', 'unlocated'].includes(o.coverage?.status));
   const selectedForReview = reviewOrders.filter(o => selected.has(`${o.source}_${o.id}`)).length;
@@ -737,6 +741,27 @@ function NuevoReparto({ colors }) {
             {selectedOrders.length} seleccionados
           </span>
         </div>
+
+        {!loadingOrders && orders.length > 0 && (
+          <div aria-live="polite" style={{ padding: '9px 16px', borderBottom: `1px solid ${colors.border}`, fontSize: '12px', display: 'grid', gap: '5px' }}>
+            {[
+              { label: 'Total pendiente', load: pendingLoad, color: colors.textPrimary },
+              { label: 'Para despachar', load: selectedLoad, color: colors.green },
+            ].map(({ label, load, color }) => (
+              <div key={label}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '2px 8px', color }}>
+                  <span>{label}</span>
+                  <strong>{fmt(load.totalAmount)} · {loadNumber(load.totalEggs)} huevos{load.unknownEggPackages > 0 ? ' contabilizados' : ''}</strong>
+                </div>
+                {load.unknownEggPackages > 0 && (
+                  <div style={{ color: colors.textSecondary, fontSize: '11px', marginTop: '2px' }}>
+                    Envases de huevos con formato por confirmar ({loadNumber(load.unknownEggPackages)})
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
 
         <div style={{ padding: '8px 16px', color: colors.textMuted, fontSize: '11px', borderBottom: `1px solid ${colors.border}` }}>
           Pedidos nuevos del bot, pedidos marcados Por despachar y reintentos pendientes. Los pedidos nuevos con fecha futura aparecen el día programado.
