@@ -78,6 +78,9 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
   for (const receiverId of [undefined, 18, 19, 20, '17']) {
     assert.equal((await submit({ paymentMethod: 'efectivo', receiverId })).code, 400);
   }
+  for (const warehouseNote of [42, 'x'.repeat(1001)]) {
+    assert.equal((await submit({ paymentMethod: 'efectivo', warehouseNote })).code, 400);
+  }
   assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM orders')).rows[0].count, 1);
 
   for (const paymentMethod of ['tarjeta', 'efectivo']) {
@@ -91,6 +94,7 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
     assert.equal(order.warehouse_sale, true);
     assert.equal(order.payment_method, paymentMethod);
     assert.equal(order.warehouse_payment_receiver_id, 17);
+    assert.equal(order.warehouse_note, null);
     assert.equal(Number(order.payment_cash_amount), paymentMethod === 'efectivo' ? 10000 : 0);
     assert.equal(Number(order.payment_transfer_amount), 0);
     assert.equal(order.payment_record_source, 'warehouse');
@@ -98,11 +102,12 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
     assert.equal(+order.delivered_at, +order.payment_marked_at);
   }
   assert.equal((await submit({ phone: '987654321', paymentMethod: 'efectivo', receiverId: 18 }, 8)).code, 201);
-  const withoutPhone = await submit({ customerName: '  ', paymentMethod: 'tarjeta' });
+  const withoutPhone = await submit({ customerName: '  ', paymentMethod: 'tarjeta', warehouseNote: '  Retir√≥ en bodega\nPidi√≥ bolsa.  ' });
   assert.equal(withoutPhone.code, 201);
   assert.equal(withoutPhone.body.order.customer_name, null);
   assert.equal(withoutPhone.body.order.customer_phone, null);
   assert.equal(withoutPhone.body.order.warehouse_payment_receiver_id, 17);
+  assert.equal(withoutPhone.body.order.warehouse_note, 'Retir√≥ en bodega\nPidi√≥ bolsa.');
   assert.equal(withoutPhone.body.order.status, 'paid');
   assert.ok(withoutPhone.body.order.delivered_at);
   assert.equal((await submit({ saleType: 'delivery', customerName: undefined })).code, 400);
