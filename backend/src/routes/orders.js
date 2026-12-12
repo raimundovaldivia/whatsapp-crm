@@ -75,7 +75,7 @@ router.patch('/delivery-zone', async (req, res) => {
  */
 router.post('/', async (req, res) => {
   try {
-    const { customerName, phone, address, city, items, status, saleType, paymentMethod, receiverId } = req.body;
+    const { customerName, phone, address, city, items, status, saleType, paymentMethod, receiverId, warehouseNote } = req.body;
     const warehouseSale = saleType === 'warehouse';
     if (saleType != null && !['delivery', 'warehouse'].includes(saleType)) {
       return res.status(400).json({ error: 'Tipo de pedido inválido' });
@@ -91,6 +91,9 @@ router.post('/', async (req, res) => {
       }
       if (!Number.isInteger(receiverId) || receiverId <= 0 || receiverId > 2147483647) {
         return res.status(400).json({ error: 'Selecciona al despachador que recibió el pago' });
+      }
+      if (warehouseNote != null && (typeof warehouseNote !== 'string' || warehouseNote.length > 1000)) {
+        return res.status(400).json({ error: 'La nota interna debe ser un texto de hasta 1000 caracteres' });
       }
     }
     if (customerName != null && typeof customerName !== 'string') {
@@ -139,17 +142,18 @@ router.post('/', async (req, res) => {
       `INSERT INTO orders
          (organization_id, customer_name, customer_phone, shipping_address, items, total_price, status,
           warehouse_sale, payment_method, payment_cash_amount, payment_transfer_amount, payment_record_source,
-          delivered_at, payment_marked_at, created_at, warehouse_payment_receiver_id)
+          delivered_at, payment_marked_at, created_at, warehouse_payment_receiver_id, warehouse_note)
        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
                CASE WHEN $8 THEN 'warehouse' END,
-               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW(), receiver.id
+               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW(), receiver.id, $13
        FROM (SELECT 1) AS sale
        LEFT JOIN users AS receiver ON receiver.id = $12 AND receiver.organization_id = $1
          AND receiver.role IN ('repartidor', 'coordinador') AND receiver.merged_into_user_id IS NULL
        WHERE NOT $8 OR receiver.id IS NOT NULL
        RETURNING *`,
       [req.orgId, warehouseSale ? submittedName : customerName, customerPhone || null, shippingJson, itemsJson, String(total),
-        orderStatus, warehouseSale, method, cash, transfer, warehouseSale ? receiverId : null]
+        orderStatus, warehouseSale, method, cash, transfer, warehouseSale ? receiverId : null,
+        warehouseSale ? (warehouseNote?.trim() || null) : null]
     ));
     if (!rows[0]) return res.status(400).json({ error: 'El despachador seleccionado no está disponible en esta tienda' });
     res.status(201).json({ order: rows[0] });
