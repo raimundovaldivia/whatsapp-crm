@@ -25,7 +25,7 @@ function safeFileName(value, mimeType) {
   return clean || fallback;
 }
 
-function decodePayload({ data, mimeType, fileName, caption }) {
+function decodePayload({ data, mimeType, fileName, caption, type }) {
   const mime = String(mimeType || '').toLowerCase().split(';')[0].trim();
   if (!ALLOWED_MIME_TYPES.has(mime)) {
     const error = new Error('Formato no permitido. Usa JPG, PNG, WEBP, MP4, PDF, Word, Excel, CSV o TXT.');
@@ -42,21 +42,53 @@ function decodePayload({ data, mimeType, fileName, caption }) {
   if (buffer.length > MAX_MEDIA_BYTES) {
     const error = new Error('El archivo supera el máximo de 6 MB'); error.status = 413; error.code = 'FILE_TOO_LARGE'; throw error;
   }
-  const type = mime === 'video/mp4' ? 'video' : mime.startsWith('image/') ? 'image' : 'document';
+  const isSticker = type === 'sticker';
+  if (isSticker && (mime !== 'image/webp' || buffer.length < 16
+      || buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WEBP')) {
+    const error = new Error('Selecciona un sticker en formato WebP.');
+    error.status = 400;
+    throw error;
+  }
   return {
     buffer,
     mimeType: mime,
     fileName: safeFileName(fileName, mime),
-    caption: String(caption || '').trim().slice(0, 1000),
-    type,
+    caption: isSticker ? '' : String(caption || '').trim().slice(0, 1000),
+    type: isSticker ? 'sticker' : mime === 'video/mp4' ? 'video' : mime.startsWith('image/') ? 'image' : 'document',
   };
 }
 
 async function send({ orgId, conversation, payload, config, sentBy = 'human', agentType = null }) {
+  if (payload.type === 'sticker' && (config?.provider !== 'evolution'
+      || String(conversation.whatsapp_channel_id) !== String(config.id))) {
+    const error = new Error('El chat debe tener su propio número de Evolution para enviar stickers.');
+    error.status = 400;
+    throw error;
+  }
+  if (payload.type === 'sticker' && payload.stickerId != null) {
+    if (!/^[1-9]\d{0,9}$/.test(String(payload.stickerId)) || Number(payload.stickerId) > 2147483647) {
+      const error = new Error('Identificador de sticker inválido.');
+      error.status = 400;
+      throw error;
+    }
+    const { rows: [sticker] } = await db.getPool().query(
+      `SELECT b.data FROM message_media_blobs b
+       JOIN messages m ON m.id = b.message_id
+       WHERE b.organization_id = $1 AND b.message_id = $2
+         AND m.type = 'sticker' AND m.direction = 'outbound'`,
+      [orgId, payload.stickerId],
+    );
+    if (!sticker) {
+      const error = new Error('El sticker guardado ya no está disponible.');
+      error.status = 404;
+      throw error;
+    }
+    payload = { type: 'sticker', data: sticker.data.toString('base64'), mimeType: 'image/webp', fileName: 'sticker.webp' };
+  }
   const media = decodePayload(payload);
   const directUpload = ['kapso', 'meta', 'evolution'].includes(String(config?.provider || 'meta').toLowerCase());
   let mediaUrl = null;
-  if (r2.isConfigured()) {
+  if (media.type !== 'sticker' && r2.isConfigured()) {
     try {
       mediaUrl = await r2.uploadBuffer(media.buffer, media.fileName, media.mimeType, `chat/${orgId}`);
     } catch (err) {
@@ -74,7 +106,7 @@ async function send({ orgId, conversation, payload, config, sentBy = 'human', ag
   const mediaReference = mediaUrl || result?.uploadedMediaId;
   if (!mediaReference) throw new Error('No se pudo registrar el archivo enviado');
   if (!mediaUrl) mediaCache.set(`${orgId}:${mediaReference}`, media.buffer, media.mimeType);
-  const content = media.type === 'image'
+  const content = media.type === 'sticker' ? '[Sticker]' : media.type === 'image'
     ? (media.caption || '📷 Foto')
     : media.type === 'video'
       ? (media.caption || '🎥 [Video]')

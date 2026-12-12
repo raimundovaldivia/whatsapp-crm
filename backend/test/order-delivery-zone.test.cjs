@@ -51,7 +51,10 @@ test('assigns historical Resel and Shopify orders and persists organization-scop
       INSERT INTO orders(id,organization_id,customer_name,shipping_address,items)
         VALUES(1,1,'Cliente','{"address1":"Casa 3, La Florida","city":"La Serena"}','[]'),
               (2,1,'Cliente nuevo','{"address1":"Calle Los Copihues 20","city":"Coquimbo"}','[]'),
-              (3,2,'Cliente otra tienda','{"address1":"Calle Los Copihues 20","city":"Coquimbo"}','[]');
+              (3,2,'Cliente otra tienda','{"address1":"Calle Los Copihues 20","city":"Coquimbo"}','[]'),
+              (4,1,'Entrega histórica','{"address1":"Avenida Prueba 15, Puertas del Mar","city":"La Serena"}','[]'),
+              (5,1,'Misma dirección','{"address1":"Av. Prueba 15","city":"La Serena"}','[]');
+      UPDATE orders SET status = 'entregado' WHERE id = 4;
       INSERT INTO shopify_orders(id,organization_id,shopify_order_id,raw_json)
         VALUES(1,1,'123','{"shippingAddress":{"address1":"Calle Los Copihues 20","address2":"Tierras Blancas","city":"Coquimbo"}}');
     `);
@@ -68,6 +71,7 @@ test('assigns historical Resel and Shopify orders and persists organization-scop
     const botOrder = async () => (await request('get', '/')).body.data.find(row => row.id === 1);
     const shopifyOrder = async () => (await request('get', '/shopify')).body.orders[0];
     assert.equal((await botOrder()).delivery_zone.name, 'La Florida');
+    assert.equal((await request('get', '/')).body.data.find(row => row.id === 5).delivery_zone.name, 'Puertas del Mar');
     assert.equal((await shopifyOrder()).delivery_zone.name, 'Tierras Blancas');
     const override = { id: 1, source: 'shopify', zoneId: 'coquimbo:sindempart' };
     assert.equal((await request('patch', '/delivery-zone', override, 2)).code, 404);

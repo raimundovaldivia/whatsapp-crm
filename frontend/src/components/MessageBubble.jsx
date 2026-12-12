@@ -8,7 +8,7 @@ import { authSession } from '../utils/browser-session.js';
 /** URL autenticada para media (imagen/audio) — requiere _token en query param.
  *  El mediaId puede ser un WhatsApp media ID o una URL directa de Kapso.
  *  Se codifica en base64url para que sea seguro en el path. */
-function mediaUrl(mediaId) {
+export function mediaUrl(mediaId) {
   if (!mediaId) return '';
   const token = authSession.token || '';
   // Base64url encode: permite embeber cualquier string (incluyendo URLs) sin romper el routing
@@ -163,7 +163,12 @@ export default function MessageBubble({ message, conversation, onReact }) {
           minWidth: templateData ? '200px' : undefined,
         }}>
 
-          {message.type === 'image' && message.media_id && message.content !== '📸 [Comprobante de pago]' ? (
+          {message.type === 'sticker' ? (
+            message.media_id && !mediaFailed
+              ? <img src={mediaUrl(message.media_id)} alt="Sticker de WhatsApp" loading="lazy"
+                  onError={() => setMediaFailed(true)} style={{ display:'block', width:'128px', height:'128px', objectFit:'contain' }} />
+              : <span>Sticker no disponible</span>
+          ) : message.type === 'image' && message.media_id && message.content !== '📸 [Comprobante de pago]' ? (
             /* ── Imagen real ── */
             <div style={{ padding: '4px 4px 0' }}>
               {mediaFailed ? (

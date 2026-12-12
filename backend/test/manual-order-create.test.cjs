@@ -36,6 +36,9 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
   const db = new PGlite();
   t.after(() => db.close());
   await db.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, organization_id INTEGER, role TEXT, merged_into_user_id INTEGER);
+    INSERT INTO users VALUES (17, 7, 'repartidor', NULL), (18, 8, 'coordinador', NULL),
+      (19, 7, 'admin', NULL), (20, 7, 'repartidor', 17);
     CREATE TABLE orders (
       id SERIAL PRIMARY KEY, organization_id INTEGER, customer_name TEXT, customer_phone TEXT,
       shipping_address TEXT, items TEXT, total_price TEXT, status TEXT, created_at TIMESTAMP,
@@ -58,7 +61,7 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
     '../services/customer-identity': require('../src/services/customer-identity'),
   });
   const payload = {
-    customerName: '  Cliente de prueba  ', saleType: 'warehouse',
+    customerName: '  Cliente de prueba  ', saleType: 'warehouse', receiverId: 17,
     items: [{ name: 'Maple', price: 5000, quantity: 2 }],
     address: 'Direcci√≥n anterior', status: 'por_despachar',
   };
@@ -72,6 +75,9 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
   for (const paymentMethod of [undefined, 'transferencia']) {
     assert.equal((await submit({ phone: '987654321', paymentMethod })).code, 400);
   }
+  for (const receiverId of [undefined, 18, 19, 20, '17']) {
+    assert.equal((await submit({ paymentMethod: 'efectivo', receiverId })).code, 400);
+  }
   assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM orders')).rows[0].count, 1);
 
   for (const paymentMethod of ['tarjeta', 'efectivo']) {
@@ -84,18 +90,22 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
     assert.equal(order.status, 'paid');
     assert.equal(order.warehouse_sale, true);
     assert.equal(order.payment_method, paymentMethod);
+    assert.equal(order.warehouse_payment_receiver_id, 17);
     assert.equal(Number(order.payment_cash_amount), paymentMethod === 'efectivo' ? 10000 : 0);
     assert.equal(Number(order.payment_transfer_amount), 0);
     assert.equal(order.payment_record_source, 'warehouse');
     assert.ok(order.delivered_at);
     assert.equal(+order.delivered_at, +order.payment_marked_at);
   }
-  assert.equal((await submit({ phone: '987654321', paymentMethod: 'efectivo' }, 8)).code, 201);
-  const withoutPhone = await submit({ paymentMethod: 'tarjeta' });
+  assert.equal((await submit({ phone: '987654321', paymentMethod: 'efectivo', receiverId: 18 }, 8)).code, 201);
+  const withoutPhone = await submit({ customerName: '  ', paymentMethod: 'tarjeta' });
   assert.equal(withoutPhone.code, 201);
+  assert.equal(withoutPhone.body.order.customer_name, null);
   assert.equal(withoutPhone.body.order.customer_phone, null);
+  assert.equal(withoutPhone.body.order.warehouse_payment_receiver_id, 17);
   assert.equal(withoutPhone.body.order.status, 'paid');
   assert.ok(withoutPhone.body.order.delivered_at);
+  assert.equal((await submit({ saleType: 'delivery', customerName: undefined })).code, 400);
   const summary = response();
   await handler(router, 'get', '/stats')({ orgId: 7 }, summary);
   assert.equal(summary.body.data.ventasTotal, 34000);

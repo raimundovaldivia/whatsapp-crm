@@ -474,6 +474,29 @@ router.delete('/:id/messages/:messageId/queue', requireRole('owner', 'admin', 's
   } catch { res.status(500).json({ error: 'No se pudo cancelar el mensaje' }); }
 });
 
+router.get('/stickers', async (req, res) => {
+  try {
+    const { rows } = await db.getPool().query(
+      `SELECT id, media_id FROM (
+        SELECT DISTINCT ON (digest) id, media_id
+        FROM (
+          SELECT m.id, m.media_id, md5(b.data) AS digest
+          FROM message_media_blobs b JOIN messages m ON m.id = b.message_id
+          WHERE b.organization_id = $1 AND m.type = 'sticker'
+            AND m.direction = 'outbound' AND m.media_id IS NOT NULL
+          ORDER BY m.id DESC LIMIT 100
+        ) AS recent
+        ORDER BY digest, id DESC
+      ) AS unique_stickers ORDER BY id DESC LIMIT 24`,
+      [req.orgId],
+    );
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    console.error('[Conv] Error cargando stickers:', err.message);
+    res.status(500).json({ success: false, error: 'No se pudieron cargar los stickers.' });
+  }
+});
+
 /** POST /api/conversations/:id/media — foto, video o documento desde el CRM. */
 router.post('/:id/media', async (req, res) => {
   try {
@@ -1722,7 +1745,7 @@ router.get('/media/:mediaRef', async (req, res) => {
     else if (cached) ({ data, contentType } = cached);
     else if (ref.startsWith('resel-history:')) return res.status(404).json({ error: 'Media no disponible' });
     else if (ref.startsWith('evolution:')) {
-      ({ data, contentType } = await require('../services/evolution-whatsapp').downloadMediaReference(req.orgId, ref));
+      ({ data, contentType } = await require('../services/evolution-whatsapp').downloadMediaReference(req.orgId, ref, rows[0].type === 'sticker' ? 'image/webp' : undefined));
       mediaCache.set(cacheKey, data, contentType);
       await db.saveMessageMediaBlob(req.orgId, rows[0].id, data, contentType).catch(() => {});
     } else {

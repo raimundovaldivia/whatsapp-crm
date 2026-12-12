@@ -43,8 +43,8 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
       ['Diferencia', values.counted === '' ? 'Sin contar' : difference],
       ['Entregas con pago por revisar', report.unresolved.length], [],
       ['Resumen por repartidor'],
-      ['Repartidor', 'Despachos entregados', 'Cobros en efectivo', 'Efectivo cobrado', 'Gastos', 'Cambios/devoluciones', 'Efectivo esperado', 'Pagos por revisar'],
-      ...(report.byDriver || []).map(row => [row.driver, row.deliveries, row.cashDeliveries, row.cash, row.expenses, row.adjustments || 0, row.expectedCash, row.unresolved]),
+      ['Repartidor', 'Despachos entregados', 'Despachos en efectivo', 'Ventas en bodega en efectivo', 'Efectivo cobrado', 'Gastos', 'Cambios/devoluciones', 'Efectivo esperado', 'Pagos por revisar'],
+      ...(report.byDriver || []).map(row => [row.driver, row.deliveries, row.cashDeliveries, row.warehouseCashSales || 0, row.cash, row.expenses, row.adjustments || 0, row.expectedCash, row.unresolved]),
       [],
       ['Día', 'Efectivo cobrado', 'Gastos rendidos', 'Cambios/devoluciones', 'Diferencia antes de ajustes'],
       ...report.byDay.map(row => [row.day, row.cash, row.expenses, row.adjustments || 0, row.cash + (row.adjustments || 0) - row.expenses]),
@@ -77,7 +77,7 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
     {error && <p role="alert" style={{ color: colors.red }}>{error}</p>}
     {loading && <p>Cargando caja…</p>}
     {report && <>
-      <p style={{ color: colors.textSecondary, fontSize: 12 }}>Período aplicado: {range.from} a {range.to}. Solo cobros de entregas registradas; las transferencias no suman efectivo.</p>
+      <p style={{ color: colors.textSecondary, fontSize: 12 }}>Período del {range.from} al {range.to}. Incluye efectivo cobrado en despachos y ventas en bodega asignadas a un despachador.</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 }}>
         {card('Efectivo cobrado', report.cash, colors.green)}
         {card(`Gastos rendidos (${report.expenseCount})`, report.expenses)}
@@ -89,12 +89,12 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
       {report.receipts.some(row => row.approximateDate) && <p style={{ color: colors.textSecondary, fontSize: 12 }}>Algunas entregas antiguas usan la fecha de cierre de la ruta porque no tienen hora de entrega registrada.</p>}
       <div style={{ ...box, marginTop: 14, overflowX: 'auto' }}>
         <h4 style={{ margin: '0 0 4px' }}>Efectivo esperado por repartidor</h4>
-        <p style={{ color: colors.textSecondary, fontSize: 12, marginTop: 0 }}>Calculado solo con despachos marcados como entregados: efectivo cobrado + cambios/devoluciones − gastos rendidos.</p>
+        <p style={{ color: colors.textSecondary, fontSize: 12, marginTop: 0 }}>Efectivo cobrado en despachos y bodega, más los ajustes y menos los gastos rendidos.</p>
         {!(report.byDriver || []).length ? <p>No hay actividad de repartidores en este período.</p> : <table style={{ width: '100%', textAlign: 'right', borderCollapse: 'collapse', fontSize: 13 }}>
-          <thead><tr><th style={{ textAlign: 'left' }}>Repartidor</th><th>Despachos</th><th>Con efectivo</th><th>Efectivo cobrado</th><th>Gastos</th><th>Ajustes</th><th>Debe tener</th><th>Por revisar</th></tr></thead>
+          <thead><tr><th style={{ textAlign: 'left' }}>Repartidor</th><th>Despachos</th><th>Despachos en efectivo</th><th>Bodega en efectivo</th><th>Efectivo cobrado</th><th>Gastos</th><th>Ajustes</th><th>Debe tener</th><th>Por revisar</th></tr></thead>
           <tbody>{report.byDriver.map(row => <tr key={row.key}>
             <td style={{ textAlign: 'left', padding: '11px 0', fontWeight: 700 }}>{row.driver}</td>
-            <td>{row.deliveries}</td><td>{row.cashDeliveries}</td><td>{clp(row.cash)}</td><td>{clp(row.expenses)}</td><td>{clp(row.adjustments || 0)}</td>
+            <td>{row.deliveries}</td><td>{row.cashDeliveries}</td><td>{row.warehouseCashSales || 0}</td><td>{clp(row.cash)}</td><td>{clp(row.expenses)}</td><td>{clp(row.adjustments || 0)}</td>
             <td style={{ color: row.expectedCash >= 0 ? colors.green : colors.red, fontWeight: 800 }}>{clp(row.expectedCash)}</td>
             <td style={{ color: row.unresolved ? colors.yellow : colors.textSecondary }}>{row.unresolved || '—'}</td>
           </tr>)}</tbody>

@@ -157,3 +157,66 @@ test('a route from another organization cannot be inspected or reoptimized', asy
     await f.engine.close();
   }
 });
+
+test('saving a draft stop pin automatically reoptimizes using the saved point', async () => {
+  const f = await fixture();
+  try {
+    const address = { address: 'Dirección de prueba 2', city: 'La Serena', address2: 'Casa 4' };
+    await f.query("UPDATE delivery_routes SET status = 'draft', stop_statuses = '{}'::jsonb WHERE id = 41");
+    await f.query("INSERT INTO conversations(id, organization_id, phone_number) VALUES (20, 1, '56900000000')");
+    await f.query("INSERT INTO orders(id, conversation_id, organization_id, items, shipping_address) VALUES (2, 20, 1, '[]', $1)",
+      [JSON.stringify(address)]);
+
+    const update = handler(f.router, 'patch', '/routes/41/stops/address');
+    const req = { params: { id: '41' }, orgId: 1, userId: 1, body: { stopKey: 'bot_2', coordinates: '-29.93, -71.27' } };
+    const driver = response();
+    await update({ ...req, role: 'repartidor' }, driver);
+    assert.equal(driver.code, 409, JSON.stringify(driver.body));
+
+    const owner = response();
+    await update({ ...req, role: 'owner' }, owner);
+    assert.equal(owner.code, 200, JSON.stringify(owner.body));
+    assert.equal(owner.body.stop.fullAddress, 'Dirección de prueba 2, La Serena');
+    const point = { lat: -29.93, lng: -71.27 };
+    const order = (await f.query('SELECT shipping_address, manual_delivery_point FROM orders WHERE id = 2')).rows[0];
+    assert.deepEqual(JSON.parse(order.shipping_address), address);
+    assert.deepEqual(order.manual_delivery_point, point);
+    const saved = (await f.query('SELECT orders, optimized_route, maps_url FROM delivery_routes WHERE id = 41')).rows[0];
+    assert.match(saved.maps_url, /-29\.93%2C-71\.27/);
+    assert.equal(owner.body.optimization.optimized, true);
+    assert.equal(owner.body.optimization.route.maps_url, saved.maps_url);
+    for (const stops of [saved.orders, saved.optimized_route]) {
+      const stop = stops.find(item => String(item.id) === '2');
+      assert.equal(stop.manualLocation, true);
+      assert.equal(stop.lat, point.lat);
+      assert.equal(stop.lng, point.lng);
+    }
+
+  } finally {
+    await f.engine.close();
+  }
+});
+
+test('an address correction remains saved when automatic route optimization fails', async () => {
+  const f = await fixture({ googleFailure: true });
+  try {
+    await f.query("INSERT INTO conversations(id, organization_id, phone_number) VALUES (20, 1, '56900000000')");
+    await f.query("INSERT INTO orders(id, conversation_id, organization_id, items) VALUES (2, 20, 1, '[]')");
+    const res = response();
+    await handler(f.router, 'patch', '/routes/41/stops/address')({
+      params: { id: '41' }, orgId: 1, userId: 1, role: 'owner',
+      body: { stopKey: 'bot_2', coordinates: '-29.93, -71.27' },
+    }, res);
+    assert.equal(res.code, 200, JSON.stringify(res.body));
+    assert.equal(res.body.optimization.optimized, false);
+    assert.match(res.body.optimization.error, /Google Maps no pudo reoptimizar/);
+
+    const { rows: [route] } = await f.query('SELECT optimized_route, maps_url, stop_statuses FROM delivery_routes WHERE id = 41');
+    assert.equal(route.maps_url, null);
+    assert.deepEqual(route.stop_statuses, { bot_1: 'entregado' });
+    assert.equal(route.optimized_route[1].lat, -29.93);
+    assert.equal(route.optimized_route[1].lng, -71.27);
+  } finally {
+    await f.engine.close();
+  }
+});

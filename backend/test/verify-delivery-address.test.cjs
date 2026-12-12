@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { verifyDeliveryAddress } = require('../src/services/verify-delivery-address');
+const { buildVerifiedAddressZones } = require('../src/services/order-delivery-zone');
 
 const component = (long_name, ...types) => ({ long_name, short_name: long_name, types });
 const makeResult = ({ street = 'Avenida Las Rosas', number = '123', commune = 'Coquimbo', city = commune,
@@ -65,4 +66,17 @@ test('only sends the street, number, commune and country to the provider', async
   const result = await check([], { address: 'Avenida Las Rosas 123, Sindempart, Depto. 15', axios });
   assert.equal(result.status, 'verified');
   assert.equal(sent, 'avenida las rosas 123, coquimbo, chile');
+});
+
+test('recovers a sector from a delivered address when the geocoder confirms the address without a neighborhood', async () => {
+  const historical = { source: 'bot', status: 'entregado',
+    shipping_address: { address1: 'Avda. Las Rosas N° 123, Sindempart', city: 'Coquimbo' } };
+  const input = { address: 'Av. Las Rosas 123' };
+  const results = [makeResult({ sector: '' })];
+  const checkAgainst = rows => check(results, { ...input, loadKnownZones: async () => buildVerifiedAddressZones(rows) });
+  assert.deepEqual(await checkAgainst([historical]), { status: 'verified', zone: 'Sindempart' });
+  assert.deepEqual(await checkAgainst([{ ...historical, status: 'nuevo' }]), { status: 'verified', zone: null });
+  const other = { ...historical, shipping_address: { address1: 'Avenida Las Rosas 123, Peñuelas', city: 'Coquimbo' } };
+  assert.deepEqual(await checkAgainst([historical, other]), { status: 'verified', zone: null });
+  assert.deepEqual(await checkAgainst([{ ...historical, shipping_address: { address1: 'Avenida Las Rosas 132, Sindempart', city: 'Coquimbo' } }]), { status: 'verified', zone: null });
 });
