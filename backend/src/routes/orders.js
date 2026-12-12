@@ -75,7 +75,7 @@ router.patch('/delivery-zone', async (req, res) => {
  */
 router.post('/', async (req, res) => {
   try {
-    const { customerName, phone, address, city, items, status, saleType, paymentMethod } = req.body;
+    const { customerName, phone, address, city, items, status, saleType, paymentMethod, receiverId } = req.body;
     const warehouseSale = saleType === 'warehouse';
     if (saleType != null && !['delivery', 'warehouse'].includes(saleType)) {
       return res.status(400).json({ error: 'Tipo de pedido inválido' });
@@ -88,6 +88,9 @@ router.post('/', async (req, res) => {
       }
       if (!['efectivo', 'tarjeta'].includes(paymentMethod)) {
         return res.status(400).json({ error: 'Selecciona efectivo o tarjeta para registrar la venta en bodega' });
+      }
+      if (!Number.isInteger(receiverId) || receiverId <= 0 || receiverId > 2147483647) {
+        return res.status(400).json({ error: 'Selecciona al despachador que recibió el pago' });
       }
     }
     if (typeof customerName !== 'string' || !customerName.trim()) return res.status(400).json({ error: 'El nombre del cliente es requerido' });
@@ -132,14 +135,19 @@ router.post('/', async (req, res) => {
       `INSERT INTO orders
          (organization_id, customer_name, customer_phone, shipping_address, items, total_price, status,
           warehouse_sale, payment_method, payment_cash_amount, payment_transfer_amount, payment_record_source,
-          delivered_at, payment_marked_at, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+          delivered_at, payment_marked_at, created_at, warehouse_payment_receiver_id)
+       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
                CASE WHEN $8 THEN 'warehouse' END,
-               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW())
+               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW(), receiver.id
+       FROM (SELECT 1) AS sale
+       LEFT JOIN users AS receiver ON receiver.id = $12 AND receiver.organization_id = $1
+         AND receiver.role IN ('repartidor', 'coordinador') AND receiver.merged_into_user_id IS NULL
+       WHERE NOT $8 OR receiver.id IS NOT NULL
        RETURNING *`,
       [req.orgId, warehouseSale ? customerName.trim() : customerName, customerPhone || null, shippingJson, itemsJson, String(total),
-        orderStatus, warehouseSale, method, cash, transfer]
+        orderStatus, warehouseSale, method, cash, transfer, warehouseSale ? receiverId : null]
     ));
+    if (!rows[0]) return res.status(400).json({ error: 'El despachador seleccionado no está disponible en esta tienda' });
     res.status(201).json({ order: rows[0] });
   } catch (err) {
     console.error('[Orders] Error creando pedido manual:', err.message);
@@ -156,6 +164,7 @@ router.get('/', async (req, res) => {
     const { rows: orders } = await getPool().query(
       `SELECT
         o.*,
+        COALESCE(NULLIF(receiver.name, ''), receiver.email) AS warehouse_payment_receiver_name,
         c.phone_number,
         c.pipeline_state,
         CASE
@@ -169,6 +178,7 @@ router.get('/', async (req, res) => {
         ct.city      AS contact_city,
         ct.province  AS contact_province
       FROM orders o
+      LEFT JOIN users receiver ON receiver.id = o.warehouse_payment_receiver_id AND receiver.organization_id = o.organization_id
       LEFT JOIN conversations c ON o.conversation_id = c.id
       LEFT JOIN LATERAL (
         SELECT name, address1, address, address2, address_description, city, province
