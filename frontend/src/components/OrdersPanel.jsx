@@ -511,6 +511,8 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     const qDigits = q.replace(/\D/g, '');
     filtered = filtered.filter(o =>
       (o.customerName || '').toLowerCase().includes(q) ||
+      (o.raw.warehouse_payment_receiver_name || '').toLowerCase().includes(q) ||
+      (o.raw.warehouse_sale && !o.raw.customer_name?.trim() && 'cliente sin identificar'.includes(q)) ||
       (qDigits && (o.phone || '').replace(/\D/g, '').includes(qDigits)) ||
       String(o.rawId || '').toLowerCase().includes(q) ||
       (o.shopifyName || '').toLowerCase().includes(q)
@@ -1680,6 +1682,9 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
   const items  = Array.isArray(order.items) ? order.items : [];
   const addr   = order.shipping_address || {};
   const isPaid = ['paid', 'payment_received'].includes(order.status);
+  const customerName = order.customer_name?.trim() || order.contact_name?.trim();
+  const warehouseWithoutName = order.warehouse_sale && !customerName;
+  const paymentReceiver = order.warehouse_payment_receiver_name;
 
   useEffect(() => {
     if (!editMode) return undefined;
@@ -1825,12 +1830,15 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
         )}
 
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ color: colors.textPrimary, fontSize: '14px', fontWeight: 500 }}>{order.customer_name || order.contact_name}</div>
+          <div style={{ color: colors.textPrimary, fontSize: '14px', fontWeight: 500 }}>
+            {warehouseWithoutName ? (paymentReceiver ? `${paymentReceiver} (despachador)` : 'Cliente sin identificar') : customerName}
+          </div>
+          {warehouseWithoutName && paymentReceiver && <div style={{ color: colors.textSecondary, fontSize: '12px', marginTop: '2px' }}>Cliente sin identificar</div>}
           <div style={{ color: colors.textSecondary, fontSize: '12px', marginTop: '1px' }}>{order.customer_phone || order.phone_number || '—'} · {formatDateTime(order.created_at)}</div>
           {order.warehouse_sale && <div style={{ color: colors.teal, fontSize: '12px', marginTop: '3px' }}>
             {[order.status === 'paid' ? 'Entregado en bodega' : 'Venta en bodega',
               DISPATCH_PAYMENT_LABELS[order.payment_method]].filter(Boolean).join(' · ')}
-            {order.warehouse_payment_receiver_name && <div>Recibió el pago: {order.warehouse_payment_receiver_name}</div>}
+            {paymentReceiver && !warehouseWithoutName && <div>Recibió el pago: {paymentReceiver}</div>}
           </div>}
         </div>
 
@@ -2461,7 +2469,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
       setError('Selecciona al despachador que recibió el pago.');
       return;
     }
-    if (!form.customerName.trim()) { setError('El nombre del cliente es requerido'); return; }
+    if (!warehouseSale && !form.customerName.trim()) { setError('El nombre del cliente es requerido'); return; }
     if (items.some(i => !i.name.trim())) { setError('Completa el nombre de todos los productos'); return; }
     if (items.some(i => !Number.isSafeInteger(Number(i.quantity)) || Number(i.quantity) < 1)) {
       setError('Ingresa una cantidad entera mayor que cero para cada producto'); return;
@@ -2513,12 +2521,15 @@ function NewOrderModal({ colors, onClose, onSaved }) {
           {/* Cliente */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
             <div style={{ position: 'relative' }}>
-              <label style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Nombre cliente *</label>
-              <input style={inp} value={form.customerName}
+              <label htmlFor="new-order-customer-name" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Nombre cliente{warehouseSale ? ' (opcional)' : ' *'}</label>
+              <input id="new-order-customer-name" required={!warehouseSale} style={inp} value={form.customerName}
                 onChange={e => { setField('customerName', e.target.value); fetchSuggestions('customerName', e.target.value); }}
                 onBlur={() => setTimeout(() => setSuggestFor(null), 150)}
                 placeholder="Escribe para buscar…" autoComplete="off" />
               <SuggestList field="customerName" />
+              {warehouseSale && !form.customerName.trim() && <p style={{ margin: '6px 0 0', fontSize: '12px', color: colors.textSecondary }}>
+                Si lo dejas vacío, Pedidos mostrará al despachador y la etiqueta «Cliente sin identificar».
+              </p>}
             </div>
             <div style={{ position: 'relative' }}>
               <label htmlFor="new-order-phone" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>
