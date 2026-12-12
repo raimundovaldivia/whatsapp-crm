@@ -1839,6 +1839,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
             {[order.status === 'paid' ? 'Entregado en bodega' : 'Venta en bodega',
               DISPATCH_PAYMENT_LABELS[order.payment_method]].filter(Boolean).join(' · ')}
             {paymentReceiver && !warehouseWithoutName && <div>Recibió el pago: {paymentReceiver}</div>}
+            {order.warehouse_note && !expanded && <div style={{ color: colors.textSecondary }}>Con nota interna</div>}
           </div>}
         </div>
 
@@ -1979,6 +1980,10 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
             </div>
           </div>
 
+          {order.warehouse_sale && order.warehouse_note && <div>
+            <div style={{ color: colors.textSecondary, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 6 }}>Nota interna</div>
+            <div style={{ color: colors.textPrimary, fontSize: 13, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{order.warehouse_note}</div>
+          </div>}
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             {order.invoice_url && (
               <a href={order.invoice_url} target="_blank" rel="noreferrer" style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgAccent, color: colors.green, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', textDecoration: 'none', border: `1px solid ${colors.green}33` }}>
@@ -2318,6 +2323,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
   const [form, setForm] = useState({ customerName: '', phone: '', address: '', city: '', ...addressDetails(), status: 'nuevo' });
   const [saleType, setSaleType] = useState('delivery');
   const [paymentMethod, setPaymentMethod] = useState('');
+  const [warehouseNote, setWarehouseNote] = useState('');
   const [receiverId, setReceiverId] = useState('');
   const [receivers, setReceivers] = useState([]);
   const [receiverStatus, setReceiverStatus] = useState('loading');
@@ -2482,7 +2488,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
     try {
       await api.post('/orders', {
         ...form, ...pricing.orderBody,
-        ...(warehouseSale ? { saleType, paymentMethod, receiverId: Number(receiverId) } : {}),
+        ...(warehouseSale ? { saleType, paymentMethod, receiverId: Number(receiverId), warehouseNote } : {}),
       });
       onSaved(warehouseSale);
     } catch (err) {
@@ -2561,6 +2567,11 @@ function NewOrderModal({ colors, onClose, onSaved }) {
               </select>
               {receiverStatus === 'error' && <p role="alert" style={{ fontSize: '12px', color: colors.red }}>No se pudo cargar la lista. Vuelve a seleccionar Venta directa en bodega para reintentar.</p>}
               {receiverStatus === 'ready' && receivers.length === 0 && <p style={{ fontSize: '12px', color: colors.textSecondary }}>No hay despachadores disponibles en esta tienda.</p>}
+            </div>
+            <div>
+              <label htmlFor="new-order-warehouse-note" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Nota interna (opcional)</label>
+              <textarea id="new-order-warehouse-note" rows={2} maxLength={1000} style={{ ...inp, resize: 'vertical' }}
+                value={warehouseNote} onChange={e => setWarehouseNote(e.target.value)} />
             </div>
           </>) : <>
           <div>
