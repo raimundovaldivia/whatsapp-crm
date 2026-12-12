@@ -43,6 +43,7 @@ function needsDispatch(order, today) {
 
 export function orderPanelTotals(orders, visible, now = new Date()) {
   const today = orderDay(now);
+  const year = today.slice(0, 4);
   const month = today.slice(0, 7);
   const shopify = new Map(orders.filter(order => order.source === 'shopify').map(order => [orderKey(order), order]));
   const saleFor = order => shopify.get(orderKey(order)) || order;
@@ -65,7 +66,7 @@ export function orderPanelTotals(orders, visible, now = new Date()) {
 
   return {
     pending: pending.size,
-    salesVisible: sales(visible),
+    salesYear: sales(orders.filter(order => orderDay(saleFor(order).date).startsWith(year))),
     salesMonth: sales(orders.filter(order => orderDay(saleFor(order).date).startsWith(month))),
   };
 }
