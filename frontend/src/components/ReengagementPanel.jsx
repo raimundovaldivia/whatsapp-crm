@@ -1748,9 +1748,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [followUpBusy, setFollowUpBusy] = useState(false);
   const [statusCheckCampaign, setStatusCheckCampaign] = useState(null);
   const [filterProducts, setFilterProducts] = useState([]);
+  const [filterProductTypes, setFilterProductTypes] = useState([]);
   const [prodTerm, setProdTerm] = useState(''); // Búsqueda libre propuesta por el planificador.
   const [prodPhones, setProdPhones] = useState(null);
-  const productLabel = filterProducts.map(p => p.title).join(', ') || prodTerm;
+  const productLabels = [...filterProductTypes.map(type => type.label), ...filterProducts.map(p => p.title)];
+  const productLabel = productLabels.join(', ') || prodTerm;
   const [deliveryPhones, setDeliveryPhones] = useState(null); // no entregados en la ruta de ayer
   const [deliveryCases, setDeliveryCases] = useState(new Map());
   const [deliveryBusy, setDeliveryBusy] = useState(false);
@@ -1884,13 +1886,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         currentAudience: {
           type: audienceType, segment: audienceSegment,
           purchaseDays: purchaseAge === 'all' ? null : Number(purchaseDays),
-          product: prodTerm || null, products: filterProducts.map(p => p.title),
+          product: prodTerm || null, products: productLabels,
           deliveryIncidentsOnly: !!deliveryPhones,
           selectedCount: audience.length,
         },
       });
       const plan = data.plan;
-      const keepProducts = plan.audience.keepSelectedProducts && filterProducts.length > 0;
+      const keepProducts = plan.audience.keepSelectedProducts && productLabels.length > 0;
       let plannedProductPhones = keepProducts ? prodPhones : null;
       if (!keepProducts && plan.audience.product) {
         const productResult = await api.get(`/contacts/by-product?q=${encodeURIComponent(plan.audience.product)}`);
@@ -1920,7 +1922,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       setAudienceSegment(plan.audience.segment);
       setPurchaseAge(plan.audience.purchaseDays ? 'custom' : 'all');
       if (plan.audience.purchaseDays) setCustomPurchaseDays(String(plan.audience.purchaseDays));
-      if (!keepProducts) setFilterProducts([]);
+      if (!keepProducts) {
+        setFilterProducts([]);
+        setFilterProductTypes([]);
+      }
       setProdTerm(keepProducts ? '' : plan.audience.product || '');
       setProdPhones(plannedProductPhones);
       setDeliveryPhones(plannedDeliveryPhones);
@@ -1976,6 +1981,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         audienceFilters: {
           purchaseAge, purchaseDays, audienceType, audienceSegment, promotionalPricing, product: productLabel || null,
           products: filterProducts.map(({ id, title }) => ({ id, title })),
+          productTypes: filterProductTypes,
           excludeCompanies: audienceType === 'natural', deliveryIncidentsOnly: !!deliveryPhones,
           ...(purchaseDueToday ? { purchaseDueDate: purchaseDueToday.asOf } : {}),
           selectedCount: audience.length,
@@ -2465,10 +2471,14 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     return false;
   }
 
-  async function applyProducts(products) {
-    const { data } = await api.post('/contacts/by-product', { productIds: products.map(p => p.id) });
+  async function applyProducts(products, productTypes) {
+    const { data } = await api.post('/contacts/by-product', {
+      productIds: products.map(p => p.id),
+      productTypes: productTypes.map(type => type.id),
+    });
     const phones = new Set(data.phones.map(normPhone));
     setFilterProducts(products);
+    setFilterProductTypes(productTypes);
     setProdTerm('');
     setProdPhones(phones);
     setSelected(new Set(contacts.filter(c => phones.has(normPhone(c.phone))).map(c => c.phone)));
@@ -2478,12 +2488,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         ? ` desde ${new Date(data.orderCoverage.oldestOrderAt).toLocaleDateString('es-CL')}` : '';
       showToast(`${phones.size} coincidencias en el historial disponible${since}. Falta habilitar el historial completo de Shopify.`, 'error');
     } else {
-      showToast(`${phones.size} cliente(s) compraron alguno de los productos seleccionados.`);
+      showToast(`${phones.size} coincidencias en el historial. La lista aplica también los demás filtros de público.`);
     }
   }
 
   function clearProduct() {
     setFilterProducts([]);
+    setFilterProductTypes([]);
     setProdTerm('');
     setProdPhones(null);
     setPreviewIdx(0);
@@ -3229,7 +3240,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           Incluir clientes con pedidos vigentes
         </label>
 
-        <CampaignProductFilter products={filterProducts} term={prodTerm}
+        <CampaignProductFilter products={filterProducts} productTypes={filterProductTypes} term={prodTerm}
           disabled={sending || !!reviewPlan || journeyPlanning} onApply={applyProducts} onClear={clearProduct} />
 
         <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
