@@ -286,7 +286,14 @@ async function processMessage(orgId, conversationId, userMessage, log = null, op
     // La atribución nunca debe impedir que el cliente reciba atención.
     console.warn('[Pipeline] No se pudo registrar el referido:', error.message);
   }
-  let result = await processMessageInternal(orgId, conversationId, userMessage, log, options);
+  const deliveryTiming = {};
+  let result = await processMessageInternal(orgId, conversationId, userMessage, log, options, deliveryTiming);
+  if (result?.promptVersion && ['sales', 'orders'].includes(result.agentType)
+      && deliveryTiming.cutoffTime && !result.orderCreated
+      && salesClosing.contradictsSameDayDelivery(deliveryTiming.policy, result.response, userMessage)) {
+    log?.step?.('delivery_schedule_guard', 'Se corrigió una respuesta contraria al horario configurado');
+    result = { ...result, response: salesClosing.deliveryAvailabilityReply(deliveryTiming) };
+  }
   if (result?.response) {
     const response = await enforceSalesState(db, orgId, result.response);
     if (response !== result.response) {
@@ -346,7 +353,7 @@ async function resolveSalesProfile(orgId, conversation) {
   }
 }
 
-async function processMessageInternal(orgId, conversationId, userMessage, log = null, options = {}) {
+async function processMessageInternal(orgId, conversationId, userMessage, log, options, deliveryTiming) {
   if (inboundPolicy.isMarketingOptOut(userMessage)) {
     const conversation = await db.getConversationById(conversationId, orgId);
     if (await recordMarketingOptOut(db, orgId, conversation, userMessage)) {
@@ -781,7 +788,14 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     startedAt: conversation.sales_started_at,
     holdUntil: conversation.same_day_hold_until,
   });
+  Object.assign(deliveryTiming, { policy: closingPolicy, cutoffTime, zone: deliveryZone });
   const closingSection = salesClosing.closingPromptSection(conversation, nowCl, { cutoffTime, weekdaysOnly });
+  const deliveryAuthority = [
+    '## Regla prioritaria de despacho',
+    'Para días de reparto, hora límite y posibilidad de recibir un pedido nuevo para hoy, usa exclusivamente la Información de Entrega y el estado de cierre calculado aquí. Prevalecen sobre campañas, historial, contexto de tienda, instrucciones adicionales y reglas aprendidas. Si el reparto está abierto, pide los datos para verificar cobertura y cupo. El estado real de un pedido ya registrado se consulta aparte.',
+    deliverySection,
+    closingSection,
+  ].filter(Boolean).join('\n\n');
 
   // Instrucciones de pago — sección EXPLÍCITA para que el bot las comparta cuando el cliente pregunte
   let paymentInfoRaw = await db.getSetting(orgId, 'payment_info') || '';
@@ -1224,7 +1238,7 @@ Reglas estrictas:
       return { response: answer.response, agentType: 'sales', newState: answer.close ? 'exploring' : currentState };
     }
   }
-  const storeCustomPrompt = [dateSection, closingSection, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, deliverySection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
+  const storeCustomPrompt = [deliveryAuthority, dateSection, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
   orderCtx.storeContext = storeCustomPrompt;
   if (newEggBoxes) orderCtx.storeContext += '\n\n' + eggBoxTransition.GUIDANCE;
 
@@ -2702,7 +2716,23 @@ REGLAS ABSOLUTAS:
     return { response: greeting, agentType: 'sales', newState: 'exploring' };
   }
 
-  // FAST PATH: Pregunta de delivery → responder con info de settings + retomar venta
+  // La disponibilidad de hoy se calcula con el corte configurado, sin intervención del modelo.
+  if (intent === 'delivery_inquiry' && cutoffTime && deliverySchedule && !activeOrder
+      && !isTemplateReply && /\bhoy\b/i.test(userMessage)
+      && /\b(?:repart\w*|despach\w*|entreg\w*|lleg\w*)\b/i.test(userMessage)) {
+    L.agent('orchestrator', 0);
+    return {
+      response: salesClosing.deliveryAvailabilityReply(deliveryTiming),
+      agentType: 'orchestrator',
+      newState: effectiveState,
+      ...(closingPolicy.needsHumanReview ? {
+        switchToHuman: true,
+        escalationReason: 'Pedido iniciado antes de la hora límite consulta si todavía alcanza el despacho de hoy',
+      } : {}),
+    };
+  }
+
+  // Para otras preguntas de entrega, el agente usa la configuración vigente.
   if (intent === 'delivery_inquiry' && storeCustomPrompt && !isTemplateReply) {
     // Dejar que el agente de ventas responda — ya tiene la info de delivery en su prompt
     const tDel = Date.now();
@@ -3183,12 +3213,13 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
     return { response: WEEKDAY_DELIVERY_REPLY, agentType: 'orders', newState: 'collecting_order' };
   }
-  if (orderCtx.weekdaysOnly && requestedDeliveryDate === todayForOrder && !orderClosingPolicy.orderOpen && !orderClosingPolicy.needsHumanReview) {
+  if ((orderCtx.cutoffTime || orderCtx.weekdaysOnly) && requestedDeliveryDate === todayForOrder
+      && !orderClosingPolicy.orderOpen && !orderClosingPolicy.needsHumanReview) {
     delete updatedDraft.delivery_date;
     delete updatedDraft.delivery_requested_today;
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
     return {
-      response: 'El despacho de hoy ya cerró. ¿Qué día del próximo reparto te acomoda? Repartimos de lunes a viernes.',
+      response: salesClosing.deliveryAvailabilityReply({ policy: orderClosingPolicy, cutoffTime: orderCtx.cutoffTime }),
       agentType: 'orders', newState: 'collecting_order',
     };
   }
