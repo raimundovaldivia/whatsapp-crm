@@ -385,6 +385,41 @@ router.post('/:id/messages/:messageId/send-now', requireRole('owner', 'admin', '
   } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo verificar el envío' }); }
 });
 
+router.put('/:id/messages/:messageId/reaction', requireRole('owner', 'admin', 'supervisor', 'agent'), async (req, res) => {
+  const conversationId = Number(req.params.id);
+  const messageId = Number(req.params.messageId);
+  const emoji = req.body?.emoji;
+  if (![conversationId, messageId].every(id => Number.isSafeInteger(id) && id > 0)
+      || !['', '👍', '❤️', '😂', '😮', '😢', '🙏', '🙌'].includes(emoji)) {
+    return res.status(400).json({ success: false, error: 'Reacción inválida' });
+  }
+
+  try {
+    const conv = await db.getConversationById(conversationId, req.orgId);
+    if (!conv) return res.status(404).json({ success: false, error: 'Conversación no encontrada' });
+    const channel = conv.whatsapp_channel_id && await db.getWhatsappChannel(req.orgId, conv.whatsapp_channel_id);
+    if (channel?.provider !== 'evolution') {
+      return res.status(409).json({ success: false, error: 'Las reacciones están disponibles en los chats de Evolution.' });
+    }
+    const { rows: [message] } = await getPool().query(
+      'SELECT whatsapp_message_id, direction FROM messages WHERE id = $1 AND conversation_id = $2 AND status IS DISTINCT FROM $3',
+      [messageId, conversationId, 'failed']
+    );
+    if (!message?.whatsapp_message_id) {
+      return res.status(404).json({ success: false, error: 'El mensaje de WhatsApp no está disponible' });
+    }
+
+    const evolution = require('../services/evolution-whatsapp');
+    const reaction = await evolution.sendReaction(message, conv.phone_number, emoji, channel);
+    const updated = await db.setEvolutionMessageReaction(req.orgId, channel.id, message.whatsapp_message_id, reaction);
+    if (updated) io?.to(`org_${req.orgId}`).emit(`message_reaction_${req.orgId}`, updated);
+    res.json({ success: true, data: updated });
+  } catch (error) {
+    console.error('[Conv] Error enviando reacción:', error.response?.status || error.code || error.name);
+    res.status(502).json({ success: false, error: 'No se pudo enviar la reacción por Evolution' });
+  }
+});
+
 router.delete('/:id/messages/:messageId/queue', requireRole('owner', 'admin', 'supervisor', 'agent'), async (req, res) => {
   try {
     const ids = [Number(req.params.id), Number(req.params.messageId)];

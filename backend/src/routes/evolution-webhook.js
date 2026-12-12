@@ -64,6 +64,12 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
 
   const messages = Array.isArray(req.body.data) ? req.body.data : [req.body.data];
   for (const data of messages) {
+    const reaction = evolution.parseWebhookReaction({ ...req.body, data });
+    if (reaction) {
+      const updated = await db.setEvolutionMessageReaction(orgId, channelId, reaction.whatsappMessageId, reaction);
+      if (updated) io?.to(`org_${orgId}`).emit(`message_reaction_${orgId}`, updated);
+      continue;
+    }
     const parsed = evolution.parseWebhookMessage({ ...req.body, data }, {
       includeOwn: true,
       ownPhone: channel.phone_number || channel.expected_phone,

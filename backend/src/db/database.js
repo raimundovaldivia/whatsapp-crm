@@ -1447,6 +1447,24 @@ async function saveMessage({ conversationId, whatsappMessageId, direction, conte
   }
 }
 
+async function setEvolutionMessageReaction(orgId, channelId, whatsappMessageId, reaction) {
+  // Keep removals with their timestamp so an older webhook cannot restore an emoji.
+  return queryOne(
+    `UPDATE messages m
+        SET reactions = jsonb_set(m.reactions, ARRAY[$4::text], $5::jsonb)
+       FROM conversations c
+      WHERE c.id = m.conversation_id AND c.organization_id = $1
+        AND c.whatsapp_channel_id = $2 AND m.whatsapp_message_id = $3
+        AND COALESCE((m.reactions -> $4::text ->> 'timestamp')::bigint, -1) <= $6::bigint
+        AND (m.reactions -> $4::text) IS DISTINCT FROM $5::jsonb
+      RETURNING m.id AS "messageId", m.conversation_id AS "conversationId", m.reactions`,
+    [orgId, channelId, whatsappMessageId, reaction.actor, JSON.stringify({
+      emoji: reaction.emoji,
+      timestamp: reaction.timestamp,
+    }), reaction.timestamp]
+  );
+}
+
 async function getMessageByWhatsappId(orgId, whatsappMessageId) {
   if (!orgId || !whatsappMessageId) return null;
   return queryOne(
@@ -3261,7 +3279,7 @@ module.exports = {
   getPersonalOfferCandidates, claimPersonalOffer, markPersonalOfferSent, markPersonalOfferFailed, getActivePersonalOffer,
   beginSalesClosing, clearSameDayHold, getHotClosingCandidates, claimHotClosingFollowUp,
   // Messages
-  saveMessage, getMessageByWhatsappId, saveAdAttribution, saveMessageMediaBlob, getMessageMediaBlob,
+  saveMessage, getMessageByWhatsappId, setEvolutionMessageReaction, saveAdAttribution, saveMessageMediaBlob, getMessageMediaBlob,
   getMessagesByConversation, getMessagesByCustomerPhone, getLastMessages, updateMessageStatus, minutesSinceLastHumanReply,
   saveWhatsappAttribution, getLatestWhatsappAttribution, recoverWhatsappAttributionsFromOrders, getWhatsappAttributionReport, getWhatsappBuyerReport,
   getLeadJourneyRows, setConversationLimboReason, createConversationTrackingLink, getConversationTrackingLinkByToken, attachConversationTrackingLinksToMessage, recordConversationTrackingClick,

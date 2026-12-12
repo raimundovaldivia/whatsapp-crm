@@ -41,7 +41,7 @@ const normalizeProductSearch = (value) => String(value || '')
   .toLowerCase()
   .trim();
 
-export default function ChatWindow({ conversation, drafts, messages, availableConversations = [], onSendMessage, onToggleAgentMode, onRefresh, onEscalationFeedback, onDeleteMessages, currentUserEmail, onBack, isMobile, botTyping, onConversationUpdated, onAlternateConversationStarted, onSelectConversation, canManagePromotionalPricing = false, canPrepareOrders = false }) {
+export default function ChatWindow({ conversation, drafts, messages, availableConversations = [], onSendMessage, onReact, onToggleAgentMode, onRefresh, onEscalationFeedback, onDeleteMessages, currentUserEmail, onBack, isMobile, botTyping, onConversationUpdated, onAlternateConversationStarted, onSelectConversation, canManagePromotionalPricing = false, canPrepareOrders = false }) {
   const { colors, isDark } = useTheme();
   const inputText = useConversationDraft(drafts, conversation.id);
   const setInputText = value => drafts.update(conversation.id, value);
@@ -595,9 +595,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     setFeedbackSent(null);
   }, [conversation.id]);
 
+  const latestMessageId = messages.at(-1)?.id;
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [latestMessageId]);
 
   // Determinar si mostrar botones de feedback
   // Solo mostrar si: modo humano + hay trigger de escalación reciente (< 60 min)
@@ -1891,7 +1892,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 </div>
               );
             }
-            acc.push(<MessageBubble key={msg.id} message={msg} conversation={conversation} />);
+            acc.push(<MessageBubble key={msg.id} message={msg} conversation={conversation} onReact={onReact} />);
             return acc;
           }, [])
         )}
