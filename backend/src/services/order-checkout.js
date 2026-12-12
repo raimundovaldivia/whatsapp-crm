@@ -8,9 +8,28 @@ const PREVIOUS_REMINDER = 'El resumen sigue igual y el pedido aún no está crea
 const REVIEW_REMINDER = 'Tu pedido sigue pendiente. ¿Confirmas el pedido tal como aparece en el resumen? Si necesitas cambiar algo, dime qué cambiamos.';
 const TRANSFER_UNAVAILABLE_REPLY = 'Todavía no puedo confirmarte si la tienda acepta transferencias. Si prefieres consultar el pago con el equipo, dímelo. ¿Confirmas el pedido del resumen anterior?';
 const PAYMENT_REVIEW_REPLY = 'Sí, la tienda tiene habilitada la transferencia. Primero confirmemos el pedido; después puedes solicitar los datos de pago por este chat. ¿Confirmas el pedido del resumen anterior?';
+const STICKER_REVIEW_REPLY = '¿Me confirmas con un «sí» para dejar listo tu pedido?';
 const PRICE_REPLY_PREFIX = 'El precio para la cantidad cotizada es:';
-const isReviewFollowup = text => [PREVIOUS_REMINDER, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY].includes(String(text || ''))
+const isReviewFollowup = text => [PREVIOUS_REMINDER, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, STICKER_REVIEW_REPLY].includes(String(text || ''))
   || (String(text || '').startsWith(`${PRICE_REPLY_PREFIX}\n`) && String(text).endsWith('¿Confirmas el pedido del resumen anterior?'));
+
+function shouldRequestStickerConfirmation(history, stickerId) {
+  for (const message of [...history].reverse()) {
+    if (message.direction === 'inbound') {
+      if (message.type !== 'sticker' && Number(message.id) > Number(stickerId)) return false;
+      continue;
+    }
+    if (message.content === STICKER_REVIEW_REPLY) return false;
+    if (isReviewFollowup(message.content)) continue;
+    return message.sent_by === 'ai'
+      && Number(message.id) < Number(stickerId)
+      && (!message.outbound_queue || message.outbound_queue.state === 'sent')
+      && message.status !== 'failed'
+      && /^Revisa el resumen antes de crear tu pedido:/i.test(message.content)
+      && /¿Todo correcto\?/i.test(message.content);
+  }
+  return false;
+}
 
 function streetAddress(address, city) {
   if (typeof address !== 'string' || !key(city)) return address;
@@ -125,4 +144,4 @@ function reviewReply(draft, priced) {
 }
 
 module.exports = { catalogIssue, signature, matchesReview, reviewReply, normalizeDraft, formatAddress,
-  priceReply, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup };
+  priceReply, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup, STICKER_REVIEW_REPLY, shouldRequestStickerConfirmation };

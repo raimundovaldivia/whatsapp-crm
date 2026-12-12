@@ -142,7 +142,7 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
       continue;
     }
     let prepareMedia = null;
-    if (parsed.type !== 'text') {
+    if (parsed.type !== 'text' && parsed.type !== 'sticker') {
       const caption = parsed.text || (parsed.type === 'document' ? parsed.fileName : null);
       parsed.text = caption || (parsed.type === 'audio' ? '🎤 [Audio]' : parsed.type === 'video' ? '🎥 [Video]' : '📎 [Documento]');
       prepareMedia = async () => {
@@ -166,7 +166,7 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
       whatsappChannelId: channel.id,
       markAsRead,
       prepareMedia,
-      scheduleResponse: fn => require('../services/webhook-inbox').defer(`${org.id}:${channel.id}:${parsed.from}`, fn),
+      scheduleResponse: fn => require('../services/webhook-inbox').defer(`${org.id}:${channel.id}:${parsed.from}${parsed.type === 'sticker' ? ':sticker' : ''}`, fn),
     });
   }
 }));

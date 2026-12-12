@@ -13,6 +13,7 @@ const payload = { data: pdf.toString('base64'), mimeType: 'application/pdf', fil
 function fixture({ storage = 'absent', reply = { key: { id: 'PDF1' } }, sendError = null, blobError = false } = {}) {
   const requests = [], saved = [], blobs = [], cache = [];
   const evolution = load('src/services/evolution-whatsapp.js', {
+    './ad-attribution': { evolutionReferral: () => null },
     axios: { create: () => ({ post: async (url, body) => {
       requests.push({ url, body });
       if (sendError) throw sendError;
@@ -40,7 +41,7 @@ function fixture({ storage = 'absent', reply = { key: { id: 'PDF1' } }, sendErro
     './whatsapp-provider': provider,
   });
   const send = (input = payload) => service.send({
-    orgId: 3, conversation: { id: 42, phone_number: '56911112222' }, config, payload: input,
+    orgId: 3, conversation: { id: 42, phone_number: '56911112222', whatsapp_channel_id: config.id }, config, payload: input,
   });
   return { send, requests, saved, blobs, cache, evolution };
 }
@@ -117,6 +118,7 @@ test('la ruta de adjuntos rechaza otra organización antes de resolver el canal 
   const router = load('src/routes/conversations.js', {
     '../db/database': { getConversationById: async (...args) => { lookups.push(args); return null; } },
     '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    './whatsapp-history-import': require('express').Router(),
     '../services/whatsapp-provider': { configForConversation: async () => { accessed = true; } },
     '../services/outbound-media': { send: async () => { accessed = true; } },
   });
@@ -145,6 +147,7 @@ test('el PDF enviado se abre desde la copia persistente sin caché ni descarga e
       },
     },
     '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    './whatsapp-history-import': require('express').Router(),
     '../services/media-cache': { get: () => null },
     '../services/evolution-whatsapp': { downloadMediaReference: async () => assert.fail('No debe descargar el PDF') },
   });
@@ -181,4 +184,30 @@ test('Evolution envía un MP4 como video y guarda una copia para reproducirlo', 
   assert.equal(result.message.content, h.requests[0].body.caption);
   assert.equal(result.message.mediaId, h.evolution.mediaReference(9, 'VIDEO1'));
   assert.deepEqual(h.blobs[0], [3, 8, video, 'video/mp4']);
+});
+
+test('Evolution envía WebP como sticker y guarda una copia privada', async () => {
+  const h = fixture({ storage: 'available' });
+  const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+  const sticker = { type: 'sticker', mimeType: 'image/webp', data: webp.toString('base64') };
+  await assert.rejects(h.send({ ...sticker, data: pdf.toString('base64') }), /WebP/);
+  const result = await h.send(sticker);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.requests)), [{ url: '/message/sendSticker/ventas',
+    body: { number: '56911112222', sticker: sticker.data } }]);
+  assert.equal(result.message.type, 'sticker');
+  assert.equal(result.message.content, '[Sticker]');
+  assert.equal(result.message.mediaId, h.evolution.mediaReference(9, 'PDF1'));
+  assert.deepEqual(h.blobs[0][2], webp);
+});
+
+test('Evolution reconoce un sticker entrante y conserva la referencia para descargarlo', () => {
+  const h = fixture();
+  const key = { id: 'STICKER1', remoteJid: '56911112222@s.whatsapp.net' };
+  const message = { stickerMessage: { mimetype: 'image/webp', isAnimated: true } };
+  const parsed = h.evolution.parseWebhookMessage({ event: 'MESSAGES_UPSERT',
+    data: { key, message: { ephemeralMessage: { message } } } });
+  assert.equal(parsed.type, 'sticker');
+  assert.equal(parsed.text, '[Sticker]');
+  assert.equal(parsed.mimeType, 'image/webp');
+  assert.equal(parsed.mediaMessage.message, message);
 });

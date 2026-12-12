@@ -397,3 +397,12 @@ test('Shared inbound pipeline passes the originating customer message to the nig
   assert.equal(answer.outbound_queue.state,'sent');
   assert.equal(f.sends.length,1);
 });
+
+test('un sticker entrante no invalida el recordatorio ya programado', async t => {
+  const f = await fixture(t);
+  await f.enqueue({ sentBy: 'ai', createdBy: null, text: '¿Me confirmas con un «sí» para dejar listo tu pedido?' });
+  await f.pool.query("INSERT INTO messages(conversation_id,direction,content,status,sent_by,type) VALUES(11,'inbound','[Sticker]','sent','client','sticker')");
+  await f.worker().tick(1);
+  assert.equal(f.sends.length, 1);
+  assert.equal((await f.messages())[0].outbound_queue.state, 'sent');
+});

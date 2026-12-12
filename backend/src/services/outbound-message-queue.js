@@ -178,6 +178,7 @@ function createWorker({ pool = db.getPool(), send = provider.sendTextMessage, se
     const context = message.outbound_queue;
     try {
       const { rows: [conv] } = await pool.query(`SELECT c.*, EXISTS(SELECT 1 FROM messages newer WHERE newer.conversation_id=c.id AND newer.id>$3
+        AND (newer.direction <> 'inbound' OR newer.type IS DISTINCT FROM 'sticker')
         AND (newer.outbound_queue IS NULL OR newer.outbound_queue->>'state'='sent')) AS changed
         FROM conversations c WHERE c.id=$2 AND c.organization_id=$1`, [orgId, message.conversation_id, message.id]);
       if (!conv || conv.changed || conv.phone_number !== context.phone || (conv.whatsapp_channel_id || null) !== context.channelId) {

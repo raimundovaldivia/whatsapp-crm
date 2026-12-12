@@ -8,6 +8,7 @@ const { recordMarketingOptOut } = require('./marketing-opt-out');
 const deliveryInboundNotifications = require('./delivery-inbound-notifications');
 const pipelineOutbound = require('./pipeline-outbound');
 const { notifyAdmin } = require('./admin-notify');
+const checkout = require('./order-checkout');
 
 async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead, whatsappChannelId = null, prepareMedia = null, scheduleResponse = null }) {
   if (!parsed?.from || !parsed?.text) return;
@@ -59,6 +60,8 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
   // El mensaje entrante siempre llega al CRM, incluso con el bot apagado.
   if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return;
 
+  const isSticker = parsed.type === 'sticker';
+  if (isSticker && updatedConv.agent_mode !== 'ai') return;
   if (updatedConv.campaign_manual_hold) {
     await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
     return;
@@ -99,21 +102,34 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
     const beforeResponse = await db.getConversationById(conversation.id);
     if (!beforeResponse || beforeResponse.agent_mode !== 'ai') return;
     let textToProcess = parsed.text;
-    if (scheduleResponse) {
+    if (scheduleResponse && !isSticker) {
       const messages = await db.getLastMessages(conversation.id, 20);
       let trailing = [];
       for (const message of messages) {
         if (message.direction === 'inbound') trailing.push(message); else trailing = [];
       }
       const recent = trailing.filter(message => !message.created_at || new Date(message.created_at).getTime() >= Date.now() - 120000);
-      textToProcess = recent.map(message => message.content).filter(Boolean).join('\n') || parsed.text;
+      textToProcess = recent.filter(message => message.type !== 'sticker').map(message => message.content).filter(Boolean).join('\n') || parsed.text;
     }
-  const result = prepared?.fallback
-    ? { response: prepared.fallback, agentType: 'system' }
-    : await pipeline.processMessage(org.id, conversation.id, textToProcess);
+  let result;
+  if (isSticker) {
+    if (beforeResponse.pipeline_state !== 'collecting_order') return;
+    if (await db.getSetting(org.id, 'bot_sales_enabled') === 'false') return;
+    const [draft, history] = await Promise.all([
+      db.getOrderDraft(conversation.id),
+      db.getLastMessages(conversation.id, 30, { includeQueued: true, excludeStickers: true }),
+    ]);
+    if (!draft._reviewed_order || !checkout.shouldRequestStickerConfirmation(history, savedMsg.id)) return;
+    if (!await require('./commercial').permitted(org.id, 'sales_ai')) return;
+    result = { response: checkout.STICKER_REVIEW_REPLY, agentType: 'orders' };
+  } else {
+    result = prepared?.fallback
+      ? { response: prepared.fallback, agentType: 'system' }
+      : await pipeline.processMessage(org.id, conversation.id, textToProcess);
+  }
   if (result.skipped || result.duplicate || !result.response) return;
 
-  const outboundDecision = await pipelineOutbound.evaluatePipelineResult({
+  const outboundDecision = isSticker ? {} : await pipelineOutbound.evaluatePipelineResult({
     orgId: org.id,
     conversationId: conversation.id,
     userMessage: textToProcess,
