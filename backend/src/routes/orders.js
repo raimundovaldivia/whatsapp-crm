@@ -93,7 +93,11 @@ router.post('/', async (req, res) => {
         return res.status(400).json({ error: 'Selecciona al despachador que recibió el pago' });
       }
     }
-    if (typeof customerName !== 'string' || !customerName.trim()) return res.status(400).json({ error: 'El nombre del cliente es requerido' });
+    if (customerName != null && typeof customerName !== 'string') {
+      return res.status(400).json({ error: 'Nombre del cliente inválido' });
+    }
+    const submittedName = customerName?.trim() || null;
+    if (!warehouseSale && !submittedName) return res.status(400).json({ error: 'El nombre del cliente es requerido' });
     if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Agrega al menos un producto' });
 
     let lines, total;
@@ -144,7 +148,7 @@ router.post('/', async (req, res) => {
          AND receiver.role IN ('repartidor', 'coordinador') AND receiver.merged_into_user_id IS NULL
        WHERE NOT $8 OR receiver.id IS NOT NULL
        RETURNING *`,
-      [req.orgId, warehouseSale ? customerName.trim() : customerName, customerPhone || null, shippingJson, itemsJson, String(total),
+      [req.orgId, warehouseSale ? submittedName : customerName, customerPhone || null, shippingJson, itemsJson, String(total),
         orderStatus, warehouseSale, method, cash, transfer, warehouseSale ? receiverId : null]
     ));
     if (!rows[0]) return res.status(400).json({ error: 'El despachador seleccionado no está disponible en esta tienda' });
