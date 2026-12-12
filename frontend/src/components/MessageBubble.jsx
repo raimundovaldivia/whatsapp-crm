@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatTime } from '../utils/dates.js';
-import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image } from 'lucide-react';
+import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus } from 'lucide-react';
 import { useTheme } from '../theme.js';
 import { API_BASE, conversationsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
@@ -26,11 +26,30 @@ function parseTemplateContent(content) {
   return { name, body: rest || null };
 }
 
-export default function MessageBubble({ message, conversation }) {
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🙌'];
+
+export default function MessageBubble({ message, conversation, onReact }) {
   const { colors, isDark } = useTheme();
   const [mediaFailed, setMediaFailed] = useState(false);
   const [queueError, setQueueError] = useState('');
   const [queueBusy, setQueueBusy] = useState(false);
+  const [showReactions, setShowReactions] = useState(false);
+  const [sendingReaction, setSendingReaction] = useState(false);
+  const [reactionError, setReactionError] = useState('');
+  const ownReaction = message.reactions?.business?.emoji;
+  const customerReaction = message.reactions?.customer?.emoji;
+  const react = async (emoji) => {
+    setSendingReaction(true);
+    setReactionError('');
+    try {
+      await onReact(message.conversation_id || conversation.id, message.id, emoji);
+      setShowReactions(false);
+    } catch (error) {
+      setReactionError(error.response?.data?.error || 'No se pudo enviar la reacción');
+    } finally {
+      setSendingReaction(false);
+    }
+  };
   const queue = message.outbound_queue;
   const canReleaseReply = queue?.state === 'queued' && message.sent_by === 'human' && message.type === 'text'
     && JSON.parse(localStorage.getItem('crm_org') || '{}')?.slug === 'diez-rios-mrs96z69';
@@ -73,6 +92,7 @@ export default function MessageBubble({ message, conversation }) {
 
   const templateData = parseTemplateContent(message.content);
   const provider = message.whatsapp_provider || conversation?.whatsapp_provider;
+  const canReact = onReact && provider === 'evolution' && message.whatsapp_message_id && message.status !== 'failed';
   const businessPhone = message.business_phone_number || conversation?.whatsapp_channel_phone;
   const channelName = message.whatsapp_channel_name || conversation?.whatsapp_channel_name;
   const channelLabel = `${provider === 'evolution' ? 'Evolution' : provider === 'kapso' ? 'Kapso' : 'WhatsApp oficial'}${businessPhone ? ` · +${String(businessPhone).replace(/^\+/, '')}` : channelName ? ` · ${channelName}` : ''}`;
@@ -314,6 +334,48 @@ export default function MessageBubble({ message, conversation }) {
             </>
           )}
         </div>
+        {(canReact || ownReaction || customerReaction) && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
+            {customerReaction && (
+              <span role="img" title="Reacción del cliente" aria-label={`Cliente: ${customerReaction}`} style={{ padding: '1px 5px', borderRadius: '10px', background: colors.bgPanel }}>
+                {customerReaction}
+              </span>
+            )}
+            {ownReaction && (
+              <span role="img" title="Nuestra reacción" aria-label={`Nuestra reacción: ${ownReaction}`} style={{ padding: '1px 5px', borderRadius: '10px', background: colors.bgAccent }}>
+                {ownReaction}
+              </span>
+            )}
+            {canReact && (
+              <button
+                type="button" title="Reaccionar" aria-label="Reaccionar" aria-expanded={showReactions}
+                onClick={() => setShowReactions(open => !open)}
+                style={{ display: 'grid', placeItems: 'center', width: '28px', height: '28px', border: 0, borderRadius: '6px', color: colors.textSecondary, background: 'transparent', cursor: 'pointer' }}
+              >
+                <SmilePlus size={15} />
+              </button>
+            )}
+          </div>
+        )}
+        {canReact && showReactions && (
+          <div role="group" aria-label="Elige una reacción" style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', padding: '4px 0' }}>
+            {QUICK_REACTIONS.map(emoji => (
+              <button
+                key={emoji} type="button" disabled={sendingReaction} aria-pressed={emoji === ownReaction}
+                title={emoji === ownReaction ? 'Quitar reacción' : `Reaccionar con ${emoji}`}
+                aria-label={emoji === ownReaction ? `Quitar reacción ${emoji}` : `Reaccionar con ${emoji}`}
+                onClick={() => react(emoji === ownReaction ? '' : emoji)}
+                style={{ minWidth: '32px', minHeight: '32px', fontSize: '16px', borderRadius: '6px', border: `1px solid ${colors.border}`, background: emoji === ownReaction ? colors.bgAccent : colors.bgPanel, cursor: 'pointer' }}
+              >
+                {emoji}
+              </button>
+            ))}
+            {ownReaction && !QUICK_REACTIONS.includes(ownReaction) && (
+              <button type="button" disabled={sendingReaction} onClick={() => react('')}>Quitar reacción</button>
+            )}
+          </div>
+        )}
+        {reactionError && <span role="alert" style={{ color: colors.red, fontSize: '12px' }}>{reactionError}</span>}
       </div>
     </div>
   );

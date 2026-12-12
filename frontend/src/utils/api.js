@@ -43,6 +43,7 @@ export const conversationsAPI = {
       responseType: 'blob', timeout: 30000, signal,
     }).then(r => r.data);
   },
+  setReaction: (id, messageId, emoji) => api.put(`/conversations/${id}/messages/${messageId}/reaction`, { emoji }).then(r => r.data.data),
   sendMessage: (id, text) => api.post(`/conversations/${id}/messages`, { text }).then(r => r.data.data),
   sendQueuedReply: (id, messageId) => api.post(`/conversations/${id}/messages/${messageId}/send-now`).then(r => r.data.data),
   cancelQueuedMessage: (id, messageId) => api.delete(`/conversations/${id}/messages/${messageId}/queue`).then(r => r.data.data),

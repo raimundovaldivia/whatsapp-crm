@@ -32,6 +32,15 @@ import { deriveAttentionState } from './utils/conversation-attention.js';
 import { inboxConversations } from './utils/inbox-conversations.mjs';
 import { useConversationDraftStore } from './hooks/useConversationDraft.js';
 
+function mergeMessageReactions(current, received) {
+  if (!received) return current;
+  const merged = { ...current };
+  for (const [actor, reaction] of Object.entries(received)) {
+    if (!merged[actor] || reaction.timestamp >= merged[actor].timestamp) merged[actor] = reaction;
+  }
+  return merged;
+}
+
 export default function App() {
   const [appState, setAppState] = useState('loading');
   const [user, setUser]         = useState(null);
@@ -185,7 +194,8 @@ export default function App() {
           const localMessages = prev[activeId] || [];
           const byId = new Map(localMessages.map(message => [message.id, message]));
           for (const message of freshMessages) {
-            byId.set(message.id, { ...byId.get(message.id), ...message });
+            const existing = byId.get(message.id);
+            byId.set(message.id, { ...existing, ...message, reactions: mergeMessageReactions(existing?.reactions, message.reactions) });
           }
           const merged = [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
           return { ...prev, [activeId]: merged };
@@ -293,7 +303,26 @@ export default function App() {
   }, []);
 
   const realtimeOrgId = ['owner', 'admin', 'supervisor', 'agent'].includes(user?.role) ? org?.id : null;
-  const { connected } = useSocket(realtimeOrgId, handleNewMessage, handleAgentModeChanged, handleMessageStatus, handleOrderCreated, handleBotTyping, handlePaymentProof, syncConversations);
+  const handleMessageReaction = useCallback(update => {
+    if (!update) return;
+    const { conversationId, messageId, reactions } = update;
+    setMessages(prev => {
+      const list = prev[conversationId];
+      if (!list?.some(message => message.id === messageId)) return prev;
+      return {
+        ...prev,
+        [conversationId]: list.map(message => message.id === messageId
+          ? { ...message, reactions: mergeMessageReactions(message.reactions, reactions) }
+          : message),
+      };
+    });
+  }, []);
+
+  const handleReact = useCallback(async (conversationId, messageId, emoji) => {
+    handleMessageReaction(await conversationsAPI.setReaction(conversationId, messageId, emoji));
+  }, [handleMessageReaction]);
+
+  const { connected } = useSocket(realtimeOrgId, handleNewMessage, handleAgentModeChanged, handleMessageStatus, handleOrderCreated, handleBotTyping, handlePaymentProof, syncConversations, handleMessageReaction);
 
   // Socket entrega los cambios al instante. Este ciclo liviano es una red de
   // seguridad para navegadores móviles y pestañas suspendidas que pierden eventos.
@@ -331,11 +360,15 @@ export default function App() {
       setMessages(prev => {
         const existing = prev[id] || [];
         if (!existing.length) return { ...prev, [id]: msgs };
-        // Agregar solo mensajes nuevos que no están en el estado local
-        const existingIds = new Set(existing.map(m => m.id));
-        const newMsgs = msgs.filter(m => !existingIds.has(m.id));
-        if (!newMsgs.length) return prev;
-        const merged = [...existing, ...newMsgs].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+        // Incorporar mensajes nuevos y sincronizar las reacciones de los que ya están en pantalla.
+        const byId = new Map(existing.map(message => [message.id, message]));
+        for (const message of msgs) {
+          const cached = byId.get(message.id);
+          byId.set(message.id, cached
+            ? { ...cached, reactions: mergeMessageReactions(cached.reactions, message.reactions) }
+            : message);
+        }
+        const merged = [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
         return { ...prev, [id]: merged };
       });
       setConversations(prev => prev.map(c => c.id === id ? { ...c, unread_count: 0 } : c));
@@ -584,6 +617,7 @@ export default function App() {
                 messages={selectedMsgs}
                 availableConversations={conversations}
                 onSendMessage={handleSendMessage}
+                onReact={handleReact}
                 onToggleAgentMode={handleToggleAgentMode}
                 onRefresh={loadConversations}
                 botTyping={botTypingConvs.has(selectedId)}

@@ -104,6 +104,25 @@ async function sendMediaMessage(to, media, config) {
   return { ...response.data, messageId, uploadedMediaId };
 }
 
+async function sendReaction(message, phone, emoji, config) {
+  const { instance } = credentials(config);
+  const http = client(config);
+  const encodedInstance = encodeURIComponent(instance);
+  const id = message.whatsapp_message_id;
+  const fromMe = message.direction === 'outbound';
+  const { data: history } = await http.post(`/chat/findMessages/${encodedInstance}`, { where: { key: { id } }, offset: 10, page: 1 });
+  const records = history?.messages?.records || history?.records || history;
+  const stored = Array.isArray(records) && records.find(row => row.key?.id === id && row.key.fromMe === fromMe);
+  const remoteJid = stored?.key.remoteJid || `${String(phone).replace(/\D/g, '')}@s.whatsapp.net`;
+  if (!/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/i.test(remoteJid)) throw new Error('Este mensaje no pertenece a un chat individual');
+
+  const target = { id, remoteJid, fromMe };
+  const timestamp = Date.now();
+  const { data } = await http.post(`/message/sendReaction/${encodedInstance}`, { key: target, reaction: emoji });
+  const sent = parseWebhookReaction({ event: 'send.message', data });
+  return { actor: 'business', emoji, timestamp: sent?.timestamp ?? timestamp };
+}
+
 async function markAsRead(messageId, remoteJid, config) {
   if (!messageId || !remoteJid) return;
   const { instance } = credentials(config);
@@ -149,6 +168,22 @@ function cleanContactName(value) {
   return name;
 }
 
+function parseWebhookReaction(body) {
+  if (!['messages.upsert', 'send.message'].includes(eventName(body))) return null;
+  const data = unwrapData(body);
+  const reaction = data?.message?.reactionMessage;
+  if (!reaction?.key?.id || typeof data.key?.fromMe !== 'boolean') return null;
+  const jids = [data.key.remoteJid, reaction.key.remoteJid];
+  if (!jids.some(Boolean) || jids.some(jid => jid && !/@(?:s\.whatsapp\.net|lid)$/i.test(jid))) return null;
+  const emoji = reaction.text ?? '';
+  if (typeof emoji !== 'string' || emoji.length > 64) return null;
+
+  const sentAt = Number(reaction.senderTimestampMs);
+  const messageAt = Number(data.messageTimestamp) * 1000;
+  const timestamp = [sentAt, messageAt].find(value => Number.isSafeInteger(value) && value > 0) || Date.now();
+  return { whatsappMessageId: reaction.key.id, actor: data.key.fromMe ? 'business' : 'customer', emoji, timestamp };
+}
+
 function parseWebhookMessage(body, { includeOwn = false, ownPhone = null } = {}) {
   const event = eventName(body);
   if (event && event !== 'messages.upsert') return null;
@@ -171,6 +206,7 @@ function parseWebhookMessage(body, { includeOwn = false, ownPhone = null } = {})
     if (!nested) break;
     message = nested;
   }
+  if (message.reactionMessage) return null;
   const type = message.imageMessage ? 'image' : message.audioMessage ? 'audio'
     : message.documentMessage ? 'document' : message.videoMessage ? 'video' : 'text';
   const text = textFromMessage(message);
@@ -312,7 +348,7 @@ async function configureWebhook(config, webhookUrl, options = {}) {
 
 module.exports = {
   latestDirectMessage, isApiMessage, mediaReference, downloadMessageMedia, downloadMediaReference,
-  sendTextMessage, sendMediaMessage, markAsRead, parseWebhookMessage, parseStatusUpdate,
+  sendTextMessage, sendMediaMessage, sendReaction, markAsRead, parseWebhookMessage, parseWebhookReaction, parseStatusUpdate,
   parseConnectionUpdate, normalizeConnectionState,
   getConnectionState, getConnectedPhone, createInstance, getConnectQr, configureWebhook,
 };

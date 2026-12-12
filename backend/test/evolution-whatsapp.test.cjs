@@ -204,3 +204,97 @@ test('API echo arriving before send acknowledgement is not a phone intervention'
   assert.equal(await service.isApiMessage('PHONE1', config), false);
   assert.equal(await service.isApiMessage('API1', {...config, id:10}), false);
 });
+
+
+const reactionJid = '267235954454703@lid';
+function reactionEvent(emoji, timestamp, fromMe = false) {
+  return {
+    event: 'MESSAGES_UPSERT',
+    data: {
+      key: { id: 'REACTION', remoteJid: reactionJid, fromMe },
+      message: { reactionMessage: { key: { id: 'ORIGINAL', remoteJid: reactionJid, fromMe: !fromMe }, text: emoji, senderTimestampMs: String(timestamp) } },
+    },
+  };
+}
+
+test('el webhook adjunta las reacciones del cliente y del negocio sin iniciar el bot', async () => {
+  const events = [];
+  const router = load('src/routes/evolution-webhook.js', {
+    '../db/database': {
+      getOrgById: async () => ({ id: 1 }),
+      getWhatsappChannel: async () => ({ id: 9, provider: 'evolution' }),
+      setEvolutionMessageReaction: async (orgId, channelId, id, reaction) => {
+        assert.deepEqual([orgId, channelId, id], [1, 9, 'ORIGINAL']);
+        return { messageId: 20, conversationId: 77, reactions: { [reaction.actor]: { emoji: reaction.emoji, timestamp: reaction.timestamp } } };
+      },
+    },
+    '../services/evolution-whatsapp': evolution,
+    '../services/inbound-text': { processInboundText: async () => assert.fail('La reacción inició el bot') },
+    '../services/webhook-inbox': { durableWebhook: (_provider, fn) => fn },
+  });
+  router.setSocketIO({ to: room => {
+    assert.equal(room, 'org_1');
+    return { emit: (...args) => events.push(args) };
+  } });
+  const receive = handler(router, 'post', '/1/9/token');
+  for (const body of [reactionEvent('❤️', 1000), reactionEvent('👍', 2000, true), reactionEvent('', 3000)]) {
+    assert.equal(evolution.parseWebhookMessage(body, { includeOwn: true }), null);
+    assert.equal(load('src/services/webhook-inbox.js').streamInfo('evolution', body, body.event).delay, 0);
+    await receive({ params: { orgId: 1, channelId: 9 }, body }, response());
+  }
+  assert.deepEqual(events.map(([name, data]) => [name, data.messageId, ...Object.entries(data.reactions).flatMap(([actor, value]) => [actor, value.emoji])]), [
+    ['message_reaction_1', 20, 'customer', '❤️'],
+    ['message_reaction_1', 20, 'business', '👍'],
+    ['message_reaction_1', 20, 'customer', ''],
+  ]);
+});
+
+test('Evolution recibe la clave original del mensaje y permite retirar una reacción', async () => {
+  const calls = [];
+  const service = load('src/services/evolution-whatsapp.js', { axios: { create: () => ({ post: async (url, body) => {
+    calls.push([url, JSON.parse(JSON.stringify(body))]);
+    if (url.includes('/findMessages/')) {
+      return { data: { messages: { records: [{ key: { id: 'ORIGINAL', remoteJid: reactionJid, fromMe: false } }] } } };
+    }
+    return { data: reactionEvent(body.reaction, 2200, true).data };
+  } }) } });
+  const result = await service.sendReaction({ whatsapp_message_id: 'ORIGINAL', direction: 'inbound' }, '56911112222', '',
+    { evolution_api_url: 'https://example.test', evolution_api_key: 'test', evolution_instance: 'ventas' });
+  assert.deepEqual(calls, [
+    ['/chat/findMessages/ventas', { where: { key: { id: 'ORIGINAL' } }, offset: 10, page: 1 }],
+    ['/message/sendReaction/ventas', { key: { id: 'ORIGINAL', remoteJid: reactionJid, fromMe: false }, reaction: '' }],
+  ]);
+  assert.equal(result.timestamp, 2200);
+
+  await service.sendReaction({ whatsapp_message_id: 'ANTERIOR', direction: 'outbound' }, '+56 9 1111 2222', '👍',
+    { evolution_api_url: 'https://example.test', evolution_api_key: 'test', evolution_instance: 'ventas' });
+  assert.deepEqual(calls.at(-1), [
+    '/message/sendReaction/ventas', { key: { id: 'ANTERIOR', remoteJid: '56911112222@s.whatsapp.net', fromMe: true }, reaction: '👍' },
+  ]);
+});
+
+test('las reacciones se reemplazan por autor y una notificación antigua no restaura una reacción retirada', async () => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const engine = new PGlite();
+  try {
+    await engine.exec("CREATE TABLE conversations(id INT, organization_id INT, whatsapp_channel_id INT); INSERT INTO conversations VALUES (77, 1, 9);");
+    await engine.exec("CREATE TABLE messages(id INT, conversation_id INT, whatsapp_message_id TEXT); INSERT INTO messages VALUES (20,77,'ORIGINAL');");
+    const { ensureMessageReactionsColumn } = require('../src/db/setup');
+    await ensureMessageReactionsColumn(engine);
+    await ensureMessageReactionsColumn(engine);
+    class Pool { query(sql, params) { return engine.query(sql, params); } }
+    const db = load('src/db/database.js', { pg: { Pool } });
+    const save = (emoji, timestamp, actor = 'customer', channelId = 9) =>
+      db.setEvolutionMessageReaction(1, channelId, 'ORIGINAL', { emoji, timestamp, actor });
+    assert.equal(await save('👍', 1000, 'customer', 10), null);
+    await save('👍', 1000);
+    await save('🙌', 2000, 'business');
+    await save('❤️', 3000);
+    assert.equal(await save('❤️', 3000), null);
+    const removed = await save('', 4000);
+    assert.equal(await save('👍', 1000), null);
+    assert.deepEqual(removed.reactions, { customer: { emoji: '', timestamp: 4000 }, business: { emoji: '🙌', timestamp: 2000 } });
+  } finally {
+    await engine.close();
+  }
+});

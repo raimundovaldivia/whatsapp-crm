@@ -4,7 +4,7 @@ import { authSession } from '../utils/browser-session.js';
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:3001';
 
-export function useSocket(orgId, onNewMessage, onAgentModeChanged, onMessageStatus, onOrderCreated, onBotTyping, onPaymentProof, onSync) {
+export function useSocket(orgId, onNewMessage, onAgentModeChanged, onMessageStatus, onOrderCreated, onBotTyping, onPaymentProof, onSync, onMessageReaction) {
   const socketRef = useRef(null);
   const handlersRef = useRef({});
   const [connected, setConnected] = useState(false);
@@ -18,6 +18,7 @@ export function useSocket(orgId, onNewMessage, onAgentModeChanged, onMessageStat
     onBotTyping,
     onPaymentProof,
     onSync,
+    onMessageReaction,
   };
 
   useEffect(() => {
@@ -55,6 +56,7 @@ export function useSocket(orgId, onNewMessage, onAgentModeChanged, onMessageStat
     // Escuchar eventos con prefijo de org para aislamiento multi-tenant
     socket.on(`new_message_${orgId}`,       data => deliver('onNewMessage', data));
     socket.on(`agent_mode_changed_${orgId}`, data => deliver('onAgentModeChanged', data));
+    socket.on(`message_reaction_${orgId}`, data => deliver('onMessageReaction', data));
     socket.on(`status_update_${orgId}`,     data => deliver('onMessageStatus', data));
     socket.on(`order_created_${orgId}`,     data => deliver('onOrderCreated', data));
     socket.on(`bot_typing_${orgId}`,        data => deliver('onBotTyping', data));
