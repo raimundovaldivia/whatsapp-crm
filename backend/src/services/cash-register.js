@@ -4,14 +4,15 @@ function validDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
     && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
 }
-function summarize(routes, orders, expenses, from, to) {
+function summarize(routes, orders, expenses, from, to, warehousePayments = []) {
   const orderMap = new Map(orders.map(o => [`${o.source}_${o.id}`, o]));
+  const warehouseKeys = new Set(warehousePayments.map(order => `bot_${order.id}`));
   const delivered = new Map();
   for (const route of routes) {
     const stops = route.optimized_route?.length ? route.optimized_route : route.orders || [];
     for (const stop of stops) {
       const key = `${stop.source}_${stop.id}`;
-      if (route.stop_statuses?.[key] !== 'entregado') continue;
+      if (warehouseKeys.has(key) || route.stop_statuses?.[key] !== 'entregado') continue;
       const at = route.stop_times?.[key] || route.completed_at || route.sent_at || route.created_at;
       // One receipt per order, even if an old route repeats a delivered stop.
       if (delivered.has(key) && new Date(delivered.get(key).at) >= new Date(at)) continue;
@@ -24,7 +25,7 @@ function summarize(routes, orders, expenses, from, to) {
     const key = id == null ? `name:${name || 'Sin repartidor'}` : `id:${id}`;
     if (!drivers.has(key)) drivers.set(key, {
       key, driverId: id ?? null, driver: name || 'Sin repartidor',
-      deliveries: 0, cashDeliveries: 0, cash: 0, expenses: 0,
+      deliveries: 0, cashDeliveries: 0, warehouseCashSales: 0, cash: 0, expenses: 0,
       adjustments: 0, unresolved: 0, expectedCash: 0,
     });
     return drivers.get(key);
@@ -52,6 +53,16 @@ function summarize(routes, orders, expenses, from, to) {
       driver.cash += cash;
     }
   }
+  for (const order of warehousePayments) {
+    const driver = driverFor(order.driver_user_id, order.driver_name);
+    const cash = Number(order.payment_cash_amount);
+    driver.warehouseCashSales += 1;
+    driver.cash += cash;
+    receipts.push({
+      key: `bot_${order.id}`, day: order.day, at: order.paid_at, customer: order.customer_name || 'Cliente',
+      label: `#DR-${order.id} · Bodega`, driver: driver.driver, driverId: driver.driverId, cash, approximateDate: false,
+    });
+  }
   const daily = new Map();
   const getDay = day => { if (!daily.has(day)) daily.set(day, { day, cash: 0, expenses: 0 }); return daily.get(day); };
   receipts.forEach(row => { getDay(row.day).cash += row.cash; });
@@ -70,7 +81,7 @@ function summarize(routes, orders, expenses, from, to) {
     expenseCount: expenses.length, byDay: [...daily.values()].sort((a,b) => a.day.localeCompare(b.day)), byDriver };
 }
 async function report(pool, orgId, from, to) {
-  const [routes, orders, expenses, movements] = await Promise.all([
+  const [routes, orders, expenses, movements, warehousePayments] = await Promise.all([
     // Read all marked routes: an old route can have a delivery during this period.
     pool.query(`SELECT id,orders,optimized_route,stop_statuses,stop_payments,stop_payment_amounts,
       stop_extras,stop_times,completed_at,sent_at,created_at,driver_user_id,driver_name FROM delivery_routes
@@ -87,8 +98,17 @@ async function report(pool, orgId, from, to) {
       LEFT JOIN users u ON u.id=r.driver_user_id AND u.organization_id=m.organization_id
       WHERE m.organization_id=$1 AND m.method='efectivo'
       AND (m.created_at AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date ORDER BY m.created_at`, [orgId,from,to]),
+    pool.query(`SELECT o.id, o.customer_name, o.payment_cash_amount,
+      o.warehouse_payment_receiver_id AS driver_user_id, COALESCE(NULLIF(u.name, ''), u.email) AS driver_name,
+      o.payment_marked_at AT TIME ZONE 'UTC' AS paid_at,
+      TO_CHAR((o.payment_marked_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date, 'YYYY-MM-DD') AS day
+      FROM orders o
+      JOIN users u ON u.id=o.warehouse_payment_receiver_id AND u.organization_id=o.organization_id
+      WHERE o.organization_id=$1 AND o.warehouse_sale AND o.status='paid'
+      AND o.payment_method='efectivo' AND o.payment_cash_amount > 0
+      AND (o.payment_marked_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date`, [orgId, from, to]),
   ]);
-  const result=summarize(routes.rows, orders.rows, expenses.rows, from, to);
+  const result=summarize(routes.rows, orders.rows, expenses.rows, from, to, warehousePayments.rows);
   const days=new Map(result.byDay.map(row=>[row.day,{...row,adjustments:0}]));
   const drivers=new Map(result.byDriver.map(row=>[row.driverId == null ? `name:${row.driver}` : `id:${row.driverId}`,{...row}]));
   for(const movement of movements.rows){

@@ -62,8 +62,23 @@ test('cash report scopes every source to the organization and counts expenses be
     const route=makeRoute(1,1,'efectivo');
     for (const org of [1,2]) await engine.query(`INSERT INTO delivery_routes(organization_id,name,status,orders,stop_statuses,stop_payments,stop_times,created_at)
       VALUES($1,'Ruta','completed',$2,$3,$4,$5,'2026-01-01')`,[org,JSON.stringify(route.orders),JSON.stringify(route.stop_statuses),JSON.stringify(route.stop_payments),JSON.stringify(route.stop_times)]);
+    await engine.exec(`
+      INSERT INTO users (id, organization_id, email, password_hash, name, role)
+      VALUES (10, 1, 'ana@fixture.invalid', 'test-only', 'Ana', 'repartidor'),
+             (20, 2, 'leo@fixture.invalid', 'test-only', 'Leo', 'repartidor');
+      INSERT INTO orders (id, organization_id, items, status, warehouse_sale, payment_method,
+        payment_cash_amount, payment_marked_at, warehouse_payment_receiver_id)
+      VALUES (10, 1, '[]', 'paid', TRUE, 'efectivo', 4000, '2026-10-07 01:00:00', 10),
+             (11, 1, '[]', 'paid', TRUE, 'tarjeta', 0, '2026-10-06 12:00:00', 10),
+             (12, 1, '[]', 'cancelled', TRUE, 'efectivo', 7000, '2026-10-06 12:00:00', 10),
+             (13, 2, '[]', 'paid', TRUE, 'efectivo', 9000, '2026-10-06 12:00:00', 20),
+             (14, 1, '[]', 'paid', TRUE, 'efectivo', 2000, '2026-10-06 01:00:00', 10);
+    `);
     const result=await report(engine,1,'2026-10-06','2026-10-06');
-    assert.equal(result.cash,10000,'old routes with deliveries today must be included');
+    assert.equal(result.cash,14000,'old routes and attributed warehouse cash sales must be included');
+    assert.equal(result.byDriver.find(row => row.driverId === 10).expectedCash, 4000);
+    assert.equal(result.byDriver.find(row => row.driverId === 10).warehouseCashSales, 1);
+    assert.equal(result.byDriver.find(row => row.driverId === 10).deliveries, 0);
     assert.equal(result.expenses,50100,'all expenses, Chile date and tenant scoped');
     assert.equal(result.expenseCount,501);
   } finally { await engine.close(); }
