@@ -710,6 +710,7 @@ export default function App() {
       {view === 'marketing' && allowedViews.has('marketing') && (
         <MarketingFunnelPanel key={org?.id} initialPeriod={org?.slug === 'diez-rios-mrs96z69' ? 'week' : undefined}
           showRepurchase={org?.slug === 'diez-rios-mrs96z69'}
+          showCustomerStatistics={org?.slug === 'diez-rios-mrs96z69' && moduleOn('stats')}
           canSendFollowup={allowedViews.has('mensajeria') && Boolean(modules) && modules.mensajeria !== false} />
       )}
 
