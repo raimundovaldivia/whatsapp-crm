@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, CalendarDays, CheckCircle2, ChevronDown, CircleDollarSign, RefreshCw, UserRound, WalletCards, X } from 'lucide-react';
+import { Building2, CalendarClock, CheckCircle2, ChevronDown, CircleDollarSign, RefreshCw, Search, UserRound, WalletCards, X } from 'lucide-react';
 import { api, paymentProofsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
 import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
@@ -78,7 +78,7 @@ function evidenceLabel(order) {
 }
 
 export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } = {}) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const [month, setMonth] = useState(todayMonth());
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -433,81 +433,114 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     </div>;
   };
 
-  const card = (label, value, color, hint) => (
-    <div style={{ backgroundColor:colors.bgPanel, border:`1px solid ${colors.border}`, borderRadius:'12px', padding:'13px 15px' }}>
-      <div style={{ fontSize:'12px', textTransform:'uppercase', letterSpacing:'.45px', color:colors.textSecondary }}>{label}</div>
-      <div style={{ fontSize:'23px', fontWeight:800, color, marginTop:'4px' }}>{value}</div>
-      {hint && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginTop:'3px' }}>{hint}</div>}
+  const card = (label, value, hint, emphasized = false) => (
+    <div className={`payment-accounts__stat${emphasized ? ' payment-accounts__stat--receivable' : ''}`}>
+      <div className="payment-accounts__stat-label">{label}</div>
+      <strong className="payment-accounts__stat-value">{value}</strong>
+      <div className="payment-accounts__stat-caption">{hint}</div>
     </div>
   );
 
+  const collection = data?.dailyCollection;
+
   return (
-    <div className="payment-accounts" style={{ flex:1, overflowY:'auto', padding:'16px 24px', backgroundColor:colors.bgApp, '--accounts-accent':colors.green }}>
-      <div className="payment-accounts__toolbar" style={{ display:'flex', gap:'10px', alignItems:'center', flexWrap:'wrap', marginBottom:'14px' }}>
-        <div style={{ display:'flex', alignItems:'center', gap:'8px', color:colors.textPrimary, fontWeight:700 }}><WalletCards size={18} color={colors.green} /> Cuenta corriente</div>
-        <input type="month" min="2026-09" max={todayMonth()} value={month} disabled={busy} onChange={e => { if (e.target.value && e.target.value !== month) { setSelectedKeys(new Set()); setReminderResults(null); setLoading(true); setMonth(e.target.value); } }}
-          style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, border:`1px solid ${colors.border}`, borderRadius:'8px', padding:'7px 10px' }} />
-        <input className="payment-accounts__search" value={query} onChange={e => setQuery(e.target.value)} placeholder={view === 'accounts' ? "Buscar persona, empresa o teléfono…" : byDelivery ? "Buscar ruta, pedido, cliente o teléfono…" : "Buscar pedido, cliente o teléfono…"}
-          style={{ minWidth:'240px', flex:'0 1 320px', backgroundColor:colors.bgPanel, color:colors.textPrimary, border:`1px solid ${colors.border}`, borderRadius:'8px', padding:'8px 11px' }} />
-        <label style={{ display:'flex', alignItems:'center', gap:'6px', color:colors.textSecondary }}>
-          Estado <select style={inputStyle} value={statusFilter} disabled={busy} onChange={e => {
-            setStatusFilter(e.target.value);
-            setSelectedKeys(new Set());
-          }}>
-            <option value="all">Todos los estados</option>
-            <option value="pending">Pendientes de marcar</option>
-            <option value="paid">Pagados</option>
-            <option value="closed">Anulados o reembolsados</option>
-          </select>
-        </label>
-        <label style={{ display:'flex', alignItems:'center', gap:'6px', color:colors.textSecondary }}>
-          Transferencia <select style={inputStyle} value={transferFilter} disabled={busy} onChange={e => {
-            setTransferFilter(e.target.value);
-            setSelectedKeys(new Set());
-          }}>
-            <option value="all">Todos los medios</option>
-            <option value="with">Con transferencia</option>
-            <option value="without">Sin transferencia</option>
-          </select>
-        </label>
-        <label style={{ display:'flex', alignItems:'center', gap:'6px', color:colors.textSecondary }}>
-          Tipo de cliente <select style={inputStyle} value={clientTypeFilter} disabled={busy} onChange={e => {
-            setClientTypeFilter(e.target.value);
-            setSelectedKeys(new Set());
-          }}>
-            <option value="all">Todos los clientes</option>
-            <option value="empresa">Empresa</option>
-            <option value="personal">Particular</option>
-          </select>
-        </label>
-        <label style={{ display:'flex', alignItems:'center', gap:'6px', color:colors.textSecondary, cursor:'pointer' }}>
-          <input type="checkbox" checked={onlyDebtors} onChange={e => setOnlyDebtors(e.target.checked)} /> Solo con deuda
-        </label>
-        <button aria-label="Actualizar cuentas" onClick={load} disabled={busy || loading} style={{ marginLeft:'auto', border:`1px solid ${colors.border}`, backgroundColor:colors.bgPanel, color:colors.textSecondary, borderRadius:'8px', padding:'7px 9px', cursor:'pointer', display:'flex' }}><RefreshCw size={14} /></button>
+    <div className="payment-accounts" style={{
+      background: colors.bgApp,
+      color: colors.textPrimary,
+      colorScheme: isDark ? 'dark' : 'light',
+      '--accounts-accent': colors.green,
+      '--accounts-panel': colors.bgPanel,
+      '--accounts-border': colors.borderStrong,
+      '--accounts-secondary': colors.textSecondary,
+      '--accounts-receivable': isDark ? colors.amber : '#8a5106',
+      '--accounts-error': isDark ? colors.dangerSoft : '#a32736',
+    }}>
+      <div className="payment-accounts__overview">
+        <header className="payment-accounts__header">
+          <h1><WalletCards size={21} aria-hidden="true" /> Cuenta corriente</h1>
+          <div className="payment-accounts__period">
+            <input aria-label="Mes de la cuenta corriente" type="month" min="2026-09" max={todayMonth()} value={month} disabled={busy} onChange={e => { if (e.target.value && e.target.value !== month) { setSelectedKeys(new Set()); setReminderResults(null); setLoading(true); setMonth(e.target.value); } }} />
+            <button type="button" aria-label="Actualizar cuentas" title="Actualizar cuentas" onClick={load} disabled={busy || loading}>
+              <RefreshCw size={17} aria-hidden="true" />
+            </button>
+          </div>
+        </header>
+
+        {data?.summary && <div className="payment-accounts__stats" role="group" aria-label="Resumen del período">
+          {card('Por cobrar al cierre', CLP(data.summary.receivable), `${data.summary.debtors} cuentas con deuda`, true)}
+          {card('Total pedidos del mes', CLP(data.summary.order_total), `${data.summary.orders} pedidos creados`)}
+          {card('Pedidos entregados', CLP(data.summary.charges), `${data.summary.charged_orders} pedidos cargados`)}
+          {card('Efectivo recibido', CLP(data.summary.cash_payments), 'Registrado al entregar')}
+          {card('Transferencias respaldadas', CLP(data.summary.transfer_payments), 'Voucher, cartola o ambos')}
+          {card('Cuentas activas', data.summary.customers, 'Personas y empresas')}
+        </div>}
+
+        {collection && <div className="payment-accounts__collection">
+          <div className="payment-accounts__collection-title">
+            <CalendarClock size={17} aria-hidden="true" />
+            <strong>{collection.mode === 'preview' ? 'Simulación de cobranza diaria' : 'Última cobranza diaria'}</strong>
+            <time dateTime={collection.day}>{collection.day}</time>
+          </div>
+          <div className="payment-accounts__collection-counts">
+            <span>{collection.customers} clientes y {collection.orders} pedidos elegibles</span>
+            <span>{collection.queued} avisos en cola</span>
+            {collection.failed > 0 && <strong className="payment-accounts__collection-error">{collection.failed} con error</strong>}
+          </div>
+        </div>}
+
+        <details className="payment-accounts__notes">
+          <summary>Cómo se calculan los saldos</summary>
+          <p>El saldo inicial se estableció en $0 al 1 de septiembre de 2026. El saldo de cada cierre pasa al período siguiente.</p>
+          <p>Total pedidos usa la fecha de creación. La cuenta corriente registra el cargo completo de cada entrega y separa el efectivo de las transferencias.</p>
+        </details>
+
+        <div className="payment-accounts__filters" role="group" aria-label="Filtros de cuenta corriente">
+          <label className="payment-accounts__field payment-accounts__search">
+            <span>Buscar</span>
+            <span className="payment-accounts__search-input">
+              <Search size={16} aria-hidden="true" />
+              <input aria-label="Buscar en cuenta corriente" type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder={view === 'accounts' ? "Buscar persona, empresa o teléfono…" : byDelivery ? "Buscar ruta, pedido, cliente o teléfono…" : "Buscar pedido, cliente o teléfono…"} />
+            </span>
+          </label>
+          <label className="payment-accounts__field">
+            <span>Estado</span>
+            <select value={statusFilter} disabled={busy} onChange={e => {
+              setStatusFilter(e.target.value);
+              setSelectedKeys(new Set());
+            }}>
+              <option value="all">Todos los estados</option>
+              <option value="pending">Pendientes de marcar</option>
+              <option value="paid">Pagados</option>
+              <option value="closed">Anulados o reembolsados</option>
+            </select>
+          </label>
+          <label className="payment-accounts__field">
+            <span>Transferencia</span>
+            <select value={transferFilter} disabled={busy} onChange={e => {
+              setTransferFilter(e.target.value);
+              setSelectedKeys(new Set());
+            }}>
+              <option value="all">Todos los medios</option>
+              <option value="with">Con transferencia</option>
+              <option value="without">Sin transferencia</option>
+            </select>
+          </label>
+          <label className="payment-accounts__field">
+            <span>Tipo de cliente</span>
+            <select value={clientTypeFilter} disabled={busy} onChange={e => {
+              setClientTypeFilter(e.target.value);
+              setSelectedKeys(new Set());
+            }}>
+              <option value="all">Todos los clientes</option>
+              <option value="empresa">Empresa</option>
+              <option value="personal">Particular</option>
+            </select>
+          </label>
+          <label className="payment-accounts__debt-filter">
+            <input type="checkbox" checked={onlyDebtors} onChange={e => setOnlyDebtors(e.target.checked)} /> Solo con deuda
+          </label>
+        </div>
       </div>
-
-      <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:'12px', display:'flex', alignItems:'center', gap:'6px' }}>
-        <CalendarDays size={13} /> Saldo inicial establecido en $0 al 1 de septiembre de 2026. Cada cierre pendiente pasa como saldo inicial del mes siguiente.
-      </div>
-
-      {data?.dailyCollection && <p style={{ color: colors.textSecondary, fontSize: 13, margin: '8px 0 12px' }}>
-        <strong>{data.dailyCollection.mode === 'preview' ? 'Simulación de cobranza diaria' : 'Última cobranza diaria'}</strong>
-        {' · '}{data.dailyCollection.day}{' · '}{data.dailyCollection.customers} clientes y {data.dailyCollection.orders} pedidos elegibles
-        {' · '}{data.dailyCollection.queued} avisos en cola
-        {data.dailyCollection.failed > 0 && ` · ${data.dailyCollection.failed} con error`}
-      </p>}
-      {data?.summary && <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(160px,1fr))', gap:'9px', marginBottom:'15px' }}>
-        {card('Total pedidos del mes', CLP(data.summary.order_total), colors.info, `${data.summary.orders} pedidos creados`) }
-        {card('Por cobrar al cierre', CLP(data.summary.receivable), colors.amber, `${data.summary.debtors} cuentas con deuda`)}
-        {card('Pedidos entregados', CLP(data.summary.charges), colors.textPrimary, `${data.summary.charged_orders} pedidos cargados`) }
-        {card('Efectivo recibido', CLP(data.summary.cash_payments), colors.success, 'Registrado al entregar')}
-        {card('Transferencias respaldadas', CLP(data.summary.transfer_payments), colors.teal, 'Voucher, cartola o ambos')}
-        {card('Cuentas activas', data.summary.customers, colors.infoSoft || '#60a5fa', 'Personas y empresas')}
-      </div>}
-
-      {data?.summary && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, margin:'-7px 0 13px' }}>
-        Total pedidos usa la fecha de creación. La cuenta corriente registra el cargo completo de cada entrega y separa el pago en efectivo de la transferencia.
-      </div>}
 
       <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center', marginBottom:14 }}>
         {views.map(([key,label]) =>
