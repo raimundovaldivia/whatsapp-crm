@@ -23,7 +23,7 @@ function DataTable({ columns, rows, empty, colors }) {
   );
 }
 
-export default function CustomerStatisticsPanel() {
+export default function CustomerStatisticsPanel({ embedded = false }) {
   const { colors } = useTheme();
   const [days, setDays] = useState('30');
   const [commune, setCommune] = useState('');
@@ -59,7 +59,7 @@ export default function CustomerStatisticsPanel() {
   const heading = { margin: '0 0 10px', fontSize: 15 };
   const totals = data?.totals;
   return (
-    <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '20px 24px', background: colors.bg, color: colors.textPrimary }}>
+    <div style={embedded ? { minWidth: 0 } : { flex: 1, minHeight: 0, overflow: 'auto', padding: '20px 24px', background: colors.bg, color: colors.textPrimary }}>
       <div style={{ display: 'flex', alignItems: 'end', flexWrap: 'wrap', gap: 12, marginBottom: 18 }}>
         <label style={field}>Período
           <select style={control} value={days} onChange={event => setDays(event.target.value)}>

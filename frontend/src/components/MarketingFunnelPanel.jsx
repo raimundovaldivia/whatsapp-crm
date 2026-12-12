@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 
 const RepurchaseDashboard = lazy(() => import('./RepurchaseDashboard.jsx'));
+const CustomerStatisticsPanel = lazy(() => import('./CustomerStatisticsPanel.jsx'));
 import { useTheme } from '../theme.js';
 import { dashboardAPI, metaAPI } from '../utils/api.js';
 import './MarketingFunnelPanel.css';
@@ -120,9 +121,10 @@ function DailyTrend({ days }) {
   </section>;
 }
 
-export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurchase = false, canSendFollowup = false }) {
+export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurchase = false, showCustomerStatistics = false, canSendFollowup = false }) {
   const { colors } = useTheme();
-  const [section, setSection] = useState('acquisition');
+  const [selectedSection, setSection] = useState('acquisition');
+  const section = selectedSection === 'customers' && !showCustomerStatistics ? 'acquisition' : selectedSection;
   const [period, setPeriod] = useState(initialPeriod);
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState(null);
@@ -160,13 +162,18 @@ export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurch
           </select>
         </label>}
       </header>
-      {showRepurchase && <nav aria-label="Secciones del Dashboard" className="repurchase-nav">
+      {(showRepurchase || showCustomerStatistics) && <nav aria-label="Secciones del Dashboard" className="repurchase-nav">
         <button type="button" aria-pressed={section === 'acquisition'} onClick={() => setSection('acquisition')}>Adquisición</button>
-        <button type="button" aria-pressed={section === 'repurchase'} onClick={() => setSection('repurchase')}>Recompra</button>
+        {showRepurchase && <button type="button" aria-pressed={section === 'repurchase'} onClick={() => setSection('repurchase')}>Recompra</button>}
+        {showCustomerStatistics && <button type="button" aria-pressed={section === 'customers'} onClick={() => setSection('customers')}>Clientes y zonas</button>}
       </nav>}
-      {section === 'repurchase' ? <Suspense fallback={<p role="status">Cargando recompra…</p>}>
+      {section === 'repurchase' && <Suspense fallback={<p role="status">Cargando recompra…</p>}>
         <RepurchaseDashboard canSendFollowup={canSendFollowup} />
-      </Suspense> : <>
+      </Suspense>}
+      {section === 'customers' && <Suspense fallback={<p role="status">Cargando clientes y zonas…</p>}>
+        <CustomerStatisticsPanel embedded />
+      </Suspense>}
+      {section === 'acquisition' && <>
       {!current && <p role="status" className="marketing-card marketing-report">Cargando métricas…</p>}
       {current?.error && <div className="marketing-card marketing-report" role="alert">
         <p>No fue posible cargar las métricas.</p><button type="button" onClick={() => setReload(value => value + 1)}>Reintentar</button>
