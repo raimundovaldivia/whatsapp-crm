@@ -25,8 +25,37 @@ export default function ClientAddressFields({
   details, onDetailsChange,
   colors,
   compact = false,
+  verifyWithMaps = false,
 }) {
   const [options, setOptions] = useState([]);
+  const [editingAddress, setEditingAddress] = useState(false);
+  const [verification, setVerification] = useState(null);
+  const street = String(address || '').trim();
+  const commune = String(city || '').trim();
+  const lookupKey = JSON.stringify([street, commune]);
+
+  useEffect(() => {
+    if (!verifyWithMaps || editingAddress || street.length < 5 || commune.length < 3) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setVerification({ key: lookupKey, status: 'loading' });
+      api.post('/orders/verify-delivery-address', { address: street, commune }, { signal: controller.signal })
+        .then(({ data }) => {
+          if (!controller.signal.aborted) setVerification({ ...data, key: lookupKey });
+        }).catch(() => {
+          if (!controller.signal.aborted) setVerification({ key: lookupKey, status: 'unavailable' });
+        });
+    }, 300);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [verifyWithMaps, editingAddress, street, commune, lookupKey]);
+
+  const check = verification?.key === lookupKey ? verification : null;
+  const verificationMessage = {
+    loading: 'Verificando dirección y comuna…',
+    verified: check?.zoneConflict ? 'Dirección verificada. Revisa la zona de reparto.' : 'La dirección coincide con la comuna.',
+    review: 'Revisa la calle, el número y la comuna.',
+    unavailable: 'Verificación temporalmente no disponible.',
+  }[check?.status];
 
   useEffect(() => {
     let alive = true;
@@ -68,10 +97,16 @@ export default function ClientAddressFields({
           {options.map((option, index) => <option key={`${option.address}_${option.city}_${index}`} value={index}>{option.label}</option>)}
         </select>
       )}
-      <div style={{ display:'grid', gridTemplateColumns:'minmax(0,2fr) minmax(110px,1fr)', gap: compact ? '6px' : '8px' }}>
+      <div onFocus={() => setEditingAddress(true)}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setEditingAddress(false); }}
+        style={{ display:'grid', gridTemplateColumns:'minmax(0,2fr) minmax(110px,1fr)', gap: compact ? '6px' : '8px' }}>
         <input value={address} onChange={event => onAddressChange(event.target.value)} placeholder="Calle y número" style={inputStyle} />
         <input value={city} onChange={event => onCityChange(event.target.value)} placeholder="Ciudad / Comuna" style={inputStyle} />
       </div>
+      {verificationMessage && <div role="status" style={{ fontSize: '12px', color: colors.textSecondary }}>
+        {verificationMessage}{check.zone && ` Zona sugerida: ${check.zone}.`}
+        {' '}<span translate="no" style={{ whiteSpace: 'nowrap', color: colors.textPrimary }}>Google Maps</span>
+      </div>}
       <AddressDetailFields details={details} onChange={onDetailsChange} style={inputStyle} />
     </div>
   );

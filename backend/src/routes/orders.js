@@ -11,6 +11,8 @@ const { addressDetails, shippingObject, shopifyAddress } = require('../utils/add
 
 const manualPricing = require('../services/manual-order-pricing');
 const express     = require('express');
+const axios = require('axios');
+const { verifyDeliveryAddress } = require('../services/verify-delivery-address');
 const router      = express.Router();
 const db          = require('../db/database');
 const { getPool } = require('../db/database');
@@ -45,7 +47,17 @@ router.use(requireAuth);
 router.use((req, res, next) => {
   if (req.method === 'GET') return next();
   const deliveryEdit = req.method === 'PATCH' && (/^\/(set-items|history-edit|reschedule|schedule-delivery)$/.test(req.path) || /^\/(?:shopify\/)?\d+\/address$/.test(req.path));
-  return requireRole('owner', 'admin', 'supervisor', ...(deliveryEdit ? ['coordinador'] : []))(req, res, next);
+  return requireRole('owner', 'admin', 'supervisor', ...((deliveryEdit || (req.method === 'POST' && req.path === '/verify-delivery-address')) ? ['coordinador'] : []))(req, res, next);
+});
+
+router.post('/verify-delivery-address', async (req, res) => {
+  const { address, commune } = req.body || {};
+  res.set('Cache-Control', 'no-store');
+  const result = await verifyDeliveryAddress({
+    address, commune, apiKey: process.env.GOOGLE_MAPS_API_KEY, orgId: req.orgId, axios,
+    loadKnownZones: () => loadVerifiedAddressZones(getPool(), req.orgId),
+  });
+  res.json(result);
 });
 
 router.patch('/delivery-zone', async (req, res) => {
