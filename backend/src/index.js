@@ -190,7 +190,7 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001;
 let eggRepurchaseTimer;
 
-const { setupDatabase, ensureMessageReactionsColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema } = require('./db/setup');
+const { setupDatabase, ensureMessageReactionsColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema } = require('./db/setup');
 
 require('./services/database-startup').prepareDatabase(setupDatabase, process.env, () =>
   ensureDispatchAddressColumns(require('./db/database').getPool())
@@ -205,6 +205,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureRepurchaseIntervalColumn(pool);
   await ensureBroadcastEvolutionClaims(pool);
   await ensureCustomerStatisticsSchema(pool);
+  await ensureWarehouseSalesSchema(pool);
   await ensureMessageReactionsColumn(pool);
   // Producción omite el bootstrap general, pero necesita migrar el catálogo vigente.
   if (process.env.SKIP_DATABASE_SETUP === '1') {

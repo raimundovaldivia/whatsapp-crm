@@ -50,10 +50,16 @@ test('public quote, both manual order forms, persisted prices and WhatsApp summa
   try {
     await load('src/db/setup.js',{ pg:{ Pool } }).setupDatabase();
     await engine.exec("INSERT INTO organizations(id,name,slug) VALUES(1,'Test','diez-rios-mrs96z69'); INSERT INTO conversations(id,organization_id,phone_number,contact_name) VALUES(2,1,'56900000000','QA');");
+    await engine.exec(`
+      INSERT INTO whatsapp_channels (id, organization_id, provider, name, evolution_api_url, evolution_instance, webhook_token)
+      VALUES (3, 1, 'evolution', 'QA', 'https://fixture.invalid', 'qa', 'test-only');
+      UPDATE conversations SET whatsapp_channel_id = 3 WHERE id = 2;
+    `);
     for (const p of catalog) await query('INSERT INTO products(id,organization_id,title,price,stock,active,is_business) VALUES($1,1,$2,$3,40,true,false)', [p.id,p.title,p.price]);
     const db = load('src/db/database.js',{pg:{Pool}});
     let message;
     const deps = {'../db/database':db,'../middleware/auth':{requireAuth:noop,requireRole:()=>noop},
+      './whatsapp-history-import': require('express').Router(),
       '../services/manual-order-pricing':pricing, '../services/order-notices':{enabled:async()=>true,send:async(_org,_to,n)=>{message=n.details;return {};}}};
     const products = load('src/routes/products.js',deps), orders = load('src/routes/orders.js',deps);
     const chat = load('src/routes/conversations.js',deps), store=load('src/routes/store.js',deps);
@@ -80,5 +86,17 @@ test('public quote, both manual order forms, persisted prices and WhatsApp summa
     const stale=await post(chat,'/2/orders',request,{id:'2'});
     assert.equal(stale.code,409);
     assert.equal(Number((await query('SELECT count(*) AS n FROM orders')).rows[0].n),2);
+
+    const warehouseInput = { ...input, phone: null };
+    const warehouseQuote = await post(products, '/order-quote', warehouseInput);
+    assert.equal(warehouseQuote.code, 200, JSON.stringify(warehouseQuote.body));
+    const walkIn = await post(orders, '/', {
+      ...warehouseInput, manualPricing: true, quoteSignature: warehouseQuote.body.signature,
+      customerName: 'Cliente de bodega', saleType: 'warehouse', paymentMethod: 'efectivo',
+    });
+    assert.equal(walkIn.code, 201, JSON.stringify(walkIn.body));
+    assert.equal(walkIn.body.order.customer_phone, null);
+    assert.equal(walkIn.body.order.payment_method, 'efectivo');
+    assert.ok(walkIn.body.order.delivered_at);
   } finally { await engine.close(); }
 });

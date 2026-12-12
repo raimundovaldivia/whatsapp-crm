@@ -501,6 +501,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       // Mapeos legacy bot → CRM (payment_received = pagado pero pendiente envío)
       const legacyMap = { draft: 'nuevo', sent: 'nuevo', payment_received: 'por_despachar' };
       const effective = legacyMap[crmKey] || crmKey;
+      if (statusFilter === 'entregado' && o.raw.warehouse_sale && o.raw.delivered_at && crmKey === 'paid') return true;
       if (statusFilter === 'upcoming') return String(o.raw.delivery_date || '').slice(0, 10) > new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date()) && !['cancelled', 'entregado'].includes(effective);
       return effective === statusFilter;
     });
@@ -519,10 +520,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const totalPages  = Math.ceil(filtered.length / PAGE_SIZE);
   const paginated   = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  // Helper para sumar ventas: solo shopify_orders, excluye voided/refunded
-  // (los pedidos bot que pasaron por Shopify ya están en shopify_orders)
+  // Los pedidos del CRM que pasan por Shopify ya se cuentan en Shopify.
   const sumarValidos = (orders) => orders.reduce((sum, o) => {
-    if (o.source === 'bot') return sum;
+    if (o.source === 'bot' && !(o.raw.warehouse_sale && o.botStatus === 'paid')) return sum;
     if (['VOIDED', 'REFUNDED'].includes(o.financialStatus)) return sum;
     return sum + (o.total || 0);
   }, 0);
@@ -1470,7 +1470,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                       onAddressUpdated={load}
                       onDispatch={handleDispatch}
                     />}
-                  {deliveryZones.length > 0 && (
+                  {deliveryZones.length > 0 && !order.raw.warehouse_sale && (
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: 8, fontSize: 12 }}>
                       Zona de despacho
                       <select
@@ -1532,7 +1532,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
         <NewOrderModal
           colors={colors}
           onClose={() => setShowNewOrder(false)}
-          onSaved={() => { setShowNewOrder(false); load(); showToast('✅ Pedido creado'); }}
+          onSaved={warehouseSale => { setShowNewOrder(false); load(); showToast(warehouseSale ? 'Venta en bodega registrada' : 'Pedido creado'); }}
         />
       )}
 
@@ -1827,6 +1827,10 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ color: colors.textPrimary, fontSize: '14px', fontWeight: 500 }}>{order.customer_name || order.contact_name}</div>
           <div style={{ color: colors.textSecondary, fontSize: '12px', marginTop: '1px' }}>{order.customer_phone || order.phone_number || '—'} · {formatDateTime(order.created_at)}</div>
+          {order.warehouse_sale && <div style={{ color: colors.teal, fontSize: '12px', marginTop: '3px' }}>
+            {[order.status === 'paid' ? 'Entregado en bodega' : 'Venta en bodega',
+              DISPATCH_PAYMENT_LABELS[order.payment_method]].filter(Boolean).join(' · ')}
+          </div>}
         </div>
 
         <div style={{ color: colors.textSecondary, fontSize: '12px', textAlign: 'right', flexShrink: 0, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -2028,7 +2032,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
   );
 }
 
-const DISPATCH_PAYMENT_LABELS = { transferencia: 'Transferencia', efectivo: 'Efectivo', mixto: 'Mixto', otro: 'Otro' };
+const DISPATCH_PAYMENT_LABELS = { transferencia: 'Transferencia', efectivo: 'Efectivo', mixto: 'Mixto', otro: 'Otro', tarjeta: 'Tarjeta' };
 
 function DispatchAction({ source, id, order, onDispatch }) {
   const { colors } = useTheme();
@@ -2047,7 +2051,7 @@ function DispatchAction({ source, id, order, onDispatch }) {
     const pendingTransfer = order.payment_method === 'transferencia' && !paid;
     return <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.teal }}>
-        <CheckCircle size={13} /> Despachado
+        <CheckCircle size={13} /> {order.warehouse_sale ? 'Entregado en bodega' : 'Despachado'}
         {recordedMethod && !pendingTransfer ? ' · ' + recordedMethod : ''}
       </span>
       {pendingTransfer && (
@@ -2303,6 +2307,13 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, o
 function NewOrderModal({ colors, onClose, onSaved }) {
   const EMPTY_ITEM = { productId: '', name: '', quantity: 1, price: '' };
   const [form, setForm] = useState({ customerName: '', phone: '', address: '', city: '', ...addressDetails(), status: 'nuevo' });
+  const [saleType, setSaleType] = useState('delivery');
+  const [paymentMethod, setPaymentMethod] = useState('');
+  const warehouseSale = saleType === 'warehouse';
+  const phoneDigits = form.phone.replace(/\D/g, '');
+  const warehousePhoneValid = !form.phone.trim()
+    || (/^\+?[\d\s().-]+$/.test(form.phone.trim()) && /^\d{8,15}$/.test(phoneDigits));
+  const pricingPhone = warehouseSale ? (phoneDigits.replace(/^9\d{8}$/, '56$&') || null) : form.phone;
   const [items, setItems] = useState([{ ...EMPTY_ITEM }]);
   const [products, setProducts] = useState([]);
   const [productsLoading, setProductsLoading] = useState(true);
@@ -2419,9 +2430,14 @@ function NewOrderModal({ colors, onClose, onSaved }) {
     discount: item.discount, discountType: item.discountType,
   }));
   const ready = items.every(item => item.name.trim() && String(item.price).trim() !== '' && Number(item.quantity) > 0);
-  const pricing = useManualOrderPricing(form.phone, pricingItems, ready);
+  const pricing = useManualOrderPricing(pricingPhone, pricingItems, ready && (!warehouseSale || warehousePhoneValid));
 
   const handleSave = async () => {
+    if (saving) return;
+    if (warehouseSale && (!warehousePhoneValid || !paymentMethod)) {
+      setError(!warehousePhoneValid ? 'Corrige el teléfono o deja el campo vacío.' : 'Selecciona efectivo o tarjeta.');
+      return;
+    }
     if (!form.customerName.trim()) { setError('El nombre del cliente es requerido'); return; }
     if (items.some(i => !i.name.trim())) { setError('Completa el nombre de todos los productos'); return; }
     if (items.some(i => !Number.isSafeInteger(Number(i.quantity)) || Number(i.quantity) < 1)) {
@@ -2433,8 +2449,11 @@ function NewOrderModal({ colors, onClose, onSaved }) {
     if (!pricing.quote) { setError('Revisa los precios antes de crear el pedido.'); return; }
     setSaving(true); setError('');
     try {
-      await api.post('/orders', { ...form, ...pricing.orderBody });
-      onSaved();
+      await api.post('/orders', {
+        ...form, ...pricing.orderBody,
+        ...(warehouseSale ? { saleType, paymentMethod } : {}),
+      });
+      onSaved(warehouseSale);
     } catch (err) {
       if (err.response?.status === 409) pricing.refresh();
       setError(err.response?.data?.error || 'Error creando pedido');
@@ -2454,11 +2473,19 @@ function NewOrderModal({ colors, onClose, onSaved }) {
         {/* Header */}
         <div style={{ padding: '18px 20px', borderBottom: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: colors.textPrimary }}>Nuevo pedido</h2>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', color: colors.textSecondary, cursor: 'pointer', padding: '4px' }}><X size={18} /></button>
+          <button onClick={onClose} disabled={saving} aria-label="Cerrar nuevo pedido" style={{ background: 'none', border: 'none', color: colors.textSecondary, cursor: 'pointer', padding: '4px' }}><X size={18} /></button>
         </div>
 
         {/* Body */}
         <div style={{ overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          <div>
+            <label htmlFor="new-order-sale-type" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Tipo de pedido</label>
+            <select id="new-order-sale-type" style={inp} value={saleType} onChange={e => { setSaleType(e.target.value); setError(''); }}>
+              <option value="delivery">Pedido para despacho</option>
+              <option value="warehouse">Venta directa en bodega</option>
+            </select>
+            {warehouseSale && <p style={{ margin: '6px 0 0', fontSize: '12px', color: colors.textSecondary }}>La venta quedará entregada y pagada al registrarla.</p>}
+          </div>
 
           {/* Cliente */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
@@ -2471,17 +2498,28 @@ function NewOrderModal({ colors, onClose, onSaved }) {
               <SuggestList field="customerName" />
             </div>
             <div style={{ position: 'relative' }}>
-              <label style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>
-                Teléfono {lookingUp && <span style={{ color: colors.textSecondary, fontStyle: 'italic' }}>buscando...</span>}
+              <label htmlFor="new-order-phone" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>
+                Teléfono{warehouseSale ? ' (opcional)' : ''} {lookingUp && <span style={{ color: colors.textSecondary, fontStyle: 'italic' }}>buscando...</span>}
               </label>
-              <input style={inp} value={form.phone}
+              <input id="new-order-phone" type="tel" style={inp} value={form.phone}
                 onChange={e => { setField('phone', e.target.value); fetchSuggestions('phone', e.target.value); }}
                 onBlur={e => { setTimeout(() => setSuggestFor(null), 150); lookupContact(e.target.value); }}
                 placeholder="56987654321" autoComplete="off" />
               <SuggestList field="phone" />
+              {warehouseSale && !warehousePhoneValid && <p style={{ margin: '6px 0 0', fontSize: '12px', color: colors.red }}>Corrige el teléfono o deja el campo vacío.</p>}
             </div>
           </div>
 
+          {warehouseSale ? (
+            <div>
+              <label htmlFor="new-order-payment-method" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Medio de pago *</label>
+              <select id="new-order-payment-method" required style={inp} value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)}>
+                <option value="">Selecciona el medio de pago</option>
+                <option value="efectivo">Efectivo</option>
+                <option value="tarjeta">Tarjeta</option>
+              </select>
+            </div>
+          ) : <>
           <div>
             <label style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Dirección</label>
             <ClientAddressFields phone={form.phone} address={form.address} city={form.city}
@@ -2497,6 +2535,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
               <option value="paid">Pagado</option>
             </select>
           </div>
+          </>}
 
           {/* Productos */}
           <div>
@@ -2560,12 +2599,12 @@ function NewOrderModal({ colors, onClose, onSaved }) {
 
         {/* Footer */}
         <div style={{ padding: '14px 20px', borderTop: `1px solid ${colors.border}`, display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-          <button onClick={onClose} style={{ padding: '8px 18px', borderRadius: '8px', border: `1px solid ${colors.border}`, background: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '13px' }}>
+          <button onClick={onClose} disabled={saving} style={{ padding: '8px 18px', borderRadius: '8px', border: `1px solid ${colors.border}`, background: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '13px' }}>
             Cancelar
           </button>
-          <button onClick={handleSave} disabled={saving || !pricing.quote}
+          <button onClick={handleSave} disabled={saving || !pricing.quote || (warehouseSale && (!warehousePhoneValid || !paymentMethod))}
             style={{ padding: '8px 20px', borderRadius: '8px', border: 'none', backgroundColor: colors.green, color: 'white', fontWeight: 700, fontSize: '13px', cursor: saving ? 'not-allowed' : 'pointer', opacity: saving ? 0.7 : 1 }}>
-            {saving ? 'Guardando...' : 'Crear pedido'}
+            {saving ? 'Guardando...' : warehouseSale ? 'Registrar venta en bodega' : 'Crear pedido'}
           </button>
         </div>
       </div>

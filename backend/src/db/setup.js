@@ -132,6 +132,24 @@ async function ensureCustomerStatisticsSchema(client) {
   `);
 }
 
+async function ensureWarehouseSalesSchema(client) {
+  await client.query(`
+    DO $warehouse_sales$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'orders'::regclass
+          AND attname = 'warehouse_sale' AND NOT attisdropped) THEN
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS warehouse_sale BOOLEAN NOT NULL DEFAULT FALSE;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'orders'::regclass
+          AND conname = 'orders_payment_method_check'
+          AND pg_get_constraintdef(oid) LIKE '%tarjeta%') THEN
+        ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_payment_method_check;
+        ALTER TABLE orders ADD CONSTRAINT orders_payment_method_check
+          CHECK(payment_method IS NULL OR payment_method IN ('efectivo','transferencia','mixto','otro','tarjeta')) NOT VALID;
+      END IF;
+    END $warehouse_sales$;
+  `);
+}
+
 async function setupDatabase() {
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
@@ -894,9 +912,6 @@ async function setupDatabase() {
       ALTER TABLE shopify_orders
         ADD COLUMN IF NOT EXISTS payment_cash_amount NUMERIC(12,2),
         ADD COLUMN IF NOT EXISTS payment_transfer_amount NUMERIC(12,2);
-      ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_payment_method_check;
-      ALTER TABLE orders ADD CONSTRAINT orders_payment_method_check
-        CHECK(payment_method IS NULL OR payment_method IN ('efectivo','transferencia','mixto','otro')) NOT VALID;
       ALTER TABLE shopify_orders DROP CONSTRAINT IF EXISTS shopify_orders_payment_method_check;
       ALTER TABLE shopify_orders ADD CONSTRAINT shopify_orders_payment_method_check
         CHECK(payment_method IS NULL OR payment_method IN ('efectivo','transferencia','mixto','otro')) NOT VALID;
@@ -2103,6 +2118,7 @@ async function setupDatabase() {
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);
     await ensureCustomerStatisticsSchema(client);
+    await ensureWarehouseSalesSchema(client);
     console.log('✅ DB PostgreSQL multi-tenant configurada');
   } finally {
     client.release();
@@ -2110,4 +2126,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureMessageReactionsColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema };
+module.exports = { setupDatabase, ensureMessageReactionsColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
