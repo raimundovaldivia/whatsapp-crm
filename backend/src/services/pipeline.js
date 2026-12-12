@@ -2144,15 +2144,17 @@ REGLAS ABSOLUTAS:
     /\brestricci[oó]n\s+de\s+horario\b/i,
     /\b(d[eé]jalo|d[eé]jenlo|dejar|entregar|toca(r)?|timbre|conserjer[ií]a|port[oó]n|reja)\b.{0,30}\b(timbre|conserjer[ií]a|port[oó]n|reja|vecin|casa|depto|departamento)\b/i,
   ];
-  // No confundir con cambiar productos o cancelar: esas van por su propio flujo.
+  // Una instrucción de entrega puede mencionar los productos que ya van en el pedido.
+  const dropOffMessage = userMessage.trim().replace(/^si no (?:estamos|estoy|hay nadie)[, ]+/iu, '');
+  const isDropOffInstruction = /^(?:que\s+)?(?:d[eé]jen|dejar|entreguen)(?:los?|las?)?(?:\s+(?:los|las|el|la)\s+(?:huevos|huesos|pedido|caja|bandeja))?\s+(?:en|con)\s+(?:(?:la|el)\s+)?(?:conserjer[ií]a|porter[ií]a|conserje|portero)[.!\s]*$/iu.test(dropOffMessage);
+  // Los cambios de productos y las cancelaciones siguen su propio flujo.
   const looksLikeProductChange = /\b(agrega|añade|anade|quita|saca|cambia|otra|otro|m[aá]s|bandeja|caja|docena|talla|xl|jumbo|huevos?|aceitunas?)\b/i.test(userMessage);
   const looksLikeCancel = ordersAgent.isCancelDuringCollection(userMessage) || intentResult?.intent === 'cancel_order';
   const isDeliveryPref = activeOrder
     && EDITABLE_OR_ACTIVE(activeOrder.status)
     && userMessage.length <= 500
-    && !looksLikeProductChange
     && !looksLikeCancel
-    && DELIVERY_PREF_PATTERNS.some(p => p.test(userMessage));
+    && (isDropOffInstruction || (!looksLikeProductChange && DELIVERY_PREF_PATTERNS.some(p => p.test(userMessage))));
 
   if (isDeliveryPref) {
     const pref = userMessage.trim().slice(0, 200);
@@ -2160,15 +2162,25 @@ REGLAS ABSOLUTAS:
     const hi = first ? ` ${first}` : '';
     try {
       const stamp = new Date().toLocaleString('es-CL', { timeZone: 'America/Santiago' });
-      await getPool().query(
+      const { rowCount } = await getPool().query(
         `UPDATE orders
             SET delivery_note = $1,
                 notes = COALESCE(notes, '') || $2,
                 updated_at = NOW()
           WHERE id = $3 AND organization_id = $4`,
         [pref, `\n[bot] Preferencia de horario del cliente (${stamp}): "${pref}"`, activeOrder.id, orgId]
-      ).catch(() => {});
-    } catch (e) { console.warn('[Pipeline] no se pudo anotar preferencia de horario:', e.message); }
+      );
+      if (rowCount !== 1) throw new Error('No se actualizó el pedido');
+    } catch (e) {
+      console.warn('[Pipeline] no se pudo anotar preferencia de entrega:', e.message);
+      return {
+        response: `Gracias por avisar${hi}. Le pido al equipo que confirme tu instrucción de entrega por este chat.`,
+        agentType: 'orders',
+        newState: currentState,
+        switchToHuman: true,
+        escalationReason: `Revisar instrucción de entrega para ${crmOrderLabel(activeOrder.id)}: "${pref}"`,
+      };
+    }
     L.agent('orders', 0);
     L.step('delivery_pref', `pedido ${crmOrderLabel(activeOrder.id)}: "${pref}"`);
     return {
