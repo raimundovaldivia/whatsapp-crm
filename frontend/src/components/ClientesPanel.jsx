@@ -821,6 +821,13 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
                                 <div><span style={{ color: colors.textPrimary }}>Cliente desde:</span> {formatDate(c.createdAt)}</div>
                                 {c.phone && <div><span style={{ color: colors.textPrimary }}>Teléfono:</span> {c.phone}</div>}
 
+                                {c.deliveryZone && <div>
+                                  <span style={{ color: colors.textPrimary }}>Zona de despacho</span>
+                                  {' · '}{c.deliveryZone.zone?.name || 'Sin zona'}
+                                  {c.deliveryZone.state === 'suggested' && ' (sugerida)'}
+                                  {c.deliveryZone.state === 'confirmed' && ' (confirmada)'}
+                                </div>}
+
                                 {Object.hasOwn(c, 'reportedGender') && (
                                   <div>
                                     <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>

@@ -12,9 +12,55 @@ const { getMarketingFunnel } = require('../services/marketing-funnel');
 
 const { getCustomerStatistics } = require('../services/customer-statistics');
 const { zoneById } = require('../services/order-delivery-zone');
+const { getCustomerZones, refreshCustomerZones, saveCustomerZone } = require('../services/customer-zone-directory');
 
 router.use(requireAuth);
 router.use(requireRole('owner', 'admin'));
+
+router.get('/customer-zones', async (req, res) => {
+  const { search = '', commune = '', zone = '', state = '' } = req.query;
+  const page = Number(req.query.page ?? 1);
+  if (typeof search !== 'string' || search.length > 100 || !Number.isSafeInteger(page) || page < 1
+    || !['', 'unknown', 'La Serena', 'Coquimbo'].includes(commune)
+    || (zone && zone !== 'unknown' && !zoneById(zone))
+    || !['', 'confirmed', 'suggested', 'unassigned'].includes(state)) {
+    return res.status(400).json({ error: 'Filtros de zonas inválidos' });
+  }
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({ data: await getCustomerZones(getPool(), req.orgId, { search, commune, zone, state, page }) });
+  } catch (error) {
+    console.error('[Dashboard/CustomerZones]', error.message);
+    res.status(500).json({ error: 'No se pudieron cargar las zonas de clientes' });
+  }
+});
+
+router.post('/customer-zones/refresh', async (req, res) => {
+  try {
+    const updated = await refreshCustomerZones(getPool(), req.orgId);
+    res.json({ updated });
+  } catch (error) {
+    console.error('[Dashboard/CustomerZones:Refresh]', error.message);
+    res.status(500).json({ error: 'No se pudieron actualizar las zonas de clientes' });
+  }
+});
+
+router.patch('/customer-zones/:id', async (req, res) => {
+  const { zoneId } = req.body || {};
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0 || id > 2147483647 || (zoneId !== null && !zoneById(zoneId))) {
+    return res.status(400).json({ error: 'Cliente o zona inválida' });
+  }
+  try {
+    if (!await saveCustomerZone(getPool(), req.orgId, id, zoneId)) {
+      return res.status(404).json({ error: 'Cliente no encontrado' });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    console.error('[Dashboard/CustomerZones:Save]', error.message);
+    res.status(500).json({ error: 'No se pudo guardar la zona del cliente' });
+  }
+});
 
 router.get('/customers', async (req, res) => {
   const { commune = '', zone = '', clientType = '', favoriteQuery = '' } = req.query;

@@ -1,3 +1,4 @@
+import CustomerZoneDirectory from './CustomerZoneDirectory.jsx';
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api } from '../utils/api.js';
@@ -100,6 +101,7 @@ export default function CustomerStatisticsPanel({ embedded = false }) {
           <RefreshCw size={14} /> Actualizar
         </button>
       </div>
+      <CustomerZoneDirectory colors={colors} />
       {error && <p role="alert">{error}</p>}
       {loading && <p role="status" style={{ color: colors.textSecondary }}>Cargando estadísticas de clientes…</p>}
       {!loading && !error && totals && (
@@ -128,10 +130,10 @@ export default function CustomerStatisticsPanel({ embedded = false }) {
           <section style={panel}>
             <h2 style={heading}>Pedidos por comuna y zona</h2>
             <DataTable colors={colors} empty="No hay pedidos para estos filtros."
-              columns={['Comuna', 'Zona', 'Clientes', 'Nuevos', 'Recurrentes', 'Pedidos', 'Total', 'Ticket promedio', 'Entregados', 'Con 2+ intentos', 'Producto más pedido']}
+              columns={['Comuna', 'Zona', 'Clientes', 'Nuevos', 'Recurrentes', 'Pedidos', 'Con zona sugerida', 'Total', 'Ticket promedio', 'Entregados', 'Con 2+ intentos', 'Producto más pedido']}
               rows={data.zones.map(row => ({ key: `${row.commune}:${row.zone}`, values: [
                 row.commune, row.zone, row.customers, row.newCustomers, row.returningCustomers,
-                row.orders, currency.format(row.revenue), currency.format(row.averageTicket), row.delivered, row.multipleAttempts, row.favorite || '—',
+                row.orders, row.suggestedZoneOrders ?? 0, currency.format(row.revenue), currency.format(row.averageTicket), row.delivered, row.multipleAttempts, row.favorite || '—',
               ] }))}
             />
           </section>

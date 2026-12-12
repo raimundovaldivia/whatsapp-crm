@@ -13,6 +13,7 @@ const db          = require('../db/database');
 const { getPool } = require('../db/database');
 const shopifyApi  = require('../services/shopify-api');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { describeCustomerZone } = require('../services/customer-zone-directory');
 const { getPurchaseFrequency } = require('../services/purchase-frequency');
 
 router.use(requireAuth);
@@ -69,6 +70,7 @@ function contactToCustomer(c) {
     email:       c.email,
     phone:       c.phone,
     ...(Object.hasOwn(c, 'reported_gender') ? { reportedGender: c.reported_gender } : {}),
+    ...(Object.hasOwn(c, 'suggested_zone_id') ? { deliveryZone: describeCustomerZone(c) } : {}),
     ordersCount,
     totalSpent,
     currency:    c.currency || 'CLP',
@@ -178,13 +180,13 @@ router.get('/all', async (req, res) => {
     const sql = `
       SELECT
         co.*,
-        ${canReadGender ? 'gender.gender AS reported_gender,' : ''}
+        ${canReadGender ? 'gender.gender AS reported_gender, z.commune, z.suggested_zone_id, z.confirmed_zone_id,' : ''}
         COALESCE(ord.real_orders, 0)          AS real_orders,
         COALESCE(ord.real_spent,  0)          AS real_spent,
         ord.last_shipping_address             AS last_raw,
         ord.last_shipping_city                AS ord_city
       FROM contacts co
-      ${canReadGender ? 'LEFT JOIN customer_reported_gender gender ON gender.contact_id = co.id' : ''}
+      ${canReadGender ? 'LEFT JOIN customer_reported_gender gender ON gender.contact_id = co.id LEFT JOIN customer_delivery_zones z ON z.contact_id = co.id' : ''}
       LEFT JOIN LATERAL (
         SELECT
           COUNT(*)                            AS real_orders,

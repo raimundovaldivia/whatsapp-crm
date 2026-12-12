@@ -11,6 +11,8 @@ const { addressDetails, shippingObject, shopifyAddress } = require('../utils/add
 
 const manualPricing = require('../services/manual-order-pricing');
 const express     = require('express');
+const axios = require('axios');
+const { verifyDeliveryAddress } = require('../services/verify-delivery-address');
 const router      = express.Router();
 const db          = require('../db/database');
 const { getPool } = require('../db/database');
@@ -23,7 +25,7 @@ const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
 const deliveryNotifications = require('../services/delivery-notifications');
 const deliveryFollowUp = require('../services/delivery-follow-up');
 const { normalizePhone, resolveCustomerPhones } = require('../services/customer-identity');
-const { deliveryZones, orderDeliveryLocation, zoneById } = require('../services/order-delivery-zone');
+const { deliveryZones, orderDeliveryLocation, zoneById, loadVerifiedAddressZones, persistDeliveryZoneSuggestions } = require('../services/order-delivery-zone');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
 async function sendOrderEditNotification(...args) {
@@ -45,7 +47,17 @@ router.use(requireAuth);
 router.use((req, res, next) => {
   if (req.method === 'GET') return next();
   const deliveryEdit = req.method === 'PATCH' && (/^\/(set-items|history-edit|reschedule|schedule-delivery)$/.test(req.path) || /^\/(?:shopify\/)?\d+\/address$/.test(req.path));
-  return requireRole('owner', 'admin', 'supervisor', ...(deliveryEdit ? ['coordinador'] : []))(req, res, next);
+  return requireRole('owner', 'admin', 'supervisor', ...((deliveryEdit || (req.method === 'POST' && req.path === '/verify-delivery-address')) ? ['coordinador'] : []))(req, res, next);
+});
+
+router.post('/verify-delivery-address', async (req, res) => {
+  const { address, commune } = req.body || {};
+  res.set('Cache-Control', 'no-store');
+  const result = await verifyDeliveryAddress({
+    address, commune, apiKey: process.env.GOOGLE_MAPS_API_KEY, orgId: req.orgId, axios,
+    loadKnownZones: () => loadVerifiedAddressZones(getPool(), req.orgId),
+  });
+  res.json(result);
 });
 
 router.patch('/delivery-zone', async (req, res) => {
@@ -205,7 +217,11 @@ router.get('/', async (req, res) => {
       [req.orgId]
     );
 
+    const verifiedAddressZones = await loadVerifiedAddressZones(getPool(), req.orgId);
+    await persistDeliveryZoneSuggestions(getPool(), req.orgId, orders.map(o => ({ ...o, source: 'bot' })), verifiedAddressZones);
     const parsed = orders.map(o => {
+      const location = orderDeliveryLocation(o, 'bot', verifiedAddressZones);
+      const { delivery_zone_suggestion, ...row } = o;
       const addr = shippingObject(o.shipping_address);
       // Si la orden no tiene dirección propia, usar la del contacto
       if (!o.warehouse_sale && !addr.address && !addr.address1) {
@@ -217,12 +233,13 @@ router.get('/', async (req, res) => {
         if (o.contact_province) addr.province = o.contact_province;
       }
       return {
-        ...o,
+        ...row,
         customer_name:    o.customer_name_resolved || o.customer_name,
         delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
         items:            safeJSON(o.items, []),
         shipping_address: addr,
-        delivery_zone: o.warehouse_sale ? null : orderDeliveryLocation(o, 'bot').zone,
+        delivery_zone: location.zone,
+        delivery_zone_state: location.zoneState,
       };
     });
 
@@ -387,9 +404,13 @@ router.get('/shopify', async (req, res) => {
 
     // La dirección guardada con el pedido incluye el departamento de esa entrega.
     // Los pedidos sin dirección pueden usar la ficha del contacto.
+    const verifiedAddressZones = await loadVerifiedAddressZones(pool, req.orgId);
+    await persistDeliveryZoneSuggestions(pool, req.orgId, rows.map(o => ({ ...o, source: 'shopify', status: o.crm_status })), verifiedAddressZones);
     const orders = rows.map(o => {
       const result = { ...o, delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o) };
-      result.delivery_zone = orderDeliveryLocation(o, 'shopify').zone;
+      const delivery = orderDeliveryLocation(o, 'shopify', verifiedAddressZones);
+      result.delivery_zone = delivery.zone;
+      result.delivery_zone_state = delivery.zoneState;
       const location = shopifyAddress(o);
       result.shipping_address1 = location.address || o.contact_address1;
       result.shipping_city = location.city || o.contact_city;
@@ -397,6 +418,7 @@ router.get('/shopify', async (req, res) => {
       result.shipping_address_description = location.address ? location.addressDescription : o.contact_description;
       delete result.contact_address2;
       delete result.contact_description;
+      delete result.delivery_zone_suggestion;
       // Limpiar campos auxiliares del JOIN
       delete result.contact_address1;
       delete result.contact_city;
