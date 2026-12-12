@@ -25,7 +25,7 @@ function phoneVariants(rawPhone) {
  * La selección se resuelve en SQL para que organización, tipo de cliente,
  * precios especiales y productos vigentes formen un único contrato.
  */
-async function getOrderProductCatalog(pool, orgId, rawPhone) {
+async function getOrderProductCatalog(pool, orgId, rawPhone, { includeSpecialPriceId = false } = {}) {
   const phones = phoneVariants(rawPhone);
   const preferredPhone = phones[0] || '';
   const { rows } = await pool.query(
@@ -63,11 +63,12 @@ async function getOrderProductCatalog(pool, orgId, rawPhone) {
      )
      SELECT p.*, context.client_type AS customer_type,
             COALESCE(price_override.custom_price, p.price) AS effective_price,
-            (price_override.custom_price IS NOT NULL) AS special_price
+            (price_override.custom_price IS NOT NULL) AS special_price,
+            price_override.id AS special_price_id
        FROM products p
        CROSS JOIN catalog_context context
        LEFT JOIN LATERAL (
-         SELECT custom_price
+         SELECT id, custom_price
            FROM contact_price_overrides
           WHERE organization_id = $1
             AND phone = ANY($2::text[])
@@ -98,10 +99,11 @@ async function getOrderProductCatalog(pool, orgId, rawPhone) {
     [orgId, phones, preferredPhone]
   );
 
-  return rows.map(({ effective_price: effectivePrice, special_price: specialPrice, ...product }) => ({
+  return rows.map(({ effective_price: effectivePrice, special_price: specialPrice, special_price_id: specialPriceId, ...product }) => ({
     ...product,
     price: effectivePrice,
     special_price: specialPrice,
+    ...(includeSpecialPriceId ? { special_price_id: specialPriceId } : {}),
   }));
 }
 
