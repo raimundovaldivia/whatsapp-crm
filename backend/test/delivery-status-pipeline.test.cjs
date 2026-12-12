@@ -378,7 +378,7 @@ test('durante un pedido responde primero si reparten mañana y luego retoma los 
     },
   });
 
-  const result = await pipeline.processMessage(1, 71, '¿Reparten mañana?\n¿Y hasta qué hora?');
+  const result = await pipeline.processMessage(1, 71, '¿Reparten mañana?\n¿Y hasta qué hora?', null, { now: '2026-12-09T15:00:00Z' });
 
   assert.equal(result.agentType, 'orders');
   assert.equal(result.newState, 'collecting_order');
