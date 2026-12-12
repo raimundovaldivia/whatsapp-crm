@@ -1338,10 +1338,9 @@ router.patch('/routes/:id/reorder', requireRole('owner', 'admin', 'supervisor', 
  */
 const EDITABLE_DELIVERY_ROUTE_STATUSES = ['draft', 'sent', 'in_progress'];
 
-router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
-  const routeId = Number(req.params.id);
+async function reoptimizeDeliveryRoute(orgId, routeId, driverScope = null) {
   if (!Number.isInteger(routeId) || routeId <= 0) {
-    return res.status(400).json({ success: false, error: 'La ruta indicada no es válida' });
+    throw Object.assign(new Error('La ruta indicada no es válida'), { status: 400 });
   }
 
   const pool = getPool();
@@ -1352,47 +1351,46 @@ router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor'
       `SELECT id, status, orders, optimized_route, stop_statuses,
               total_distance, total_duration, maps_url
          FROM delivery_routes
-        WHERE id = $1 AND organization_id = $2`,
-      [routeId, req.orgId]
+        WHERE id = $1 AND organization_id = $2
+          AND ($3::int IS NULL OR driver_user_id = $3 OR driver_user_id IS NULL)`,
+      [routeId, orgId, driverScope]
     );
-    originalRoute = await hydrateRouteItems(pool, route, req.orgId);
+    originalRoute = await hydrateRouteItems(pool, route, orgId);
   } catch (err) {
     console.error('[Delivery/reoptimize read]', err.message);
-    return res.status(500).json({ success: false, error: 'No se pudo leer la ruta' });
+    throw Object.assign(new Error('No se pudo leer la ruta'), { status: 500 });
   }
 
-  if (!originalRoute) return res.status(404).json({ success: false, error: 'Ruta no encontrada' });
+  if (!originalRoute) throw Object.assign(new Error('Ruta no encontrada'), { status: 404 });
   if (!EDITABLE_DELIVERY_ROUTE_STATUSES.includes(originalRoute.status)) {
-    return res.status(409).json({ success: false, error: 'Solo se puede reoptimizar una ruta en borrador, enviada o en reparto' });
+    throw Object.assign(new Error('Solo se puede reoptimizar una ruta en borrador, enviada o en reparto'), { status: 409 });
   }
 
   const originalStops = routeStops(originalRoute);
   const originalKeys = originalStops.map(orderKey);
   if (originalKeys.some(key => !key) || new Set(originalKeys).size !== originalKeys.length) {
-    return res.status(409).json({ success: false, error: 'La ruta contiene paradas inválidas o repetidas. El orden anterior se mantuvo.' });
+    throw Object.assign(new Error('La ruta contiene paradas inválidas o repetidas. El orden anterior se mantuvo.'), { status: 409 });
   }
   const originalStatuses = originalRoute.stop_statuses || {};
   const pendingStops = originalStops.filter(stop => !terminalStatuses.has(originalStatuses[orderKey(stop)]));
   const handledStops = originalStops.filter(stop => terminalStatuses.has(originalStatuses[orderKey(stop)]));
   const originalPendingKeys = pendingStops.map(orderKey);
   if (!pendingStops.length) {
-    return res.status(409).json({ success: false, error: 'Esta ruta ya no tiene paradas pendientes para reoptimizar' });
+    throw Object.assign(new Error('Esta ruta ya no tiene paradas pendientes para reoptimizar'), { status: 409 });
   }
 
   const apiKey = process.env.GOOGLE_MAPS_API_KEY;
-  const whAddress = await db.getSetting(req.orgId, 'warehouse_address').catch(() => null);
-  const whLat = parseFloat(await db.getSetting(req.orgId, 'warehouse_lat').catch(() => null));
-  const whLng = parseFloat(await db.getSetting(req.orgId, 'warehouse_lng').catch(() => null));
+  const whAddress = await db.getSetting(orgId, 'warehouse_address').catch(() => null);
+  const whLat = parseFloat(await db.getSetting(orgId, 'warehouse_lat').catch(() => null));
+  const whLng = parseFloat(await db.getSetting(orgId, 'warehouse_lng').catch(() => null));
   const warehouse = (whAddress && Number.isFinite(whLat) && Number.isFinite(whLng))
     ? { address: whAddress, lat: whLat, lng: whLng }
     : null;
   if (!apiKey || !warehouse) {
-    return res.status(503).json({
-      success: false,
-      error: !warehouse
-        ? 'No se pudo reoptimizar: falta configurar la dirección de la bodega. El orden anterior se mantuvo.'
-        : 'No se pudo reoptimizar: Google Maps no está configurado. El orden anterior se mantuvo.',
-    });
+    const error = !warehouse
+      ? 'No se pudo reoptimizar: falta configurar la dirección de la bodega. El orden anterior se mantuvo.'
+      : 'No se pudo reoptimizar: Google Maps no está configurado. El orden anterior se mantuvo.';
+    throw Object.assign(new Error(error), { status: 503 });
   }
 
   let optimizedPending;
@@ -1400,10 +1398,7 @@ router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor'
     optimizedPending = await optimizeOneRoute(pendingStops, warehouse, apiKey);
   } catch (err) {
     console.error(`[Delivery/reoptimize] ruta ${routeId}:`, err.message);
-    return res.status(502).json({
-      success: false,
-      error: 'Google Maps no pudo reoptimizar la ruta. El orden anterior se mantuvo.',
-    });
+    throw Object.assign(new Error('Google Maps no pudo reoptimizar la ruta. El orden anterior se mantuvo.'), { status: 502 });
   }
 
   let client;
@@ -1414,8 +1409,9 @@ router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor'
       `SELECT id, status, orders, optimized_route, stop_statuses
          FROM delivery_routes
         WHERE id = $1 AND organization_id = $2
+          AND ($3::int IS NULL OR driver_user_id = $3 OR driver_user_id IS NULL)
         FOR UPDATE`,
-      [routeId, req.orgId]
+      [routeId, orgId, driverScope]
     );
     if (!latestRoute) throw Object.assign(new Error('Ruta no encontrada'), { status: 404 });
     if (latestRoute.status !== originalRoute.status) {
@@ -1464,7 +1460,7 @@ router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor'
         RETURNING orders, optimized_route, total_distance, total_duration, maps_url`,
       [
         routeId,
-        req.orgId,
+        orgId,
         JSON.stringify(orders),
         JSON.stringify(optimizedRoute),
         optimizedPending.totalDistance || null,
@@ -1475,23 +1471,29 @@ router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor'
     await client.query('COMMIT');
 
     const changed = originalPendingKeys.some((key, index) => key !== optimizedKeys[index]);
-    return res.json({
+    return {
       success: true,
       optimized: true,
       changed,
       pendingStops: pendingStops.length,
       preservedStops: handledStops.length,
       route: updated,
-    });
+    };
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     console.error('[Delivery/reoptimize save]', err.message);
-    return res.status(err.status || 500).json({
-      success: false,
-      error: err.status ? err.message : 'No se pudo guardar la ruta reoptimizada. El orden anterior se mantuvo.',
-    });
+    if (err.status) throw err;
+    throw Object.assign(new Error('No se pudo guardar la ruta reoptimizada. El orden anterior se mantuvo.'), { status: 500 });
   } finally {
     client?.release();
+  }
+}
+
+router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
+  try {
+    res.json(await reoptimizeDeliveryRoute(req.orgId, Number(req.params.id)));
+  } catch (error) {
+    res.status(error.status || 500).json({ success: false, error: error.message });
   }
 });
 
@@ -2940,7 +2942,7 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
     if (RESOLVED_STOP_STATUSES.includes(route.stop_statuses?.[stopKey])) {
       throw Object.assign(new Error('Esta parada ya fue atendida'), { status: 409 });
     }
-    const updatedStop = { ...current, ...freshStop };
+    let updatedStop = { ...current, ...freshStop };
     const replace = stop => orderKey(stop) === stopKey ? { ...stop, ...freshStop } : stop;
 
     await updateStoredOrderAddress(client, {
@@ -2960,7 +2962,20 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
       [route.id, req.orgId, JSON.stringify(orders.map(replace)), JSON.stringify(optimized.map(replace)), audit]
     );
     await client.query('COMMIT');
-    res.json({ success: true, stop: updatedStop });
+    client.release();
+    client = null;
+
+    let optimization;
+    try {
+      if (!validGeoPoint(updatedStop)) {
+        throw new Error('Marca el punto exacto en el mapa para recalcular esta ruta.');
+      }
+      optimization = await reoptimizeDeliveryRoute(req.orgId, route.id, driverScope);
+      updatedStop = optimization.route.optimized_route.find(stop => orderKey(stop) === stopKey) || updatedStop;
+    } catch (error) {
+      optimization = { optimized: false, error: error.message };
+    }
+    res.json({ success: true, stop: updatedStop, optimization });
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     res.status(err.status || 500).json({ success: false, error: err.message });
