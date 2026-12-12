@@ -7,6 +7,7 @@ const whatsappService = require('../services/whatsapp');
 const twilioService   = require('../services/twilio-whatsapp');
 const kapsoService    = require('../services/kapso-whatsapp');
 const whatsappProvider = require('../services/whatsapp-provider');
+const { diagnoseSendError } = require('../services/evolution-send-diagnostics');
 const outboundMedia = require('../services/outbound-media');
 const paymentOptions = require('../services/payment-options');
 const { notifyAdminHandoff } = require('../services/notifications');
@@ -39,6 +40,28 @@ async function outboundConfig(orgId, conversation = null, requestedChannelId = n
   const defaultChannel = await db.getDefaultWhatsappChannel(orgId);
   if (defaultChannel) return defaultChannel;
   return legacyConfig;
+}
+
+function replySendError(res, { code, status, message, ...details }) {
+  const reference = crypto.randomUUID();
+  console.error('[Conv/send]', JSON.stringify({ reference, code, ...details }));
+  return res.status(status).json({
+    success: false,
+    error: code,
+    message: `${message} Referencia: ${reference}.`,
+    reference,
+  });
+}
+
+async function replyEvolutionSendError(req, res, error, config, conversationId, operation) {
+  const diagnosis = await diagnoseSendError(error, config);
+  return replySendError(res, {
+    ...diagnosis,
+    organizationId: req.orgId,
+    conversationId,
+    channelId: config.id ?? null,
+    operation,
+  });
 }
 
 // Todas las rutas requieren auth
@@ -285,6 +308,9 @@ router.post('/:id/payment-options', async (req, res) => {
           message: 'La ventana de 24 horas expiró. Usa un template aprobado para volver a contactar al cliente.',
         });
       }
+      if (wc.provider === 'evolution') {
+        return await replyEvolutionSendError(req, res, sendErr, wc, conv.id, 'payment_options');
+      }
       throw sendErr;
     }
 
@@ -312,6 +338,7 @@ router.post('/:id/payment-options', async (req, res) => {
  * POST /api/conversations/:id/messages — Mensaje manual
  */
 router.post('/:id/messages', async (req, res) => {
+  let providerAccepted = false;
   try {
     const { text } = req.body;
     if (typeof text !== 'string' || !text.trim() || text.trim().length > 4096) return res.status(400).json({ success: false, error: 'El mensaje debe tener entre 1 y 4096 caracteres' });
@@ -345,8 +372,12 @@ router.post('/:id/messages', async (req, res) => {
           message: 'La ventana de 24 horas expiró. El cliente debe escribirte primero para que puedas responder.',
         });
       }
+      if (wc.provider === 'evolution') {
+        return await replyEvolutionSendError(req, res, sendErr, wc, conv.id, 'text');
+      }
       throw sendErr;
     }
+    providerAccepted = true;
 
     const message = await db.saveMessage({
       conversationId: conv.id,
@@ -367,9 +398,17 @@ router.post('/:id/messages', async (req, res) => {
     io?.to(`org_${req.orgId}`).emit(`new_message_${req.orgId}`, { message, conversation: updated });
 
     res.json({ success: true, data: message });
-  } catch (err) {
-    console.error('[Conv] Error enviando:', err);
-    res.status(500).json({ success: false, error: err.message });
+  } catch {
+    return replySendError(res, {
+      code: providerAccepted ? 'RESEL_MESSAGE_SAVE_FAILED' : 'RESEL_SEND_FAILED',
+      status: 500,
+      message: providerAccepted
+        ? 'WhatsApp aceptó el mensaje, pero Resel no pudo actualizar el chat. Evita reenviarlo.'
+        : 'Resel no pudo completar el envío. Revisa el chat antes de reenviar.',
+      organizationId: req.orgId,
+      conversationId: Number(req.params.id),
+      operation: 'text',
+    });
   }
 });
 
@@ -452,6 +491,10 @@ router.post('/:id/media', async (req, res) => {
           error: 'WINDOW_EXPIRED',
           message: 'La ventana de 24 horas expiró. El cliente debe escribir primero para recibir archivos.',
         });
+      }
+      if (wc.provider === 'evolution' &&
+        (sendErr.code === 'EVOLUTION_NOT_CONFIGURED' || sendErr.config?.url?.startsWith('/message/sendMedia/'))) {
+        return await replyEvolutionSendError(req, res, sendErr, wc, conv.id, 'media');
       }
       throw sendErr;
     }
@@ -574,7 +617,14 @@ router.post('/start', async (req, res) => {
 
     // Enviar por el proveedor correcto
     let sentResult;
-    sentResult = await whatsappProvider.sendTextMessage(phoneNorm, text.trim(), wc);
+    try {
+      sentResult = await whatsappProvider.sendTextMessage(phoneNorm, text.trim(), wc);
+    } catch (err) {
+      if (wc.provider === 'evolution') {
+        return await replyEvolutionSendError(req, res, err, wc, convId, 'start');
+      }
+      throw err;
+    }
 
     const message = await db.saveMessage({
       conversationId: convId,

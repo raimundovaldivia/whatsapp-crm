@@ -371,7 +371,7 @@ export default function Sidebar({
       const result = await conversationsAPI.startConversation({ phone: phone.trim(), name: name.trim(), text: text.trim(), channelId: channelId || null });
       if (result.success) { setShowModal(false); onRefresh(); onSelect(result.data.conversationId); }
     } catch (err) {
-      setError(err.response?.data?.error || err.message);
+      setError(err.response?.data?.message || err.response?.data?.error || 'No se pudo confirmar el envío. Revisa el chat antes de reenviar.');
     } finally { setSending(false); }
   };
 
