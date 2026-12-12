@@ -14,6 +14,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
     options.poolQueries?.push({ sql: String(sql), params });
     options.rawQueries?.push({ sql: String(sql), params });
     if (/UPDATE orders\s+SET delivery_date/iu.test(String(sql))) return { rows: [], rowCount: 1 };
+    if (/UPDATE orders\s+SET delivery_note/iu.test(String(sql))) return { rows: [], rowCount: options.deliveryNoteRows ?? 1 };
     return {
       rows: String(sql).includes('SELECT slug') && options.storeSlug
         ? [{ slug: options.storeSlug }]
@@ -128,6 +129,30 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
     './agents/orders': options.ordersAgent || ordersAgent,
   });
 }
+
+test('guarda la instrucción de conserjería en el pedido activo, incluso si menciona los huevos', async () => {
+  const poolQueries = [];
+  const pipeline = buildPipeline(null, 'payment_received', { intent: 'modify_order', poolQueries });
+
+  for (const product of ['huesos', 'huevos']) {
+    poolQueries.length = 0;
+    const message = `Si no estamos que dejen los ${product} en conserjería`;
+    const result = await pipeline.processMessage(1, 71, message);
+    const note = poolQueries.filter(({ sql }) => /UPDATE orders\s+SET delivery_note/iu.test(sql)).at(-1);
+    assert.equal(note.params[0], message);
+    assert.equal(note.params[2], 88);
+    assert.equal(note.params[3], 1);
+    assert.match(result.response, /anotado.*conserjería/iu);
+    assert.match(result.adminNotice, /#DR-88/iu);
+  }
+});
+
+test('deriva al equipo si la instrucción de entrega no se pudo guardar', async () => {
+  const pipeline = buildPipeline(null, 'en_camino', { intent: 'modify_order', deliveryNoteRows: 0 });
+  const result = await pipeline.processMessage(1, 71, 'Dejen el pedido en conserjería');
+  assert.equal(result.switchToHuman, true);
+  assert.match(result.escalationReason, /#DR-88.*conserjería/iu);
+});
 
 test('responde el costo de despacho con el umbral exacto y ambas comunas', async () => {
   const pipeline = buildPipeline(null, 'draft', {
