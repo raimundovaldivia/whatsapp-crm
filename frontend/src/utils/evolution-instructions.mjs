@@ -1,3 +1,4 @@
+import { AUDIENCE_SEGMENTS, audienceSegmentLabel } from './audience-segments.mjs';
 import { groupedEggOffers, offerExpiryInput, offerProductIds } from './broadcast-drafts.mjs';
 
 export const EVOLUTION_INSTRUCTIONS = [
@@ -7,10 +8,11 @@ export const EVOLUTION_INSTRUCTIONS = [
   { id: 'delivery', label: 'Aviso de despacho', direction: 'Redacta un aviso breve sobre el despacho de cada destinatario. Usa la fecha y el estado de su pedido si están confirmados. Si falta algún dato, pide confirmarlo.' },
 ];
 
-export function recommendedEvolutionInstruction(segment, hasDeliveryCases) {
+export function recommendedEvolutionInstruction(segment, hasDeliveryCases, orderCountRange) {
   if (hasDeliveryCases) return 'delivery';
   if (segment === 'lead') return 'first';
-  if (['buyer', 'new', 'repeat', 'loyal'].includes(segment)) return 'repeat';
+  const minOrders = segment === 'custom' ? orderCountRange?.min : AUDIENCE_SEGMENTS[segment]?.min;
+  if (minOrders >= 1) return 'repeat';
   return 'inquiry';
 }
 
@@ -24,9 +26,12 @@ const audience = {
 
 const currency = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' });
 
-export function evolutionInstruction(type, { segment, audienceType, offers = [], products = [], shipping } = {}) {
+export function evolutionInstruction(type, { segment, orderCountRange, audienceType, offers = [], products = [], shipping } = {}) {
   const preset = EVOLUTION_INSTRUCTIONS.find(option => option.id === type);
-  const audienceDescription = audience[segment] || 'los contactos seleccionados';
+  const hasOrderRange = segment === 'custom' ? Boolean(orderCountRange) : AUDIENCE_SEGMENTS[segment]?.min != null;
+  const audienceDescription = audience[segment] || (hasOrderRange
+    ? 'los contactos con ' + audienceSegmentLabel(segment, orderCountRange).toLowerCase()
+    : 'los contactos seleccionados');
   const typeDescription = audienceType === 'empresa' ? ' (empresas)' : audienceType === 'natural' ? ' (personas naturales)' : '';
   const groups = groupedEggOffers(products);
   const terms = offers.flatMap(offer => {

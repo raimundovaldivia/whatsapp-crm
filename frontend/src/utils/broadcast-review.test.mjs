@@ -1,3 +1,4 @@
+import { matchesAudienceSegment, parseOrderCountRange } from './audience-segments.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evolutionInstruction, recommendedEvolutionInstruction } from './evolution-instructions.mjs';
@@ -145,4 +146,25 @@ test('la aprobación en lote salta borradores incompletos y los que ya fueron ap
   assert.deepEqual(approvableDraftIndices(entries, reviewed), [3]);
   assert.equal(canApproveDrafts({ entries }, new Set([0, 3])), false);
   assert.equal(canApproveDrafts({ entries: [entries[0], entries[3]] }, new Set([0, 1])), true);
+});
+
+test('los segmentos por pedidos respetan límites inclusivos y se combinan con un rango personalizado', () => {
+  const matching = (segment, range) => Array.from({ length: 23 }, (_, count) => count)
+    .filter(total_orders => matchesAudienceSegment({ total_orders }, segment, range));
+  assert.deepEqual(matching('two'), [2]);
+  assert.deepEqual(matching('three'), [3]);
+  assert.deepEqual(matching('four'), [4]);
+  assert.deepEqual(matching('fiveToNine'), [5, 6, 7, 8, 9]);
+  assert.deepEqual(matching('tenToNineteen'), [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+  assert.deepEqual(matching('twentyPlus'), [20, 21, 22]);
+  const range = parseOrderCountRange({ min: '8', max: '10' });
+  assert.deepEqual(matching('custom', range), [8, 9, 10]);
+  assert.deepEqual(matching('custom', parseOrderCountRange({ min: '21', max: '' })), [21, 22]);
+  assert.deepEqual(matching('custom', parseOrderCountRange({ min: '', max: '2' })), [0, 1, 2]);
+  for (const input of [{}, { min: 10, max: 5 }, { min: -1 }, { max: 2.5 }]) {
+    assert.deepEqual(matching('custom', parseOrderCountRange(input)), []);
+  }
+  assert.equal(matchesAudienceSegment({ contact_type: 'customer', total_orders: 0 }, 'lead'), false);
+  assert.equal(recommendedEvolutionInstruction('custom', false, range), 'repeat');
+  assert.match(evolutionInstruction('repeat', { segment: 'custom', orderCountRange: range }), /8 a 10 pedidos/);
 });

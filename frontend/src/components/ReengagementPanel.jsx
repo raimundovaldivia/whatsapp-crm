@@ -1,4 +1,5 @@
 import './CampaignOfferFields.css';
+import { AUDIENCE_SEGMENTS, parseOrderCountRange, matchesAudienceSegment, audienceSegmentLabel } from '../utils/audience-segments.mjs';
 import CampaignProductFilter from './CampaignProductFilter.jsx';
 import PendingCampaignEditor from './PendingCampaignEditor.jsx';
 import JourneyDetails from './JourneyDetails.jsx';
@@ -1523,6 +1524,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [activeOrdersRetry, setActiveOrdersRetry] = useState(0);
   const checkingActiveOrders = !allowActiveOrders && activeOrderPhones === null;
   const [audienceSegment, setAudienceSegment] = useState('all');
+  const [customOrderCount, setCustomOrderCount] = useState({ min: '', max: '' });
+  const orderCountRange = audienceSegment === 'custom' ? parseOrderCountRange(customOrderCount) : null;
+  const invalidOrderCountRange = audienceSegment === 'custom' && !orderCountRange;
   const [promotionalPricing, setPromotionalPricing] = useState('all');
   const [promotionalPricingPhones, setPromotionalPricingPhones] = useState(null);
   const [promotionalPricingError, setPromotionalPricingError] = useState(false);
@@ -1785,7 +1789,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     setDraftPreview(null);
     setReviewPlan(null);
     setReviewedItems(new Set());
-  }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, purchaseAge,
+  }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, customOrderCount, purchaseAge,
     customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders,
     promotionalPricing, promotionalPricingPhones, purchaseDueToday, campaignOffers, campaignShippingEnabled,
     campaignDeliveryFee, campaignFreeFrom]);
@@ -1862,12 +1866,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     if (!matchesPromotionalPricing(contact)) return false;
     if (planAudience.type === 'natural' && contact.client_type === 'empresa') return false;
     if (planAudience.type === 'empresa' && contact.client_type !== 'empresa') return false;
-    const orders = Number(contact.total_orders || 0);
-    if (planAudience.segment === 'lead' && (contact.contact_type === 'customer' || orders > 0)) return false;
-    if (planAudience.segment === 'buyer' && !(orders >= 1)) return false;
-    if (planAudience.segment === 'new' && orders !== 1) return false;
-    if (planAudience.segment === 'repeat' && (orders < 2 || orders > 4)) return false;
-    if (planAudience.segment === 'loyal' && orders < 5) return false;
+    if (!matchesAudienceSegment(contact, planAudience.segment, planAudience.orderCountRange)) return false;
     if (planAudience.purchaseDays && !matchesPurchaseAge(contact, String(planAudience.purchaseDays))) return false;
     if (productPhones && !productPhones.has(normPhone(contact.phone))) return false;
     if (incidentPhones && !incidentPhones.has(normPhone(contact.phone))) return false;
@@ -1885,6 +1884,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         instruction: journeyPrompt.trim(),
         currentAudience: {
           type: audienceType, segment: audienceSegment,
+          ...(orderCountRange && { orderCountRange }),
           purchaseDays: purchaseAge === 'all' ? null : Number(purchaseDays),
           product: prodTerm || null, products: productLabels,
           deliveryIncidentsOnly: !!deliveryPhones,
@@ -1920,6 +1920,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       setJourneySteps(plan.steps);
       setAudienceType(plan.audience.type);
       setAudienceSegment(plan.audience.segment);
+      if (plan.audience.segment === 'custom') {
+        setCustomOrderCount({
+          min: String(plan.audience.orderCountRange?.min ?? ''),
+          max: String(plan.audience.orderCountRange?.max ?? ''),
+        });
+      }
       setPurchaseAge(plan.audience.purchaseDays ? 'custom' : 'all');
       if (plan.audience.purchaseDays) setCustomPurchaseDays(String(plan.audience.purchaseDays));
       if (!keepProducts) {
@@ -1980,6 +1986,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         name: journeyName.trim(), objective: journeyObjective, cooldownHours: Number(journeyCooldown) || 0,
         audienceFilters: {
           purchaseAge, purchaseDays, audienceType, audienceSegment, promotionalPricing, product: productLabel || null,
+          ...(orderCountRange && { orderCountRange }),
           products: filterProducts.map(({ id, title }) => ({ id, title })),
           productTypes: filterProductTypes,
           excludeCompanies: audienceType === 'natural', deliveryIncidentsOnly: !!deliveryPhones,
@@ -2404,12 +2411,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     if (!matchesPurchaseAge(c, purchaseDays)) return false;
     if (audienceType === 'natural' && c.client_type === 'empresa') return false;
     if (audienceType === 'empresa' && c.client_type !== 'empresa') return false;
-    const totalOrders = Number(c.total_orders || 0);
-    if (audienceSegment === 'lead' && (c.contact_type === 'customer' || totalOrders > 0)) return false;
-    if (audienceSegment === 'buyer' && !(totalOrders >= 1)) return false;
-    if (audienceSegment === 'new' && totalOrders !== 1) return false;
-    if (audienceSegment === 'repeat' && (totalOrders < 2 || totalOrders > 4)) return false;
-    if (audienceSegment === 'loyal' && totalOrders < 5) return false;
+    if (!matchesAudienceSegment(c, audienceSegment, orderCountRange)) return false;
     if (prodPhones && !prodPhones.has(normPhone(c.phone))) return false;
     if (deliveryPhones && !deliveryPhones.has(normPhone(c.phone))) return false;
     return true;
@@ -2536,6 +2538,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   function applyDraftSuggestion(type) {
     setDirectInstruction(evolutionInstruction(type, {
       segment: audienceSegment,
+      orderCountRange,
       audienceType,
       offers: campaignOffers,
       products: campaignOfferProducts,
@@ -3005,7 +3008,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     style={{ padding: '5px 8px', borderRadius: 99, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textSecondary, fontSize: 10, cursor: 'pointer' }}>{label}</button>)}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', marginTop: 9 }}>
-                  <button onClick={generateJourneyPlan} disabled={journeyPlanning || journeyPrompt.trim().length < 10}
+                  <button onClick={generateJourneyPlan} disabled={journeyPlanning || invalidOrderCountRange || journeyPrompt.trim().length < 10}
                     style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 12px', border: 'none', borderRadius: 8, backgroundColor: colors.green, color: '#fff', fontWeight: 800, cursor: journeyPlanning ? 'wait' : 'pointer', opacity: journeyPrompt.trim().length < 10 ? .55 : 1 }}>
                     {journeyPlanning ? <Loader size={14} className="spin" /> : <Sparkles size={14} />}
                     {journeyPlanning ? 'Preparando propuesta…' : 'Crear propuesta con IA'}
@@ -3047,7 +3050,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
               <div style={{ marginTop: 14, padding: '11px 13px', borderRadius: 10, backgroundColor: `${colors.blue}10`, border: `1px solid ${colors.blue}2d`, color: colors.textSecondary, fontSize: 12 }}>
                 <strong style={{ color: colors.textPrimary }}>Público actual: {audience.length} contacto(s).</strong>{' '}
-                Se guarda una fotografía exacta de los seleccionados y de estos filtros: {audienceType === 'natural' ? 'personas naturales' : audienceType === 'empresa' ? 'empresas' : 'personas y empresas'} · {({ all: 'todos los segmentos', lead: 'sin compras', buyer: '1 o más pedidos', new: '1 pedido', repeat: '2 a 4 pedidos', loyal: '5 o más pedidos' })[audienceSegment]} · {purchaseAgeLabel(purchaseDays)}{promotionalPricing === 'with' ? ' · con precio promocional' : promotionalPricing === 'without' ? ' · sin precio promocional' : ''}{productLabel ? ` · productos: ${productLabel}` : ''}{deliveryPhones ? ' · no entregados ayer' : ''}.
+                Se guarda una fotografía exacta de los seleccionados y de estos filtros: {audienceType === 'natural' ? 'personas naturales' : audienceType === 'empresa' ? 'empresas' : 'personas y empresas'} · {audienceSegment === 'all' ? 'todos los segmentos' : audienceSegmentLabel(audienceSegment, orderCountRange).toLowerCase()} · {purchaseAgeLabel(purchaseDays)}{promotionalPricing === 'with' ? ' · con precio promocional' : promotionalPricing === 'without' ? ' · sin precio promocional' : ''}{productLabel ? ` · productos: ${productLabel}` : ''}{deliveryPhones ? ' · no entregados ayer' : ''}.
               </div>
 
               <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -3262,7 +3265,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
         <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
           Segmento
-          <select aria-label="Segmento del público" value={audienceSegment} disabled={sending || !!reviewPlan}
+          <select aria-label="Segmento del público" value={audienceSegment} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
             onChange={event => {
               setAudienceSegment(event.target.value);
               // "Sin compras" no tiene fecha de último pedido: el filtro de fecha quedaría vacío.
@@ -3270,14 +3273,28 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
               setPreviewIdx(0);
             }}
             style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
-            <option value="all">Todos</option>
-            <option value="lead">Sin compras</option>
-            <option value="buyer">1 o más pedidos</option>
-            <option value="new">1 pedido</option>
-            <option value="repeat">2 a 4 pedidos</option>
-            <option value="loyal">5 o más pedidos</option>
+            {Object.entries(AUDIENCE_SEGMENTS).map(([value, { label }]) =>
+              <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
+        {audienceSegment === 'custom' && (
+          <div role="group" aria-label="Rango de cantidad de pedidos" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: colors.textSecondary }}>
+            {[['min', 'Mínimo'], ['max', 'Máximo']].map(([field, label]) => (
+              <label key={field} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {label}
+                <input type="number" min="0" step="1" aria-label={`${label} de pedidos`}
+                  placeholder={field === 'min' ? '0' : 'Sin tope'} value={customOrderCount[field]}
+                  aria-invalid={invalidOrderCountRange} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+                  onChange={event => {
+                    setCustomOrderCount({ ...customOrderCount, [field]: event.target.value });
+                    setPreviewIdx(0);
+                  }}
+                  style={{ width: 76, padding: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 7 }} />
+              </label>
+            ))}
+            {invalidOrderCountRange && <span role="status">Indica un mínimo o máximo válido de pedidos.</span>}
+          </div>
+        )}
 
         <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
           Precio promocional
@@ -3750,7 +3767,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           <p style={{ fontSize: 12, color: colors.textSecondary }}>{repurchase ? 'La IA prepara un mensaje por cliente usando su última entrega de huevos y su conversación. Revisa los borradores antes de autorizar.' : 'Indica qué quieres lograr, cuándo se puede despachar y a quiénes excluir. Puedes revisar cada mensaje antes de autorizarlo.'}</p>
           {!repurchase && (
             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 7, margin: '10px 0' }}>
-              <button type="button" onClick={() => applyDraftSuggestion(recommendedEvolutionInstruction(audienceSegment, !!deliveryPhones))}
+              <button type="button" onClick={() => applyDraftSuggestion(recommendedEvolutionInstruction(audienceSegment, !!deliveryPhones, orderCountRange))}
                 disabled={sending || drafting || !!reviewPlan}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 9px', borderRadius: 7, border: `1px solid ${colors.green}`, background: colors.bgCard, color: colors.textPrimary, fontSize: 12, fontWeight: 700 }}>
                 <Sparkles size={14} /> Sugerir instrucción
@@ -3758,7 +3775,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
               {EVOLUTION_INSTRUCTIONS.map(option => (
                 <button type="button" key={option.id} onClick={() => applyDraftSuggestion(option.id)}
                   disabled={sending || drafting || !!reviewPlan}
-                  style={{ padding: '6px 9px', borderRadius: 7, border: `1px solid ${colors.border}`, background: colors.bgCard, color: colors.textPrimary, fontSize: 12, fontWeight: option.id === recommendedEvolutionInstruction(audienceSegment, !!deliveryPhones) ? 750 : 500 }}>
+                  style={{ padding: '6px 9px', borderRadius: 7, border: `1px solid ${colors.border}`, background: colors.bgCard, color: colors.textPrimary, fontSize: 12, fontWeight: option.id === recommendedEvolutionInstruction(audienceSegment, !!deliveryPhones, orderCountRange) ? 750 : 500 }}>
                   {option.label}
                 </button>
               ))}
