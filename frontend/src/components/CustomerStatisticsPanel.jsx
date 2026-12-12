@@ -1,3 +1,4 @@
+import CustomerZoneDirectory from './CustomerZoneDirectory.jsx';
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { api } from '../utils/api.js';
@@ -100,6 +101,7 @@ export default function CustomerStatisticsPanel({ embedded = false }) {
           <RefreshCw size={14} /> Actualizar
         </button>
       </div>
+      <CustomerZoneDirectory colors={colors} />
       {error && <p role="alert">{error}</p>}
       {loading && <p role="status" style={{ color: colors.textSecondary }}>Cargando estadísticas de clientes…</p>}
       {!loading && !error && totals && (

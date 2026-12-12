@@ -165,5 +165,5 @@ function orderDeliveryLocation(order, source, verifiedAddressZones) {
   return { zone, commune, zoneState };
 }
 
-module.exports = { deliveryZones, orderDeliveryLocation, resolveOrderDeliveryZone, zoneById, buildVerifiedAddressZones, loadVerifiedAddressZones, persistDeliveryZoneSuggestions };
+module.exports = { deliveryZones, orderAddress, orderDeliveryLocation, resolveOrderDeliveryZone, zoneById, buildVerifiedAddressZones, loadVerifiedAddressZones, persistDeliveryZoneSuggestions };
 
