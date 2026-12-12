@@ -1830,6 +1830,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
           {order.warehouse_sale && <div style={{ color: colors.teal, fontSize: '12px', marginTop: '3px' }}>
             {[order.status === 'paid' ? 'Entregado en bodega' : 'Venta en bodega',
               DISPATCH_PAYMENT_LABELS[order.payment_method]].filter(Boolean).join(' · ')}
+            {order.warehouse_payment_receiver_name && <div>Recibió el pago: {order.warehouse_payment_receiver_name}</div>}
           </div>}
         </div>
 
@@ -2309,6 +2310,10 @@ function NewOrderModal({ colors, onClose, onSaved }) {
   const [form, setForm] = useState({ customerName: '', phone: '', address: '', city: '', ...addressDetails(), status: 'nuevo' });
   const [saleType, setSaleType] = useState('delivery');
   const [paymentMethod, setPaymentMethod] = useState('');
+  const [receiverId, setReceiverId] = useState('');
+  const [receivers, setReceivers] = useState([]);
+  const [receiverStatus, setReceiverStatus] = useState('loading');
+  const receiverValid = receiverStatus === 'ready' && receivers.some(driver => String(driver.id) === receiverId);
   const warehouseSale = saleType === 'warehouse';
   const phoneDigits = form.phone.replace(/\D/g, '');
   const warehousePhoneValid = !form.phone.trim()
@@ -2328,6 +2333,20 @@ function NewOrderModal({ colors, onClose, onSaved }) {
   const productsSeq  = useRef(0);
 
   const setField = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  useEffect(() => {
+    if (!warehouseSale) return;
+    let active = true;
+    setReceiverStatus('loading');
+    api.get('/delivery/drivers')
+      .then(({ data }) => {
+        if (!active) return;
+        setReceivers(data.drivers || []);
+        setReceiverStatus('ready');
+      })
+      .catch(() => { if (active) setReceiverStatus('error'); });
+    return () => { active = false; };
+  }, [warehouseSale]);
 
   useEffect(() => {
     const seq = ++productsSeq.current;
@@ -2438,6 +2457,10 @@ function NewOrderModal({ colors, onClose, onSaved }) {
       setError(!warehousePhoneValid ? 'Corrige el teléfono o deja el campo vacío.' : 'Selecciona efectivo o tarjeta.');
       return;
     }
+    if (warehouseSale && !receiverValid) {
+      setError('Selecciona al despachador que recibió el pago.');
+      return;
+    }
     if (!form.customerName.trim()) { setError('El nombre del cliente es requerido'); return; }
     if (items.some(i => !i.name.trim())) { setError('Completa el nombre de todos los productos'); return; }
     if (items.some(i => !Number.isSafeInteger(Number(i.quantity)) || Number(i.quantity) < 1)) {
@@ -2451,7 +2474,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
     try {
       await api.post('/orders', {
         ...form, ...pricing.orderBody,
-        ...(warehouseSale ? { saleType, paymentMethod } : {}),
+        ...(warehouseSale ? { saleType, paymentMethod, receiverId: Number(receiverId) } : {}),
       });
       onSaved(warehouseSale);
     } catch (err) {
@@ -2510,7 +2533,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
             </div>
           </div>
 
-          {warehouseSale ? (
+          {warehouseSale ? (<>
             <div>
               <label htmlFor="new-order-payment-method" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Medio de pago *</label>
               <select id="new-order-payment-method" required style={inp} value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)}>
@@ -2519,7 +2542,16 @@ function NewOrderModal({ colors, onClose, onSaved }) {
                 <option value="tarjeta">Tarjeta</option>
               </select>
             </div>
-          ) : <>
+            <div>
+              <label htmlFor="new-order-payment-receiver" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Despachador que recibió el pago *</label>
+              <select id="new-order-payment-receiver" required style={inp} value={receiverId} onChange={e => setReceiverId(e.target.value)} disabled={receiverStatus !== 'ready'}>
+                <option value="">{receiverStatus === 'loading' ? 'Cargando despachadores…' : 'Selecciona un despachador'}</option>
+                {receivers.map(driver => <option key={driver.id} value={String(driver.id)}>{driver.name || driver.email}</option>)}
+              </select>
+              {receiverStatus === 'error' && <p role="alert" style={{ fontSize: '12px', color: colors.red }}>No se pudo cargar la lista. Vuelve a seleccionar Venta directa en bodega para reintentar.</p>}
+              {receiverStatus === 'ready' && receivers.length === 0 && <p style={{ fontSize: '12px', color: colors.textSecondary }}>No hay despachadores disponibles en esta tienda.</p>}
+            </div>
+          </>) : <>
           <div>
             <label style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Dirección</label>
             <ClientAddressFields phone={form.phone} address={form.address} city={form.city}
@@ -2602,7 +2634,8 @@ function NewOrderModal({ colors, onClose, onSaved }) {
           <button onClick={onClose} disabled={saving} style={{ padding: '8px 18px', borderRadius: '8px', border: `1px solid ${colors.border}`, background: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '13px' }}>
             Cancelar
           </button>
-          <button onClick={handleSave} disabled={saving || !pricing.quote || (warehouseSale && (!warehousePhoneValid || !paymentMethod))}
+          <button onClick={handleSave} disabled={saving || !pricing.quote || (warehouseSale
+            && (!warehousePhoneValid || !paymentMethod || !receiverValid))}
             style={{ padding: '8px 20px', borderRadius: '8px', border: 'none', backgroundColor: colors.green, color: 'white', fontWeight: 700, fontSize: '13px', cursor: saving ? 'not-allowed' : 'pointer', opacity: saving ? 0.7 : 1 }}>
             {saving ? 'Guardando...' : warehouseSale ? 'Registrar venta en bodega' : 'Crear pedido'}
           </button>
