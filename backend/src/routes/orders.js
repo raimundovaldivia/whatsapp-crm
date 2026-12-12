@@ -22,7 +22,7 @@ const { recordRouteOutcome } = require('../services/delivery-attempts');
 const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
 const deliveryNotifications = require('../services/delivery-notifications');
 const deliveryFollowUp = require('../services/delivery-follow-up');
-const { resolveCustomerPhones } = require('../services/customer-identity');
+const { normalizePhone, resolveCustomerPhones } = require('../services/customer-identity');
 const { deliveryZones, orderDeliveryLocation, zoneById } = require('../services/order-delivery-zone');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
@@ -71,17 +71,31 @@ router.patch('/delivery-zone', async (req, res) => {
 
 /**
  * POST /api/orders
- * Crear pedido manual (sin conversación de WhatsApp)
+ * Crear pedido manual. saleType='warehouse' registra la entrega y el pago al crear.
  */
 router.post('/', async (req, res) => {
   try {
-    const { customerName, phone, address, city, items, status, notes } = req.body;
+    const { customerName, phone, address, city, items, status, saleType, paymentMethod } = req.body;
+    const warehouseSale = saleType === 'warehouse';
+    if (saleType != null && !['delivery', 'warehouse'].includes(saleType)) {
+      return res.status(400).json({ error: 'Tipo de pedido inválido' });
+    }
+    const hasPhone = phone != null && (typeof phone !== 'string' || phone.trim() !== '');
+    const customerPhone = warehouseSale && typeof phone === 'string' ? normalizePhone(phone) : phone;
+    if (warehouseSale) {
+      if (hasPhone && (typeof phone !== 'string' || !/^\+?[\d\s().-]+$/.test(phone.trim()) || !customerPhone || customerPhone.length > 15)) {
+        return res.status(400).json({ error: 'Corrige el teléfono o deja el campo vacío' });
+      }
+      if (!['efectivo', 'tarjeta'].includes(paymentMethod)) {
+        return res.status(400).json({ error: 'Selecciona efectivo o tarjeta para registrar la venta en bodega' });
+      }
+    }
     if (typeof customerName !== 'string' || !customerName.trim()) return res.status(400).json({ error: 'El nombre del cliente es requerido' });
     if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Agrega al menos un producto' });
 
     let lines, total;
     if (req.body.manualPricing) {
-      const quote = await manualPricing.quoteOrder(db, req.orgId, phone, req.body);
+      const quote = await manualPricing.quoteOrder(db, req.orgId, customerPhone, req.body);
       manualPricing.verify(quote, req.body.quoteSignature);
       lines = quote.items;
       total = quote.total;
@@ -108,14 +122,23 @@ router.post('/', async (req, res) => {
     }
     const itemsJson = JSON.stringify(lines);
 
-    const shippingJson = address ? JSON.stringify({ address1: address, city: city || '', ...addressDetails(req.body) }) : null;
-    const orderStatus  = status || 'nuevo';
-    const { rows } = await db.withCollectionPurchase(req.orgId, phone, client => client.query(
+    const shippingJson = !warehouseSale && address
+      ? JSON.stringify({ address1: address, city: city || '', ...addressDetails(req.body) })
+      : null;
+    const orderStatus = warehouseSale ? 'paid' : (status || 'nuevo');
+    const method = warehouseSale ? paymentMethod : null;
+    const { cash, transfer } = paymentBreakdown(method, total);
+    const { rows } = await db.withCollectionPurchase(req.orgId, customerPhone, client => client.query(
       `INSERT INTO orders
-         (organization_id, customer_name, customer_phone, shipping_address, items, total_price, status, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+         (organization_id, customer_name, customer_phone, shipping_address, items, total_price, status,
+          warehouse_sale, payment_method, payment_cash_amount, payment_transfer_amount, payment_record_source,
+          delivered_at, payment_marked_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+               CASE WHEN $8 THEN 'warehouse' END,
+               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW())
        RETURNING *`,
-      [req.orgId, customerName, phone || null, shippingJson, itemsJson, String(total), orderStatus]
+      [req.orgId, warehouseSale ? customerName.trim() : customerName, customerPhone || null, shippingJson, itemsJson, String(total),
+        orderStatus, warehouseSale, method, cash, transfer]
     ));
     res.status(201).json({ order: rows[0] });
   } catch (err) {
@@ -167,7 +190,7 @@ router.get('/', async (req, res) => {
     const parsed = orders.map(o => {
       const addr = shippingObject(o.shipping_address);
       // Si la orden no tiene dirección propia, usar la del contacto
-      if (!addr.address && !addr.address1) {
+      if (!o.warehouse_sale && !addr.address && !addr.address1) {
         if (o.contact_address1) addr.address1 = o.contact_address1;
         else if (o.contact_address) addr.address1 = o.contact_address;
         if (o.contact_address2) addr.address2 = o.contact_address2;
@@ -181,7 +204,7 @@ router.get('/', async (req, res) => {
         delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
         items:            safeJSON(o.items, []),
         shipping_address: addr,
-        delivery_zone: orderDeliveryLocation(o, 'bot').zone,
+        delivery_zone: o.warehouse_sale ? null : orderDeliveryLocation(o, 'bot').zone,
       };
     });
 
@@ -199,70 +222,37 @@ router.get('/stats', async (req, res) => {
   try {
     const pool = getPool();
 
-    // Ventas hoy — solo shopify_orders (fuente correcta, sin doble conteo)
-    const { rows: [ventasHoyRow] } = await pool.query(`
-      SELECT COALESCE(SUM(total_price), 0) AS s
-      FROM shopify_orders
-      WHERE organization_id = $1
-        AND shopify_created_at IS NOT NULL
-        AND (shopify_created_at AT TIME ZONE 'America/Santiago')::date = (NOW() AT TIME ZONE 'America/Santiago')::date
-        AND (financial_status IS NULL OR UPPER(financial_status) NOT IN ('VOIDED','REFUNDED'))
-    `, [req.orgId]);
-
-    // Pedidos hoy
-    const { rows: [pedidosHoyRow] } = await pool.query(`
-      SELECT COUNT(*) AS n
-      FROM shopify_orders
-      WHERE organization_id = $1
-        AND shopify_created_at IS NOT NULL
-        AND (shopify_created_at AT TIME ZONE 'America/Santiago')::date = (NOW() AT TIME ZONE 'America/Santiago')::date
-        AND (financial_status IS NULL OR UPPER(financial_status) NOT IN ('VOIDED','REFUNDED'))
-    `, [req.orgId]);
-
-    // Ventas este mes
-    const { rows: [ventasMesRow] } = await pool.query(`
-      SELECT COALESCE(SUM(total_price), 0) AS s
-      FROM shopify_orders
-      WHERE organization_id = $1
-        AND shopify_created_at IS NOT NULL
-        AND DATE_TRUNC('month', shopify_created_at AT TIME ZONE 'America/Santiago') = DATE_TRUNC('month', NOW() AT TIME ZONE 'America/Santiago')
-        AND (financial_status IS NULL OR UPPER(financial_status) NOT IN ('VOIDED','REFUNDED'))
-    `, [req.orgId]);
-
-    // Pedidos este mes
-    const { rows: [pedidosMesRow] } = await pool.query(`
-      SELECT COUNT(*) AS n
-      FROM shopify_orders
-      WHERE organization_id = $1
-        AND shopify_created_at IS NOT NULL
-        AND DATE_TRUNC('month', shopify_created_at AT TIME ZONE 'America/Santiago') = DATE_TRUNC('month', NOW() AT TIME ZONE 'America/Santiago')
-        AND (financial_status IS NULL OR UPPER(financial_status) NOT IN ('VOIDED','REFUNDED'))
-    `, [req.orgId]);
-
-    // Ventas históricas totales (toda la DB)
-    const { rows: [ventasTotalRow] } = await pool.query(`
-      SELECT COALESCE(SUM(total_price), 0) AS s
-      FROM shopify_orders
-      WHERE organization_id = $1
-        AND (financial_status IS NULL OR UPPER(financial_status) NOT IN ('VOIDED','REFUNDED'))
-    `, [req.orgId]);
-
-    const { rows: [pedidosTotalRow] } = await pool.query(`
-      SELECT COUNT(*) AS n
-      FROM shopify_orders
-      WHERE organization_id = $1
-        AND (financial_status IS NULL OR UPPER(financial_status) NOT IN ('VOIDED','REFUNDED'))
+    // Los pedidos del CRM que pasan por Shopify ya se cuentan en Shopify.
+    const { rows: [sales] } = await pool.query(`
+      WITH sales AS (
+        SELECT total_price, (shopify_created_at AT TIME ZONE 'America/Santiago')::date AS sale_date
+        FROM shopify_orders
+        WHERE organization_id = $1
+          AND (financial_status IS NULL OR UPPER(financial_status) NOT IN ('VOIDED','REFUNDED'))
+        UNION ALL
+        SELECT total_price::numeric, (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date
+        FROM orders
+        WHERE organization_id = $1 AND warehouse_sale AND status = 'paid'
+      ), today AS (
+        SELECT (NOW() AT TIME ZONE 'America/Santiago')::date AS local_date
+      )
+      SELECT SUM(total_price) FILTER (WHERE sale_date = local_date) AS today_total,
+             COUNT(*) FILTER (WHERE sale_date = local_date) AS today_count,
+             SUM(total_price) FILTER (WHERE DATE_TRUNC('month', sale_date) = DATE_TRUNC('month', local_date)) AS month_total,
+             COUNT(*) FILTER (WHERE DATE_TRUNC('month', sale_date) = DATE_TRUNC('month', local_date)) AS month_count,
+             SUM(total_price) AS all_total, COUNT(*) AS all_count
+      FROM sales CROSS JOIN today
     `, [req.orgId]);
 
     res.json({
       success: true,
       data: {
-        ventasHoy:    parseFloat(ventasHoyRow.s)    || 0,
-        pedidosHoy:   parseInt(pedidosHoyRow.n)     || 0,
-        ventasMes:    parseFloat(ventasMesRow.s)    || 0,
-        pedidosMes:   parseInt(pedidosMesRow.n)     || 0,
-        ventasTotal:  parseFloat(ventasTotalRow.s)  || 0,
-        pedidosTotal: parseInt(pedidosTotalRow.n)   || 0,
+        ventasHoy: Number(sales.today_total || 0),
+        pedidosHoy: Number(sales.today_count),
+        ventasMes: Number(sales.month_total || 0),
+        pedidosMes: Number(sales.month_count),
+        ventasTotal: Number(sales.all_total || 0),
+        pedidosTotal: Number(sales.all_count),
       },
     });
   } catch (err) {
