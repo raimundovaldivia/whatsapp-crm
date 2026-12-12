@@ -2,7 +2,7 @@ const { client: activeAIClient, modelFor, responseText } = require('./ai-provide
 
 const OBJECTIVES = new Set(['promocion', 'reactivacion', 'seguimiento', 'cobranza', 'despacho', 'informativo']);
 const AUDIENCE_TYPES = new Set(['all', 'natural', 'empresa']);
-const SEGMENTS = new Set(['all', 'lead', 'buyer', 'new', 'repeat', 'loyal']);
+const SEGMENTS = new Set(['all', 'lead', 'buyer', 'new', 'repeat', 'two', 'three', 'four', 'loyal', 'fiveToNine', 'tenToNineteen', 'twentyPlus', 'custom']);
 const TRIGGERS = new Set(['always', 'no_reply', 'read_no_reply', 'delivered_no_reply']);
 const VARIABLE_MODES = new Set(['first_name', 'full_name', 'city', 'phone', 'fixed']);
 
@@ -44,6 +44,14 @@ function normalizePlan(raw, templates) {
     keepSelectedProducts: audienceRaw.keepSelectedProducts === true || (audienceRaw.keepSelectedProducts !== false && !audienceRaw.product),
     deliveryIncidentsOnly: audienceRaw.deliveryIncidentsOnly === true,
   };
+  if (audience.segment === 'custom') {
+    const { min, max } = audienceRaw.orderCountRange || {};
+    const lower = min ?? 0;
+    const valid = (min != null || max != null) && Number.isSafeInteger(lower) && lower >= 0 &&
+      (max == null || (Number.isSafeInteger(max) && max >= lower));
+    audience.orderCountRange = valid ? { min: lower, max: max ?? null } : null;
+    if (!valid) missingInfo.push('Define un mínimo o máximo válido de pedidos para el público.');
+  }
   const steps = [];
   for (const [index, candidate] of (Array.isArray(raw?.steps) ? raw.steps : []).slice(0, 10).entries()) {
     const template = available.get(String(candidate?.templateName || '').trim());
@@ -110,7 +118,9 @@ ${JSON.stringify(catalog)}
 Reglas:
 - objetivo: promocion|reactivacion|seguimiento|cobranza|despacho|informativo.
 - audience.type: all|natural|empresa.
-- audience.segment: all|lead|buyer|new|repeat|loyal (lead=sin compras, buyer=1 o más pedidos, new=exactamente 1, repeat=2-4, loyal=5+).
+- audience.segment: all|lead|buyer|new|repeat|two|three|four|loyal|fiveToNine|tenToNineteen|twentyPlus|custom
+  (lead=sin compras, buyer=1+, new=exactamente 1, repeat=2-4, two=2, three=3, four=4, loyal=5+, fiveToNine=5-9, tenToNineteen=10-19, twentyPlus=20+).
+- Para custom, incluye orderCountRange con min y max enteros no negativos o null para un límite abierto. Conserva el rango actual salvo que el administrador pida cambiarlo.
 - purchaseDays es entero o null. product es texto de búsqueda o null.
 - Si currentAudience.products contiene productos seleccionados, usa keepSelectedProducts=true y product=null para conservar la selección, salvo que el administrador pida cambiarla o quitarla. Para reemplazarla o quitarla usa keepSelectedProducts=false.
 - Cada paso usa un templateName exacto del catálogo. Máximo 5 pasos salvo petición explícita.
@@ -123,7 +133,7 @@ Reglas:
 - Escribe summary en español claro.
 
 Devuelve SOLO JSON:
-{"name":"...","objective":"...","cooldownHours":48,"audience":{"type":"all","segment":"all","purchaseDays":null,"product":null,"keepSelectedProducts":true,"deliveryIncidentsOnly":false},"steps":[{"templateName":"nombre_exacto","waitHours":0,"triggerCondition":"always","variableModes":["first_name"]}],"summary":"...","assumptions":[],"warnings":[],"missingInfo":[]}`;
+{"name":"...","objective":"...","cooldownHours":48,"audience":{"type":"all","segment":"all","orderCountRange":null,"purchaseDays":null,"product":null,"keepSelectedProducts":true,"deliveryIncidentsOnly":false},"steps":[{"templateName":"nombre_exacto","waitHours":0,"triggerCondition":"always","variableModes":["first_name"]}],"summary":"...","assumptions":[],"warnings":[],"missingInfo":[]}`;
 }
 
 async function planCampaign({ instruction, templates, currentAudience = {}, client = null }) {
