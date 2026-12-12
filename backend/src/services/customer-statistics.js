@@ -1,6 +1,6 @@
 const { addDays, isValidISODate, todayISOChile } = require('./business-date');
 const { normalizePhone } = require('./customer-identity');
-const { deliveryZones, orderDeliveryLocation, buildVerifiedAddressZones } = require('./order-delivery-zone');
+const { deliveryZones, orderDeliveryLocation, buildVerifiedAddressZones, persistDeliveryZoneSuggestions } = require('./order-delivery-zone');
 const { summarizeDates } = require('./purchase-frequency');
 const { canonicalizeProductItem, fold } = require('./product-identity');
 
@@ -39,7 +39,7 @@ function productCounts(orders) {
   return [...products.values()].sort((a, b) => b.orders - a.orders || a.name.localeCompare(b.name, 'es')).slice(0, 10);
 }
 
-function buildCustomerStatistics({ orders, contacts, routeAttempts = [], today, from, to, commune, zone, clientType, favoriteQuery = '' }) {
+function buildCustomerStatistics({ orders, contacts, routeAttempts = [], today, from, to, commune, zone, clientType, favoriteQuery = '', verifiedAddressZones = buildVerifiedAddressZones(orders) }) {
   const profiles = new Map();
   for (const contact of contacts) {
     const phone = normalizePhone(contact.phone);
@@ -53,7 +53,6 @@ function buildCustomerStatistics({ orders, contacts, routeAttempts = [], today, 
     });
   }
 
-  const verifiedAddressZones = buildVerifiedAddressZones(orders);
   const groups = new Map();
   for (const order of orders) {
     const key = keyFor(order);
@@ -109,6 +108,7 @@ function buildCustomerStatistics({ orders, contacts, routeAttempts = [], today, 
       anonymousOrders: rows.filter(row => !row.phone).length,
       delivered: rows.filter(row => row.delivered).length,
       multipleAttempts: rows.filter(row => row.attempts >= 2).length,
+      suggestedZoneOrders: rows.filter(row => row.zoneState === 'suggested').length,
     };
   }
 
@@ -159,7 +159,7 @@ async function getCustomerStatistics(pool, orgId, filters) {
   const [orders, contacts, attempts] = await Promise.all([
     pool.query(`SELECT 'bot' AS source, o.id, o.shopify_order_id, COALESCE(NULLIF(o.customer_phone, ''), c.phone_number) AS phone,
         o.customer_name AS name, o.status, NULL AS financial_status, NULL AS fulfillment_status, false AS cancelled, o.delivered_at,
-        o.total_price::text, o.items::text, o.delivery_zone_override, o.shipping_address, o.warehouse_sale,
+        o.total_price::text, o.items::text, o.delivery_zone_override, o.delivery_zone_suggestion, o.shipping_address, o.warehouse_sale,
         NULL AS shipping_city, NULL AS shipping_address1, NULL AS shipping_address2, NULL::jsonb AS raw_json,
         to_char(o.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago', 'YYYY-MM-DD') AS date
       FROM orders o LEFT JOIN conversations c ON c.id = o.conversation_id AND c.organization_id = o.organization_id
@@ -167,7 +167,7 @@ async function getCustomerStatistics(pool, orgId, filters) {
       UNION ALL
       SELECT 'shopify', id, shopify_order_id, customer_phone, customer_name, crm_status, financial_status,
         fulfillment_status, COALESCE(NULLIF(raw_json->>'cancelledAt', ''), NULLIF(raw_json->>'cancelled_at', '')) IS NOT NULL,
-        delivered_at, total_price::text, items::text, delivery_zone_override, NULL, false, shipping_city, shipping_address1, shipping_address2,
+        delivered_at, total_price::text, items::text, delivery_zone_override, delivery_zone_suggestion, NULL, false, shipping_city, shipping_address1, shipping_address2,
         jsonb_build_object('shippingAddress', COALESCE(NULLIF(raw_json->'shippingAddress', 'null'::jsonb), raw_json->'shipping_address')),
         to_char(shopify_created_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago', 'YYYY-MM-DD')
       FROM shopify_orders WHERE organization_id = $1`, [orgId]),
@@ -179,8 +179,10 @@ async function getCustomerStatistics(pool, orgId, filters) {
       WHERE organization_id = $1 AND entry.value IN ('entregado', 'partial', 'not_delivered')
       GROUP BY entry.key`, [orgId]),
   ]);
+  const verifiedAddressZones = buildVerifiedAddressZones(orders.rows);
+  await persistDeliveryZoneSuggestions(pool, orgId, orders.rows, verifiedAddressZones);
   return buildCustomerStatistics({
-    orders: orders.rows, contacts: contacts.rows, routeAttempts: attempts.rows, today,
+    orders: orders.rows, verifiedAddressZones, contacts: contacts.rows, routeAttempts: attempts.rows, today,
     from: addDays(today, 1 - filters.days), to: today, ...filters,
   });
 }

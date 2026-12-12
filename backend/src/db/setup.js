@@ -122,6 +122,14 @@ async function ensureCustomerStatisticsSchema(client) {
           AND attname = 'delivery_zone_override' AND NOT attisdropped) THEN
         ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS delivery_zone_override TEXT;
       END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'orders'::regclass
+          AND attname = 'delivery_zone_suggestion' AND NOT attisdropped) THEN
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS delivery_zone_suggestion JSONB;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'shopify_orders'::regclass
+          AND attname = 'delivery_zone_suggestion' AND NOT attisdropped) THEN
+        ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS delivery_zone_suggestion JSONB;
+      END IF;
       IF to_regclass('customer_reported_gender') IS NULL THEN
         CREATE TABLE IF NOT EXISTS customer_reported_gender (
           contact_id INTEGER PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,

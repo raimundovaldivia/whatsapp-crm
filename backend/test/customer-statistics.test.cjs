@@ -57,6 +57,14 @@ test('loads sales, attempts and contact types from the integrated schema for one
     assert.equal(report.totals.orders, 1);
     assert.equal(report.totals.revenue, 10000);
     assert.equal(report.zones[0].zone, 'El Milagro');
+    assert.equal(report.zones[0].suggestedZoneOrders, 1);
+    const { rows: suggested } = await engine.query("SELECT delivery_zone_suggestion FROM orders WHERE organization_id = 1 AND customer_phone = '912345678'");
+    assert.equal(suggested[0].delivery_zone_suggestion.zoneId, 'la serena:el milagro');
+    await engine.exec("UPDATE orders SET delivery_zone_override = 'la serena:la florida' WHERE organization_id = 1 AND customer_phone = '912345678';");
+    const confirmedReport = await getCustomerStatistics(new Pool(), 1, { days: 30, clientType: 'empresa' });
+    assert.equal(confirmedReport.zones[0].zone, 'La Florida');
+    assert.equal(confirmedReport.zones[0].suggestedZoneOrders, 0);
+    assert.equal(confirmedReport.totals.orders, 1);
     const router = load('src/routes/clientes.js', {
       '../db/database': { getPool: () => new Pool() },
       '../middleware/auth': { requireAuth: noop, requireRole: () => noop },

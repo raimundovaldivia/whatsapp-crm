@@ -1473,8 +1473,8 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                       onDispatch={handleDispatch}
                     />}
                   {deliveryZones.length > 0 && !order.raw.warehouse_sale && (
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: 8, fontSize: 12 }}>
-                      Zona de despacho
+                    <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, padding: 8, fontSize: 12 }}>
+                      <span>Zona de despacho</span>
                       <select
                         aria-label={`Zona de despacho del pedido ${order.orderName || order.shopifyName || order.rawId}`}
                         value={order.raw.delivery_zone_override || ''}
@@ -1482,7 +1482,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                         onChange={event => saveDeliveryZone(order, event.target.value)}
                       >
                         <option value="">
-                          {order.raw.delivery_zone_override ? 'Usar zona de la dirección' : order.raw.delivery_zone?.name || 'Sin zona'}
+                          {order.raw.delivery_zone_override ? 'Volver a sugerencia automática' : order.raw.delivery_zone?.name ? `Sugerida · ${order.raw.delivery_zone.name}` : 'Sin zona'}
                         </option>
                         {deliveryZones.map(({ name, sectors }) => (
                           <optgroup key={name} label={name}>
@@ -1490,7 +1490,12 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                           </optgroup>
                         ))}
                       </select>
-                    </label>
+                      {order.raw.delivery_zone_state === 'suggested' && <button type="button" disabled={savingZone}
+                        onClick={() => saveDeliveryZone(order, order.raw.delivery_zone.id)}
+                        style={{ padding: '4px 8px', borderRadius: 6, border: `1px solid ${colors.border}`, color: colors.textPrimary, background: colors.bgHover }}>
+                        Confirmar zona
+                      </button>}
+                    </div>
                   )}
                   <button onClick={()=>setReturnOrder(order)} style={{background:'none',border:0,color:colors.textSecondary,cursor:'pointer',padding:8}}>↩ Registrar devolución o cambio</button>
                   {(order.raw.delivery_follow_up?.repeated || order.raw.delivery_follow_up?.pending) && (

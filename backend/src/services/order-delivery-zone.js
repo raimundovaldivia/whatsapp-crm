@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const { COVERED_SECTORS, configuredPlaces } = require('./delivery-coverage');
 
 function normalize(value) {
@@ -112,19 +113,57 @@ async function loadVerifiedAddressZones(pool, orgId) {
   return buildVerifiedAddressZones(rows);
 }
 
+function addressFingerprint({ city, address, sector }) {
+  if (!normalize(address)) return null;
+  const input = JSON.stringify([normalize(city), normalize(address), normalize(sector)]);
+  return createHash('sha256').update(input).digest('hex');
+}
+
+function deliveryZoneSuggestion(order, details, verifiedAddressZones) {
+  const fingerprint = addressFingerprint(details);
+  if (!fingerprint) return null;
+  const stored = order.delivery_zone_suggestion;
+  if (stored?.fingerprint === fingerprint && zoneById(stored.zoneId)) return stored;
+  const zone = resolveOrderDeliveryZone({
+    ...details, addressKey: keyForAddress(details),
+  }, verifiedAddressZones);
+  return zone ? { zoneId: zone.id, fingerprint } : null;
+}
+
+async function persistDeliveryZoneSuggestions(pool, orgId, orders, verifiedAddressZones) {
+  const updates = { bot: [], shopify: [] };
+  for (const order of orders) {
+    if (!Object.hasOwn(updates, order.source) || order.warehouse_sale || order.delivery_zone_override || order.cancelled
+      || [order.status, order.financial_status].some(status => inactiveStatuses.has(String(status || '').toLowerCase()))) continue;
+    const before = order.delivery_zone_suggestion || null;
+    const suggestion = deliveryZoneSuggestion(order, orderAddress(order, order.source), verifiedAddressZones);
+    if (suggestion && suggestion !== before) updates[order.source].push({ id: order.id, before, suggestion });
+  }
+  await Promise.all(Object.entries(updates).filter(([, rows]) => rows.length).map(([source, rows]) => {
+    const table = source === 'shopify' ? 'shopify_orders' : 'orders';
+    return pool.query(`
+      UPDATE ${table} AS o
+        SET delivery_zone_suggestion = item.suggestion
+      FROM jsonb_to_recordset($2::jsonb) AS item(id integer, before jsonb, suggestion jsonb)
+      WHERE o.organization_id = $1 AND o.id = item.id
+        AND o.delivery_zone_override IS NULL
+        AND o.delivery_zone_suggestion IS NOT DISTINCT FROM item.before`, [orgId, JSON.stringify(rows)]);
+  }));
+}
+
 function orderDeliveryLocation(order, source, verifiedAddressZones) {
-  if (order.warehouse_sale) return { zone: null, commune: null };
+  if (order.warehouse_sale) return { zone: null, commune: null, zoneState: 'unassigned' };
   const details = orderAddress(order, source);
   const { city, address } = details;
-  const zone = resolveOrderDeliveryZone({
-    ...details, override: order.delivery_zone_override, addressKey: keyForAddress(details),
-  }, verifiedAddressZones);
+  const confirmed = zoneById(order.delivery_zone_override);
+  const zone = confirmed || zoneById(deliveryZoneSuggestion(order, details, verifiedAddressZones)?.zoneId);
+  const zoneState = confirmed ? 'confirmed' : zone ? 'suggested' : 'unassigned';
   const places = configuredPlaces(city || address);
   const commune = zone?.commune || (places.length === 1
     ? (places[0] === 'la serena' ? 'La Serena' : 'Coquimbo')
     : null);
-  return { zone, commune };
+  return { zone, commune, zoneState };
 }
 
-module.exports = { deliveryZones, orderDeliveryLocation, resolveOrderDeliveryZone, zoneById, buildVerifiedAddressZones, loadVerifiedAddressZones };
+module.exports = { deliveryZones, orderDeliveryLocation, resolveOrderDeliveryZone, zoneById, buildVerifiedAddressZones, loadVerifiedAddressZones, persistDeliveryZoneSuggestions };
 
