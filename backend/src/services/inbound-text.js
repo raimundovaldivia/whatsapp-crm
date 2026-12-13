@@ -123,9 +123,19 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
     if (!await require('./commercial').permitted(org.id, 'sales_ai')) return;
     result = { response: checkout.STICKER_REVIEW_REPLY, agentType: 'orders' };
   } else {
+    let replyTo = null;
+    if (!prepared?.fallback && parsed.quotedMessageId) {
+      const quoted = await db.getMessageByWhatsappId(org.id, parsed.quotedMessageId).catch(error => {
+        console.warn('[Inbound] No se pudo recuperar el mensaje citado:', error.message);
+        return null;
+      });
+      if (quoted && String(quoted.conversation_id) === String(conversation.id) && quoted.content) {
+        replyTo = { messageId: savedMsg.id, direction: quoted.direction, text: quoted.content };
+      }
+    }
     result = prepared?.fallback
       ? { response: prepared.fallback, agentType: 'system' }
-      : await pipeline.processMessage(org.id, conversation.id, textToProcess);
+      : await pipeline.processMessage(org.id, conversation.id, textToProcess, null, replyTo ? { replyTo } : undefined);
   }
   if (result.skipped || result.duplicate || !result.response) return;
 

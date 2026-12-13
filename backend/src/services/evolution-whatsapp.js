@@ -217,6 +217,7 @@ function parseWebhookMessage(body, { includeOwn = false, ownPhone = null } = {})
   const type = message.stickerMessage ? 'sticker' : message.imageMessage ? 'image' : message.audioMessage ? 'audio'
     : message.documentMessage ? 'document' : message.videoMessage ? 'video' : 'text';
   const text = type === 'sticker' ? '[Sticker]' : pin || textFromMessage(message);
+  const quotedMessageId = message.extendedTextMessage?.contextInfo?.stanzaId;
   const attributionService = require('./whatsapp-attribution');
   const attribution = attributionService.fromEvolution?.(message, data, body) || null;
   const adReferral = require('./ad-attribution').evolutionReferral(message, data);
@@ -230,6 +231,7 @@ function parseWebhookMessage(body, { includeOwn = false, ownPhone = null } = {})
     timestamp: data.messageTimestamp || null,
     type,
     text: text || '',
+    ...(typeof quotedMessageId === 'string' && quotedMessageId.length <= 256 ? { quotedMessageId } : {}),
     ...(attribution ? { attribution } : {}),
     ...(adReferral ? { adReferral } : {}),
     ...(type !== 'text' ? {
