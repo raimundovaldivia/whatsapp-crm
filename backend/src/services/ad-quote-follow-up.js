@@ -12,7 +12,11 @@ const { REVIEW_REMINDER } = require('./order-checkout');
 const { resolveCoveredPlace } = require('./delivery-coverage');
 const { sameDayPolicy, chileParts, deliveryCutoff, weekdaysOnlySchedule } = require('./sales-closing');
 
+const { XL_OPENING_AD_IDS, XL_OPENING_PROMPT, mFollowUpReply } = require('./diez-rios-box-ad');
+const { loadBotCatalog } = require('./bot-catalog');
 const DELAY_MINUTES = 25;
+const XL_DELAY_MINUTES = 1;
+const XL_EXPIRY_MINUTES = 4;
 const EXPIRY_MINUTES = 30;
 const { AGENT_TYPE, PREFIX, expectedAnswer, quoteOnly } = require('./ad-follow-up-reply');
 const plain = text => String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -87,7 +91,7 @@ function buildMessage(quote, history, draft, delivery, now) {
   return '¿Te reviso el próximo reparto para ' + offer + ' en tu sector?';
 }
 
-async function findCandidates(pool, now, quoteId = null) {
+async function findCandidates(pool, now, quoteId = null, { xlOpening = false } = {}) {
   if (!isCustomerMessagingHour(now)) return [];
   // The overnight interval is recomputed from the current local date, so a
   // worker restart cannot lose a deferred follow-up or revive older quotes.
@@ -110,6 +114,7 @@ async function findCandidates(pool, now, quoteId = null) {
        JOIN whatsapp_channels w ON w.id = c.whatsapp_channel_id AND w.organization_id = c.organization_id
        JOIN LATERAL (
          SELECT m.id, m.direction, m.sent_by, m.agent_type, m.type, m.status, m.content, m.created_at
+                ${xlOpening ? ', m.prompt_version' : ''}
          FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1
        ) q ON TRUE
       WHERE cfg.key = 'ad_quote_follow_up_since'
@@ -122,13 +127,17 @@ async function findCandidates(pool, now, quoteId = null) {
         AND q.type = 'text' AND q.status IN ('sent', 'delivered', 'read')
         AND q.created_at >= (cfg.value::timestamptz AT TIME ZONE 'UTC')
         AND q.created_at <= ($1::timestamptz AT TIME ZONE 'UTC') - ($2::int * INTERVAL '1 minute')
-        AND (
+        ${xlOpening ? `AND q.prompt_version = $8
+          AND c.pipeline_state = 'interested'
+          AND c.last_message_at > ($1::timestamptz AT TIME ZONE 'UTC') - make_interval(mins => $3::int)
+          AND q.created_at > ($1::timestamptz AT TIME ZONE 'UTC') - make_interval(mins => $3::int)`
+          : `AND (
           (c.last_message_at BETWEEN ($1::timestamptz AT TIME ZONE 'UTC') - INTERVAL '31 minutes'
                                  AND ($1::timestamptz AT TIME ZONE 'UTC') - INTERVAL '24 minutes'
             AND q.created_at > ($1::timestamptz AT TIME ZONE 'UTC') - make_interval(mins => $3::int))
           OR (q.created_at > overnight.closed_at - make_interval(mins => $3::int)
             AND q.created_at < overnight.opened_at - make_interval(mins => $2::int))
-        )
+        )`}
         AND ($4::int IS NULL OR q.id = $4)
         AND ($4::int IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ad_quote_follow_ups f WHERE f.quote_message_id = q.id))
         AND EXISTS (
@@ -137,6 +146,7 @@ async function findCandidates(pool, now, quoteId = null) {
             AND a.source_type IS DISTINCT FROM 'manual_recovery' AND a.message_id IS NOT NULL
             AND (a.ad_id IS NOT NULL OR a.ctwa_clid IS NOT NULL)
             AND a.last_seen_at >= cfg.value::timestamptz
+            ${xlOpening ? 'AND a.ad_id = ANY($9::text[])' : ''}
         )
         AND EXISTS (
           SELECT 1 FROM messages i WHERE i.conversation_id = c.id AND i.direction = 'inbound'
@@ -178,8 +188,9 @@ async function findCandidates(pool, now, quoteId = null) {
         )
       ORDER BY q.created_at ASC
       LIMIT 50`,
-    [now, DELAY_MINUTES, EXPIRY_MINUTES, quoteId,
-      CUSTOMER_TIME_ZONE, CUSTOMER_WINDOW_START_HOUR, CUSTOMER_WINDOW_END_HOUR]
+    [now, xlOpening ? XL_DELAY_MINUTES : DELAY_MINUTES, xlOpening ? XL_EXPIRY_MINUTES : EXPIRY_MINUTES, quoteId,
+      CUSTOMER_TIME_ZONE, CUSTOMER_WINDOW_START_HOUR, CUSTOMER_WINDOW_END_HOUR,
+      ...(xlOpening ? [XL_OPENING_PROMPT, XL_OPENING_AD_IDS] : [])]
   );
   return rows;
 }
@@ -192,11 +203,11 @@ async function claim(pool, quoteId) {
   return rowCount === 1;
 }
 
-async function run(io) {
+async function run(io, options = {}) {
   const now = new Date();
   if (!isCustomerMessagingHour(now)) return;
   const pool = db.getPool();
-  for (const candidate of await findCandidates(pool, now)) {
+  for (const candidate of await findCandidates(pool, now, null, options)) {
     const org = candidate.organization_id;
     try {
       if (!latestPrompt(candidate.quote)) continue;
@@ -207,14 +218,21 @@ async function run(io) {
       ]);
       if (ai === 'false' || sales === 'false' || config?.provider !== 'evolution') continue;
 
-      const message = buildMessage(candidate.quote, history, {
+      let message = buildMessage(candidate.quote, history, {
         ...decode(candidate.order_draft), sales_started_at: candidate.sales_started_at, same_day_hold_until: candidate.same_day_hold_until,
       }, decode(delivery), new Date());
       if (!message) continue;
+      if (options.xlOpening) {
+        if (await db.getSetting(org, 'promotions_enabled') === 'false'
+          || await db.hasOpenFulfillmentOrder(org, candidate.id)) continue;
+        message = mFollowUpReply(await loadBotCatalog(db, org));
+        if (!message) continue;
+      }
       const remote = await latestDirectMessage(candidate.phone_number, config);
       if (remote && remote.at > new Date(candidate.quote_at).getTime()) continue;
-      if (!(await findCandidates(pool, new Date(), candidate.quote_id)).length) continue;
+      if (!(await findCandidates(pool, new Date(), candidate.quote_id, options)).length) continue;
       if (!isCustomerMessagingHour() || !await claim(pool, candidate.quote_id)) continue;
+      if (options.xlOpening && !(await findCandidates(pool, new Date(), candidate.quote_id, options)).length) continue;
 
       const result = await provider.sendTextMessage(candidate.phone_number, message, config);
       const messageId = provider.messageId(result);
@@ -239,6 +257,8 @@ const thirdFollowUp = require('./ad-promo-third-follow-up');
 let timer;
 let work;
 let thirdWork;
+let xlTimer;
+let xlWork;
 function start(io) {
   if (timer) return;
   const tick = () => {
@@ -251,13 +271,21 @@ function start(io) {
   };
   timer = setInterval(tick, 20_000);
   timer.unref();
-  console.log('[AdQuoteFollowUp] Seguimiento por Evolution activo (25 minutos)');
+  xlTimer = setInterval(() => {
+    if (!xlWork) xlWork = run(io, { xlOpening: true })
+      .catch(error => console.error('[AdXlOpeningFollowUp]', error.message))
+      .finally(() => { xlWork = null; });
+  }, 5_000);
+  xlTimer.unref();
+  console.log('[AdQuoteFollowUp] Seguimiento por Evolution activo (25 minutos y 1 minuto para la oferta XL)');
 }
 
 async function stop() {
   clearInterval(timer);
   timer = null;
-  await Promise.all([work, thirdWork]);
+  clearInterval(xlTimer);
+  xlTimer = null;
+  await Promise.all([work, thirdWork, xlWork]);
 }
 
 module.exports = { start, stop, buildMessage, findCandidates, claim };

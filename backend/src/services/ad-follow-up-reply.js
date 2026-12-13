@@ -3,11 +3,14 @@
 const { isBareAffirmative, isApprovalFragment } = require('./order-input-policy');
 const { REVIEW_REMINDER } = require('./order-checkout');
 
+const { M_FOLLOW_UP_QUESTION } = require('./diez-rios-box-ad');
+
 const AGENT_TYPE = 'ad_quote_follow_up';
 const PREFIX = 'ad_quote_follow_up:v1:';
 const PROMO_QUANTITY_QUESTION = '¿Te acomodan las dos bandejas de la promo o prefieres que te cotice una sola de 30 huevos?';
 const fieldGuidance = {
   promo_quantity: 'Distingue si el cliente quiere una bandeja o las dos de la oferta. Si pide una, usa el precio vigente de una bandeja. Si solo pregunta por el despacho, revisa cobertura y cupo sin dar el pedido por confirmado.',
+  alternative_size: 'La oferta más reciente agregó dos bandejas M a la opción XL. Si el cliente elige un calibre, continúa con ese y verifica el despacho. Si solo asiente, pídele que elija M o XL.',
   format: 'Aclara la presentación que el cliente quiere antes de continuar.',
   quantity: 'Aclara cuántas bandejas quiere antes de continuar.',
   color: 'Aplica el color al calibre y cantidad que ya están en el borrador. Si sigue ambiguo, pregunta por el color.',
@@ -19,6 +22,7 @@ const quoteOnly = value => /\b(?:solo (?:queria|estaba) (?:cotizando|cotizar|con
 
 function expectedAnswer(content) {
   if (String(content || '').endsWith(PROMO_QUANTITY_QUESTION)) return 'promo_quantity';
+  if (String(content || '').endsWith(M_FOLLOW_UP_QUESTION)) return 'alternative_size';
   if (content === REVIEW_REMINDER) return 'confirmation';
   const text = normalize(content);
   if (/^¿en que sector estas\?/.test(text)) return 'sector';
@@ -47,6 +51,7 @@ function respond(context, message, { sector, deliveryReply } = {}) {
   if (!isBareAffirmative(message) && !isApprovalFragment(message) &&
       !(asksToCheck && ['sector', 'delivery'].includes(context.expected))) return null;
   if (context.expected === 'promo_quantity') return { response: PROMO_QUANTITY_QUESTION };
+  if (context.expected === 'alternative_size') return { response: M_FOLLOW_UP_QUESTION };
   if (context.expected === 'format' || context.expected === 'quantity') return { response: context.reminder };
   if (context.expected === 'color') {
     return /\s+o\s+/.test(context.reminder) ? { response: context.reminder } : null;

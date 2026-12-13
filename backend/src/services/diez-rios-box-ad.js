@@ -11,6 +11,8 @@ const XL_OPENING_AD_IDS = [
   '120252501286660010',
   '120252501162530010',
 ];
+const XL_OPENING_PROMPT = 'ad_xl_opening:v1';
+const M_FOLLOW_UP_QUESTION = '¿Te acomoda más M o XL?';
 const PREVIOUS_AD_ID = '120251917404930010';
 const PREVIOUS_REEL_ID = '120251480763710010';
 const KAPSO_EGG_AD = '120251607371080010';
@@ -19,13 +21,14 @@ const AD_SOURCES = [...EVOLUTION_AD_IDS, ...XL_OPENING_AD_IDS, PREVIOUS_AD_ID, P
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
 const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
 const XL_TRAY_SKU = 'DR-EGG-V2-XL-30-MIXTO';
+const M_TRAY_SKU = 'DR-EGG-V2-M-30-MIXTO';
 const XL_BOX_SKU = 'DR-EGG-BOX-XL-120';
 const PRICES = new Map([
   [XL_BOX_SKU, 29400],
   ['DR-EGG-BOX-XL-180', 45000],
   ['DR-EGG-BOX-L-180', 42000],
   ['DR-EGG-BOX-JUMBO-120', 39000],
-  ['DR-EGG-V2-M-30-MIXTO', { totals: [7900, 14900, 21900, 28800, 35000, 41400] }],
+  [M_TRAY_SKU, { totals: [7900, 14900, 21900, 28800, 35000, 41400] }],
   [L_TRAY_SKU, { totals: [9000, 16000, 23000, 30000, 37000, 43800] }],
   [XL_TRAY_SKU, { boxSku: 'DR-EGG-BOX-XL-180', totals: [9900, 17900, 24900, 31900, 38900, 45000] }],
   ['DR-EGG-V2-JUMBO-20-MIXTO', { boxSku: 'DR-EGG-BOX-JUMBO-120', totals: [7900, 13900, 18900, 23400, 27000] }],
@@ -59,6 +62,14 @@ function openingReply(message, offer) {
   const color = trays.length > 1 ? 'mixtos o cafés' : trays[0].sku === L_TRAY_SKU ? 'mixtos' : 'cafés';
   const total = offer.specialPrices[trays[0].id].totals[1];
   return `¡Hola! Somos Diez Ríos 👋 Nuestra promo es de 2 bandejas de 30 huevos de primera (L ${color}), 60 huevos por ${money(total)}. ¿En qué sector te gustaría recibirlos?`;
+}
+
+function mFollowUpReply(products) {
+  const available = products.some(product => mixedSku(product.sku || '') === M_TRAY_SKU
+    && product.active !== false && product.available !== false && !product.special_price
+    && (product.inventoryQuantity == null || Number(product.inventoryQuantity) >= 2));
+  if (!available) return null;
+  return `Si prefieres una opción más económica, también tenemos 2 bandejas M de 30 huevos cada una por ${money(PRICES.get(M_TRAY_SKU).totals[1])}. ${M_FOLLOW_UP_QUESTION}`;
 }
 
 function offerLine(product, prices) {
@@ -272,4 +283,4 @@ function concernsBoxes(message, draft, offer) {
     offer.offers.some(product => product.title === (item.product_name || item.name)));
 }
 
-module.exports = { AD_ID, EVOLUTION_AD_IDS, XL_OPENING_AD_IDS, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };
+module.exports = { AD_ID, EVOLUTION_AD_IDS, XL_OPENING_AD_IDS, XL_OPENING_PROMPT, M_FOLLOW_UP_QUESTION, mFollowUpReply, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };

@@ -1550,7 +1550,9 @@ REGLAS ABSOLUTAS:
     await db.updatePipelineState(conversationId, 'interested', orderDraft);
     const delivery = boxAdDeliveryGreeting(deliverySchedule, deliveryZone, cutoffTime, nowCl, closingPolicy);
     const response = adOpening ? (boxOffer.xlFirst ? adOpening : delivery + '\n\n' + adOpening) : adPriceReply;
-    return { response: await completeQuote(response, 'producto'), agentType: 'sales', newState: 'interested' };
+    return { response: await completeQuote(response, 'producto'), agentType: 'sales', newState: 'interested',
+      ...(adOpening && boxOffer.xlFirst && boxCampaign.XL_OPENING_PROMPT
+        ? { promptVersion: boxCampaign.XL_OPENING_PROMPT } : {}) };
   }
 
   // Un contacto particular que pide precios por mayor no debe recibir el

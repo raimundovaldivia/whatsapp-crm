@@ -89,6 +89,31 @@ test('la ventana de 25 a 30 minutos reclama una sola vez y revalida respuestas, 
     assert.equal((await findCandidates(pool, new Date('2026-12-10T12:00:00Z'))).length, 0);
     assert.equal(await claim(pool, 2), true);
     assert.equal((await findCandidates(pool, reopenedAt)).length, 0);
+
+    // The shorter delay applies only to an actual XL opening from one of its configured ads.
+    const { XL_OPENING_AD_IDS, XL_OPENING_PROMPT } = require('../src/services/diez-rios-box-ad');
+    const xlOpening = { xlOpening: true };
+    const fastTime = new Date('2026-12-09T15:01:00Z');
+    await pool.exec(`
+      ALTER TABLE messages ADD COLUMN prompt_version text;
+      DELETE FROM ad_quote_follow_ups;
+      UPDATE messages SET created_at = '2026-12-09 14:59:00' WHERE id = 1;
+      UPDATE messages SET created_at = '2026-12-09 15:00:00' WHERE id = 2;
+      UPDATE conversations SET last_message_at = '2026-12-09 15:00:00', last_inbound_at = '2026-12-09 14:59:00';
+      UPDATE whatsapp_attributions SET last_seen_at = '2026-12-09T14:59:00Z';
+    `);
+    await pool.query('UPDATE messages SET prompt_version = $1 WHERE id = 2', [XL_OPENING_PROMPT]);
+    assert.equal((await findCandidates(pool, fastTime, null, xlOpening)).length, 0);
+    await pool.query('UPDATE whatsapp_attributions SET ad_id = $1', [XL_OPENING_AD_IDS[0]]);
+    assert.equal((await findCandidates(pool, new Date('2026-12-09T15:00:59Z'), null, xlOpening)).length, 0);
+    assert.deepEqual((await findCandidates(pool, fastTime, null, xlOpening)).map(row => row.quote_id), [2]);
+    await pool.exec("INSERT INTO messages VALUES (3, 1, 'inbound', 'client', NULL, 'text', 'read', 'Sí', '2026-12-09 15:00:58', NULL)");
+    assert.equal((await findCandidates(pool, fastTime, null, xlOpening)).length, 0);
+    await pool.exec('DELETE FROM messages WHERE id = 3');
+    assert.equal(await claim(pool, 2), true);
+    assert.equal((await findCandidates(pool, fastTime, null, xlOpening)).length, 0);
+    await pool.exec('DELETE FROM ad_quote_follow_ups; UPDATE messages SET prompt_version = NULL WHERE id = 2');
+    assert.equal((await findCandidates(pool, fastTime, null, xlOpening)).length, 0);
   } finally {
     await pool.close();
   }
@@ -122,4 +147,19 @@ test('interpreta un sí en función de la pregunta guardada y conserva las corre
   assert.match(respond(context, 'Sí, revisa').response, /sector o comuna/);
   assert.equal(respond(context, 'Sí', { sector: 'coquimbo', deliveryReply: place => place }).response, 'coquimbo');
   assert.equal(respond({ expected: 'color', reminder: 'Para la bandeja, ¿te sirve solo café?' }, 'Sí'), null);
+});
+
+test('la alternativa usa dos bandejas M a su precio promocional y exige disponibilidad', () => {
+  const { mFollowUpReply } = require('../src/services/diez-rios-box-ad');
+  const { expectedAnswer, respond } = require('../src/services/ad-follow-up-reply');
+  const tray = { sku: 'DR-EGG-V2-M-30-CAFE', inventoryQuantity: 2 };
+  const message = mFollowUpReply([tray]);
+  assert.match(message, /2 bandejas M de 30 huevos cada una por \$14\.900/);
+  const expected = expectedAnswer(message);
+  assert.equal(expected, 'alternative_size');
+  assert.equal(respond({ expected }, 'Sí').response, '¿Te acomoda más M o XL?');
+  assert.equal(respond({ expected }, 'Las M'), null);
+  assert.equal(mFollowUpReply([{ ...tray, inventoryQuantity: 1 }]), null);
+  assert.equal(mFollowUpReply([{ ...tray, available: false }]), null);
+  assert.equal(mFollowUpReply([{ ...tray, sku: 'DR-EGG-V2-XL-30-CAFE' }]), null);
 });
