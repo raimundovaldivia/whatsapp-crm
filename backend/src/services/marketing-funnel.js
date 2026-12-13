@@ -33,7 +33,7 @@ const QUERY = `
     SELECT *, (start_day::timestamp AT TIME ZONE 'America/Santiago') AT TIME ZONE 'UTC' AS start_utc
     FROM period
   ), crm_orders AS MATERIALIZED (
-    SELECT o.id, o.conversation_id, o.shopify_order_id, o.delivered_at, o.created_at, o.status,
+    SELECT o.items::text AS items, o.id, o.conversation_id, o.shopify_order_id, o.delivered_at, o.created_at, o.status,
            CASE WHEN BTRIM(o.total_price::text) ~ '^[0-9]+([.,][0-9]+)?$'
                 THEN REPLACE(BTRIM(o.total_price::text), ',', '.')::numeric END AS total,
            ${phoneKey('o.customer_phone')} AS phone
@@ -75,13 +75,13 @@ const QUERY = `
   ), orders_with_identity AS (
     SELECT COALESCE(c.person, 'phone:' || o.phone) AS person,
            COALESCE('shopify:' || NULLIF(o.shopify_order_id, ''), 'crm:' || o.id) AS order_key,
-           o.delivered_at, o.created_at, o.status, o.total, FALSE AS is_shopify
+           o.delivered_at, o.created_at, o.status, o.total, FALSE AS is_shopify, o.items, LOWER(o.status) IN ('paid', 'pagado') AS paid
     FROM crm_orders o LEFT JOIN chats c ON c.id = o.conversation_id
     UNION ALL
     SELECT COALESCE(link.person, 'phone:' || ${phoneKey('s.customer_phone')}),
            'shopify:' || s.shopify_order_id, s.delivered_at, s.shopify_created_at, s.crm_status,
            CASE WHEN UPPER(COALESCE(s.financial_status, '')) = 'REFUNDED' THEN 0
-                WHEN s.total_price >= 0 THEN s.total_price END, TRUE
+                WHEN s.total_price >= 0 THEN s.total_price END, TRUE, s.items::text, UPPER(s.financial_status) = 'PAID' OR LOWER(s.crm_status) IN ('paid', 'pagado')
     FROM shopify_orders s
     LEFT JOIN linked_shopify link ON link.shopify_order_id = s.shopify_order_id
     WHERE s.organization_id = $1
@@ -119,6 +119,19 @@ const QUERY = `
              'missing', SUM(missing), 'deliveries', SUM(deliveries)) AS totals
       FROM classified GROUP BY segment
     ) groups_by_type
+  ), purchases AS (
+    SELECT person, order_key,
+           COALESCE(MAX(total) FILTER (WHERE is_shopify), MAX(total)) AS amount,
+           COALESCE(MAX(NULLIF(items, '[]')) FILTER (WHERE is_shopify), MAX(items)) AS items
+    FROM orders_with_identity CROSS JOIN bounds b
+    WHERE person IS NOT NULL AND COALESCE(created_at, delivered_at) <= b.now_utc
+    GROUP BY person, order_key
+    HAVING BOOL_OR(paid OR delivered_at <= b.now_utc)
+  ), baskets AS (
+    SELECT person, jsonb_agg(jsonb_build_object('amount', amount, 'items', items)) AS orders
+    FROM purchases WHERE amount > 0 OR amount IS NULL GROUP BY person
+  ), audience AS (
+    SELECT person FROM first_touch UNION SELECT person FROM baskets
   ), cohort_orders AS (
     SELECT o.person, TRUE AS ordered,
            BOOL_OR(o.delivered_at IS NULL AND o.status IN ('nuevo', 'por_despachar', 'asignado_ruta', 'en_camino')) AS active_order
@@ -133,7 +146,8 @@ const QUERY = `
          COALESCE(h.first_delivery < f.period_first, FALSE) AS existing_customer,
          COALESCE(h.first_delivery >= f.period_first, FALSE) AS converted,
          h.first_delivery_total, h.sales, h.deliveries, h.missing,
-         lt.segments AS history_segments, h.segment,
+         lt.segments AS history_segments, h.segment, basket.orders AS baskets,
+         CASE WHEN profile.client_type IN ('personal', 'empresa') THEN profile.client_type ELSE 'unknown' END AS buyer_type,
          COALESCE(h.repeat_delivery, FALSE) AS repeat_delivery,
          COALESCE(o.ordered, FALSE) AS ordered, COALESCE(o.active_order, FALSE) AS active_order,
          first_chat.source_channel,
@@ -153,7 +167,10 @@ const QUERY = `
               THEN 'meta_ad' ELSE 'unattributed' END AS acquisition_source,
          current_chat.pipeline_state, current_chat.order_draft, current_chat.contact_name
   FROM bounds b CROSS JOIN lifetime lt
-  LEFT JOIN first_touch f ON TRUE
+  LEFT JOIN audience a ON TRUE
+  LEFT JOIN baskets basket ON basket.person = a.person
+  LEFT JOIN profiles profile ON profile.person = a.person
+  LEFT JOIN first_touch f ON f.person = a.person
   LEFT JOIN first_seen s ON s.person = f.person
   LEFT JOIN last_touch l ON l.person = f.person
   LEFT JOIN chats first_chat ON first_chat.id = f.id
@@ -161,6 +178,47 @@ const QUERY = `
   LEFT JOIN classified h ON h.person = f.person
   LEFT JOIN cohort_orders o ON o.person = f.person
 `;
+
+function eggBuyer(orders) {
+  const buyer = { customers: 1, orders: orders.length, revenue: 0, units: 0, missing: 0 };
+  for (const order of orders) {
+    if (!(order.amount > 0)) return null;
+    let items;
+    try { items = JSON.parse(order.items); } catch { return null; }
+    if (!Array.isArray(items) || !items.length) return null;
+    buyer.revenue += Number(order.amount);
+    for (const item of items) {
+      const name = String(typeof item === 'string' ? item : item?.name || item?.title || item?.product_name || '').toLowerCase().trim();
+      if (/queso|aceituna|manjar|leche|miel|yogur|combo|\+/.test(name) ||
+          !/huev|🥚|\bpromo 60 xl\b|^\d+ jumbo\b|\b(?:bans?dejas?|cajas?)\b.*\b(?:xl|l|m|s|jumbo|extra)\b/.test(name)) return null;
+      const q = Number(item?.quantity);
+      const packs = Number(name.match(/^(\d+) (?:bans?dejas?|cajas?)\b/)?.[1] || 1);
+      const label = name.replace(/^\d+ (?:bans?dejas?|cajas?)\b/, '').replace(/\d+\s*%/g, '').split(/pedido del| · \d+–/)[0];
+      const size = Number(label.match(/(?:^|\D)(180|120|100|90|60|40|30|20|15|12|11)(?!\d)/)?.[1]);
+      // A repeated pack count in the title and quantity describes the same trays.
+      if (!size || !Number.isSafeInteger(q) || q <= 0 || /regalo|caja xl bandeja 15/.test(name)
+          || (packs > 1 && q > 1 && packs !== q)) buyer.missing++;
+      else buyer.units += size * Math.max(q, packs);
+    }
+  }
+  return buyer;
+}
+
+function eggGroups() {
+  return Object.fromEntries(['all', 'personal', 'empresa', 'unknown'].map(type => [type,
+    Object.fromEntries(['all', 'once', 'repeat', 'complete'].map(key =>
+      [key, { customers: 0, orders: 0, revenue: 0, units: 0, missing: 0 }]))]));
+}
+
+function addEggBuyer(groups, type, buyer) {
+  for (const segment of [groups.all, groups[type]]) {
+    const targets = [segment.all, buyer.orders === 1 ? segment.once : segment.repeat];
+    if (!buyer.missing) targets.push(segment.complete);
+    for (const target of targets) {
+      for (const key of Object.keys(buyer)) target[key] += buyer[key];
+    }
+  }
+}
 
 function counts() {
   return { contacts: 0, leads: 0, newLeads: 0, ordered: 0, converted: 0, existingCustomers: 0, repeatBuyers: 0 };
@@ -195,6 +253,7 @@ function recordAcquisition(metrics, person) {
 async function getMarketingFunnel(pool, organizationId, period) {
   const { rows } = await pool.query(QUERY, [organizationId, period === 'week' ? null : period]);
   const { start_day: start, end_day: end } = rows[0];
+  const eggs = { history: eggGroups(), ads: eggGroups() };
   const summary = counts();
   const empty = () => ({ customers: 0, revenue: 0, deliveries: 0, missing: 0 });
   const lifetime = { history: empty(), ads: empty(), segments: {} };
@@ -214,6 +273,15 @@ async function getMarketingFunnel(pool, organizationId, period) {
   }
 
   for (const person of rows) {
+    if (person.baskets) {
+      const buyer = eggBuyer(person.baskets);
+      if (buyer) {
+        addEggBuyer(eggs.history, person.buyer_type, buyer);
+        if (person.entry_day && person.first_time_contact && person.converted && person.acquisition_source === 'meta_ad') {
+          addEggBuyer(eggs.ads, person.buyer_type, buyer);
+        }
+      }
+    }
     if (!person.entry_day) continue;
     const channel = person.source_channel || 'unknown';
     const source = person.acquisition_source;
@@ -245,7 +313,7 @@ async function getMarketingFunnel(pool, organizationId, period) {
     (stages.get(stage) || stages.get('unknown')).count++;
   }
 
-  return { start, end, summary, acquisition, lifetime, stages: [...stages.values()], channels: [...channels.values()], sources: [...sources.values()], daily: [...daily.values()] };
+  return { start, end, summary, acquisition, lifetime, eggs, stages: [...stages.values()], channels: [...channels.values()], sources: [...sources.values()], daily: [...daily.values()] };
 }
 
 module.exports = { getMarketingFunnel };
