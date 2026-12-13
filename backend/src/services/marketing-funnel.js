@@ -90,8 +90,8 @@ const QUERY = `
   ), distinct_deliveries AS (
     SELECT d.person, d.order_key, MIN(d.delivered_at) AS delivered_at,
            COALESCE(MAX(d.total) FILTER (WHERE d.is_shopify), MAX(d.total)) AS total
-    FROM orders_with_identity d JOIN first_seen f ON f.person = d.person CROSS JOIN bounds b
-    WHERE d.delivered_at IS NULL OR d.delivered_at <= b.now_utc
+    FROM orders_with_identity d CROSS JOIN bounds b
+    WHERE d.person IS NOT NULL AND (d.delivered_at IS NULL OR d.delivered_at <= b.now_utc)
     GROUP BY d.person, d.order_key HAVING MIN(d.delivered_at) IS NOT NULL
   ), ranked_deliveries AS (
     SELECT person, delivered_at, total,
@@ -99,9 +99,14 @@ const QUERY = `
     FROM distinct_deliveries
   ), purchase_history AS (
     SELECT person, MIN(delivered_at) AS first_delivery,
+           SUM(total) AS sales, COUNT(*) AS deliveries, COUNT(*) - COUNT(total) AS missing,
            MAX(total) FILTER (WHERE delivery_number = 1) AS first_delivery_total,
            BOOL_OR(delivery_number > 1 AND delivered_at >= b.start_utc) AS repeat_delivery
     FROM ranked_deliveries CROSS JOIN bounds b GROUP BY person
+  ), lifetime AS (
+    SELECT COUNT(*) AS customers, SUM(sales) AS revenue, SUM(missing) AS missing,
+           SUM(deliveries) AS deliveries
+    FROM purchase_history
   ), cohort_orders AS (
     SELECT o.person, TRUE AS ordered,
            BOOL_OR(o.delivered_at IS NULL AND o.status IN ('nuevo', 'por_despachar', 'asignado_ruta', 'en_camino')) AS active_order
@@ -115,7 +120,9 @@ const QUERY = `
          s.first_inbound >= b.start_utc AS first_time_contact,
          COALESCE(h.first_delivery < f.period_first, FALSE) AS existing_customer,
          COALESCE(h.first_delivery >= f.period_first, FALSE) AS converted,
-         h.first_delivery_total,
+         h.first_delivery_total, h.sales, h.deliveries, h.missing,
+         lt.customers AS history_customers, lt.revenue AS history_sales,
+         lt.deliveries AS history_deliveries, lt.missing AS history_missing,
          COALESCE(h.repeat_delivery, FALSE) AS repeat_delivery,
          COALESCE(o.ordered, FALSE) AS ordered, COALESCE(o.active_order, FALSE) AS active_order,
          first_chat.source_channel,
@@ -134,7 +141,7 @@ const QUERY = `
                     AND (first_chat.attribution_ad_id IS NOT NULL OR first_chat.attribution_source_type = 'ad'))
               THEN 'meta_ad' ELSE 'unattributed' END AS acquisition_source,
          current_chat.pipeline_state, current_chat.order_draft, current_chat.contact_name
-  FROM bounds b
+  FROM bounds b CROSS JOIN lifetime lt
   LEFT JOIN first_touch f ON TRUE
   LEFT JOIN first_seen s ON s.person = f.person
   LEFT JOIN last_touch l ON l.person = f.person
@@ -178,6 +185,14 @@ async function getMarketingFunnel(pool, organizationId, period) {
   const { rows } = await pool.query(QUERY, [organizationId, period === 'week' ? null : period]);
   const { start_day: start, end_day: end } = rows[0];
   const summary = counts();
+  const row = rows[0];
+  const lifetime = {
+    history: {
+      customers: Number(row.history_customers), revenue: Number(row.history_sales),
+      deliveries: Number(row.history_deliveries), missing: Number(row.history_missing),
+    },
+    ads: { customers: 0, revenue: 0, deliveries: 0, missing: 0 },
+  };
   const acquisition = { all: acquisitionCounts(), ads: acquisitionCounts() };
   const stages = new Map(STAGES.map(([key, label]) => [key, { key, label, count: 0 }]));
   const channels = new Map();
@@ -200,7 +215,15 @@ async function getMarketingFunnel(pool, organizationId, period) {
     if (person.existing_customer) continue;
     if (person.first_time_contact) {
       recordAcquisition(acquisition.all, person);
-      if (source === 'meta_ad') recordAcquisition(acquisition.ads, person);
+      if (source === 'meta_ad') {
+        recordAcquisition(acquisition.ads, person);
+        if (person.converted) {
+          lifetime.ads.customers++;
+          lifetime.ads.revenue += Number(person.sales);
+          lifetime.ads.deliveries += Number(person.deliveries);
+          lifetime.ads.missing += Number(person.missing);
+        }
+      }
     }
     let stage = person.converted ? 'delivered' : person.pipeline_state;
     if (stage === 'collecting_order') {
@@ -210,7 +233,7 @@ async function getMarketingFunnel(pool, organizationId, period) {
     (stages.get(stage) || stages.get('unknown')).count++;
   }
 
-  return { start, end, summary, acquisition, stages: [...stages.values()], channels: [...channels.values()], sources: [...sources.values()], daily: [...daily.values()] };
+  return { start, end, summary, acquisition, lifetime, stages: [...stages.values()], channels: [...channels.values()], sources: [...sources.values()], daily: [...daily.values()] };
 }
 
 module.exports = { getMarketingFunnel };
