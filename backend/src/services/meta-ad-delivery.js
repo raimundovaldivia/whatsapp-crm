@@ -4,7 +4,7 @@ function selectable(item) {
   return !CLOSED.has(item.status) && !CLOSED.has(item.effective_status);
 }
 
-function deliveryPlan(snapshot, { adIds, amount, currency }) {
+function deliveryPlan(snapshot, { adIds, amount, currency, keepOtherSets = false }) {
   const { account, campaign, adsets } = snapshot;
   if (campaign.status !== 'PAUSED') {
     throw new Error('Pausa la campaña en Meta antes de cambiar qué anuncios se entregan.');
@@ -31,8 +31,8 @@ function deliveryPlan(snapshot, { adIds, amount, currency }) {
   for (const set of adsets.filter(selectable)) {
     const enabled = activeSets.includes(set);
     const status = enabled ? 'ACTIVE' : 'PAUSED';
-    if (set.status !== status) changes.push({ ...set, status });
-    if (enabled) {
+    if ((enabled || !keepOtherSets) && set.status !== status) changes.push({ ...set, status });
+    if (enabled || keepOtherSets) {
       for (const ad of set.ads.filter(selectable)) {
         const status = selected.has(ad.id) ? 'ACTIVE' : 'PAUSED';
         if (ad.status !== status) changes.push({ ...ad, status });
@@ -61,7 +61,9 @@ async function launchDelivery({ read, update }, selection) {
   try {
     await update(snapshot.campaign.id, 'ACTIVE');
     const live = await read();
-    if (live.campaign.status === 'ACTIVE'
+    const otherAdDelivering = selection.keepOtherSets && live.adsets.some(set =>
+      set.ads.some(ad => ad.effective_status === 'ACTIVE' && !selection.adIds.includes(ad.id)));
+    if (live.campaign.status === 'ACTIVE' && !otherAdDelivering
       && !deliveryPlan({ ...live, campaign: { ...live.campaign, status: 'PAUSED' } }, selection).length) {
       return live;
     }

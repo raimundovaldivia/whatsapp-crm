@@ -68,3 +68,24 @@ test('an unexpected enabled entity in the activation readback pauses the campaig
   assert.equal(graph.state.campaign.status, 'PAUSED');
   assert.deepEqual(graph.calls.slice(-2), [['campaign', 'ACTIVE'], ['campaign', 'PAUSED']]);
 });
+
+test('can retain old ad sets while pausing all their ads before launch', async () => {
+  const graph = fixture({ fail: 'legacy' });
+  graph.state.adsets[0].ads.push({ id: 'old-ad', status: 'ACTIVE' });
+  const live = await launchDelivery(graph, { ...selection, keepOtherSets: true });
+  assert.equal(live.campaign.status, 'ACTIVE');
+  assert.equal(live.adsets[0].status, 'ACTIVE');
+  assert.equal(live.adsets[0].ads[0].status, 'PAUSED');
+  assert.deepEqual(graph.calls, [
+    ['old-ad', 'PAUSED'], ['other', 'PAUSED'],
+    ['capture-reel', 'ACTIVE'], ['retarget', 'ACTIVE'], ['campaign', 'ACTIVE'],
+  ]);
+});
+
+test('retaining old sets cannot bypass a failed pause on an old ad', async () => {
+  const graph = fixture({ fail: 'old-ad' });
+  graph.state.adsets[0].ads.push({ id: 'old-ad', name: 'Anuncio antiguo', status: 'ACTIVE' });
+  await assert.rejects(launchDelivery(graph, { ...selection, keepOtherSets: true }), /Anuncio antiguo.*no se activó/);
+  assert.equal(graph.state.campaign.status, 'PAUSED');
+  assert.ok(graph.calls.every(([, status]) => status === 'PAUSED'));
+});

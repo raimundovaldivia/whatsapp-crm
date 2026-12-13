@@ -875,16 +875,17 @@ router.post('/ads/campaigns/:id/delivery/pause', (req, res) => adsCreation(req, 
 }, { requireWrite: true }));
 
 router.post('/ads/campaigns/:id/delivery/launch', (req, res) => adsCreation(req, res, async (connection, token) => {
-  const { adIds, amount, currency } = req.body || {};
+  const { adIds, amount, currency, keepOtherSets = false } = req.body || {};
   if (!isMetaId(req.params.id) || !Array.isArray(adIds) || !adIds.length || adIds.length > 50
     || !adIds.every(isMetaId) || new Set(adIds).size !== adIds.length
-    || !Number.isSafeInteger(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(currency || '')) {
+    || typeof keepOtherSets !== 'boolean' || !Number.isSafeInteger(amount) || amount <= 0
+    || !/^[A-Z]{3}$/.test(currency || '')) {
     return res.status(400).json({ error: 'Selecciona anuncios y confirma el presupuesto diario.' });
   }
   const snapshot = await withDeliveryLock(req.params.id, () => launchDelivery({
     read: () => readDelivery(connection.ad_account_id, req.params.id, token),
     update: (id, status) => writeDeliveryStatus(id, token, status),
-  }, { adIds, amount, currency }));
+  }, { adIds, amount, currency, keepOtherSets }));
   res.json(snapshot);
 }, { requireWrite: true }));
 

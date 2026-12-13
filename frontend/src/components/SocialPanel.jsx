@@ -547,6 +547,7 @@ function AdsDelivery({ colors, onChange }) {
   const [campaignId, setCampaignId] = useState('');
   const [snapshot, setSnapshot] = useState(null);
   const [selected, setSelected] = useState([]);
+  const [keepOtherSets, setKeepOtherSets] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -559,6 +560,7 @@ function AdsDelivery({ colors, onChange }) {
   async function inspect(id) {
     setCampaignId(id);
     setSelected([]);
+    setKeepOtherSets(false);
     setSnapshot(null);
     setNotice('');
     setError('');
@@ -586,9 +588,12 @@ function AdsDelivery({ colors, onChange }) {
     && !snapshot?.campaign?.is_adset_budget_sharing_enabled;
 
   async function changeDelivery(pause, set) {
+    const pauseSummary = keepOtherSets
+      ? 'Los demás conjuntos conservarán su estado y se pausarán todos los anuncios que no estén seleccionados.'
+      : 'Se pausarán los otros conjuntos y los anuncios no seleccionados de los conjuntos elegidos.';
     const message = pause
       ? `¿Pausar ${set?.name || snapshot.campaign.name}?`
-      : `¿Activar ${selected.length} anuncios con un presupuesto diario configurado de ${formatBudget(amount)} ${currency}? Se pausarán los otros conjuntos y los anuncios no seleccionados de los conjuntos elegidos.`;
+      : `¿Activar ${selected.length} anuncios con un presupuesto diario configurado de ${formatBudget(amount)} ${currency}? ${pauseSummary}`;
     if (!window.confirm(message)) return;
     setBusy(true);
     setError('');
@@ -596,7 +601,7 @@ function AdsDelivery({ colors, onChange }) {
     try {
       const result = pause
         ? await metaAPI.pauseAdsDelivery(campaignId, set?.id)
-        : await metaAPI.launchAdsDelivery(campaignId, { adIds: selected, currency, amount });
+        : await metaAPI.launchAdsDelivery(campaignId, { adIds: selected, currency, amount, keepOtherSets });
       setSnapshot(result);
       setNotice(pause
         ? `Meta confirmó el apagado de ${set?.name || result.campaign.name}.`
@@ -648,6 +653,11 @@ function AdsDelivery({ colors, onChange }) {
       {snapshot.campaign.status === 'PAUSED' && <div>
         <p>{selected.length} anuncios seleccionados · {formatBudget(amount)} {currency} al día</p>
         {selected.length > 0 && !validBudget && <ErrorBox>Los conjuntos elegidos deben tener presupuestos diarios independientes para activar la campaña.</ErrorBox>}
+        <label style={{ display: 'block', marginBottom: 8 }}>
+          <input type="checkbox" checked={keepOtherSets} disabled={busy || !setup?.canCreate}
+            onChange={event => setKeepOtherSets(event.target.checked)} />
+          {' '}Conservar los demás conjuntos y pausar sus anuncios
+        </label>
         <button type="button" style={primary(colors)} disabled={busy || !setup?.canCreate || !selected.length || !validBudget}
           onClick={() => changeDelivery(false)}>Activar solo la selección</button>
       </div>}
