@@ -212,9 +212,11 @@ function parseWebhookMessage(body, { includeOwn = false, ownPhone = null } = {})
     message = nested;
   }
   if (message.reactionMessage) return null;
+  const location = message.locationMessage;
+  const pin = require('./shared-delivery-location').pinText(location?.degreesLatitude, location?.degreesLongitude);
   const type = message.stickerMessage ? 'sticker' : message.imageMessage ? 'image' : message.audioMessage ? 'audio'
     : message.documentMessage ? 'document' : message.videoMessage ? 'video' : 'text';
-  const text = type === 'sticker' ? '[Sticker]' : textFromMessage(message);
+  const text = type === 'sticker' ? '[Sticker]' : pin || textFromMessage(message);
   const attributionService = require('./whatsapp-attribution');
   const attribution = attributionService.fromEvolution?.(message, data, body) || null;
   const adReferral = require('./ad-attribution').evolutionReferral(message, data);

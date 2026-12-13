@@ -157,12 +157,7 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
   // ── Ubicación compartida → convertir a texto para el pipeline ────────
   // Antes un pin de Google Maps no generaba nada: ni respuesta ni registro.
   if (parsed.type === 'location' && parsed.location) {
-    const addr = await reverseGeocode(parsed.location).catch(() => null);
-    const label = addr
-      || [parsed.location.name, parsed.location.address].filter(Boolean).join(', ')
-      || `${parsed.location.lat.toFixed(5)}, ${parsed.location.lng.toFixed(5)}`;
-    parsed.text = `📍 [Ubicación compartida: ${label}]`;
-    console.log(`[KapsoWebhook] 📍 Ubicación de ${parsed.from} → ${label}`);
+    parsed.text = require('../services/shared-delivery-location').pinText(parsed.location.lat, parsed.location.lng);
   }
 
   // ── Audio sin transcript → usar el proveedor de transcripción configurado ──
@@ -985,25 +980,6 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
     console.error('[KapsoWebhook] Error procesando imagen:', err.message, err.stack?.split('\n')[1]);
     throw err;
   }
-}
-
-/**
- * Ubicación → dirección legible con la Geocoding API de Google (la misma key
- * que usa la optimización de rutas). Sin key devuelve null y se usa lo que
- * mandó WhatsApp (nombre/dirección del lugar) o las coordenadas.
- */
-async function reverseGeocode({ lat, lng }) {
-  const apiKey = process.env.GOOGLE_MAPS_API_KEY;
-  if (!apiKey) return null;
-  const axios = require('axios');
-  const { data } = await axios.get('https://maps.googleapis.com/maps/api/geocode/json', {
-    params: { latlng: `${lat},${lng}`, key: apiKey, language: 'es', region: 'cl' },
-    timeout: 8000,
-  });
-  if (data?.status !== 'OK' || !data.results?.length) return null;
-  // Preferir el resultado con número de calle; quitar el país del final
-  const best = data.results.find(r => r.types?.includes('street_address')) || data.results[0];
-  return (best.formatted_address || '').replace(/,\s*Chile$/i, '').trim() || null;
 }
 
 /**

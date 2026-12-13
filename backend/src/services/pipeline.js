@@ -34,6 +34,7 @@ const orderInputPolicy = require('./order-input-policy');
 const adFollowUp = require('./ad-follow-up-reply');
 const { requestsAdditionalOrder } = require('./order-creation-policy');
 const deliveryCoverage = require('./delivery-coverage');
+const sharedLocation = require('./shared-delivery-location');
 const { resolveExplicitDeliveryDate, todayISOChile, toISODate } = require('./business-date');
 const salesClosing = require('./sales-closing');
 const purchaseFeedback = require('./purchase-feedback');
@@ -249,7 +250,7 @@ async function processMessage(orgId, conversationId, userMessage, log = null, op
       result = { ...result, response };
     }
   }
-  if (deliveryCoverage.isCoverageRejection(result?.response)) {
+  if (deliveryTiming.sharedLocation?.status !== 'outside' && deliveryCoverage.isCoverageRejection(result?.response)) {
     try {
       const raw = await db.getSetting(orgId, 'delivery_info');
       const zone = raw ? JSON.parse(raw)?.zone : '';
@@ -365,7 +366,8 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   // extensión, el recordatorio automático de una consulta que nunca existió.
   // No se cambia el pipeline_state: si el contacto estaba dado de baja, sigue
   // estándolo para campañas, aunque puede conversar normalmente por WhatsApp.
-  if (isBareLinkMessage(userMessage)) {
+  const currentLocation = sharedLocation.findMapsUrl(userMessage);
+  if (!currentLocation && isBareLinkMessage(userMessage)) {
     L.step('bare_link', 'enlace sin pregunta; se solicita contexto sin escalar');
     return {
       response: 'Recibí el enlace 😊 ¿Qué te gustaría que revise o en qué te puedo ayudar con él?',
@@ -730,6 +732,15 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   if (!deliverySection) {
     const priceLine = deliveryEnabled ? describeDelivery(xlPricing.deliveryPriceLine(xlContext, freeShippingRaw, orderCtx.shippingRule)) : '';
     if (priceLine) deliverySection = `## Información de Entrega\n${priceLine}`;
+  }
+  const recentInbound = history.filter(message => message.direction === 'inbound').slice(-4).reverse();
+  const previousLocation = recentInbound.map(message => sharedLocation.findMapsUrl(message.content)).find(Boolean);
+  const locationUrl = currentLocation || previousLocation;
+  if (locationUrl && deliveryEnabled) {
+    const location = await sharedLocation.lookup({ url: locationUrl, orgId, db, http: require('axios') });
+    if (currentLocation) deliveryTiming.sharedLocation = location;
+    orderCtx.locationGuidance = sharedLocation.prompt(location, Boolean(currentLocation));
+    deliverySection = [deliverySection, orderCtx.locationGuidance].filter(Boolean).join('\n\n');
   }
   orderCtx.deliveryZone = deliveryZone;
   orderCtx.cutoffTime = cutoffTime;
@@ -3083,7 +3094,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     && ordersAgent.hasRequiredData(orderDraft) && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
       || orderInputPolicy.isApprovalFragment(userMessage) || orderInputPolicy.isCheckoutPaymentQuestion(userMessage));
   const updatedDraft = checkout.normalizeDraft(preserveFreshnessPreference(
-    (preservesReviewedDraft || asksPrice) ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, catalogReference),
+    (preservesReviewedDraft || asksPrice) ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, [catalogReference, orderCtx.locationGuidance].filter(Boolean).join('\n\n')),
     userMessage
   ));
   delete updatedDraft.campaign_combo;
