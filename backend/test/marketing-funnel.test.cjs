@@ -79,6 +79,11 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   });
   assert.equal(report.channels.find(channel => channel.key === 'instagram').leads, 1);
   assert.equal(report.sources.find(source => source.key === 'meta_ad').converted, 1);
+  assert.deepEqual(report.lifetime, {
+    history: { customers: 3, revenue: 87000, deliveries: 5, missing: 2 },
+    ads: { customers: 1, revenue: 77000, deliveries: 2, missing: 0 },
+  });
+  assert.deepEqual((await getMarketingFunnel(pool, 1, 1)).lifetime.history, report.lifetime.history);
   assert.deepEqual(report.acquisition, {
     all: { leads: 5, converted: 1, ordersWithAmount: 1, revenue: 27000 },
     ads: { leads: 1, converted: 1, ordersWithAmount: 1, revenue: 27000 },
