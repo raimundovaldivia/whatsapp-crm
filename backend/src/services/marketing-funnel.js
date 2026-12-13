@@ -27,7 +27,10 @@ const QUERY = `
     SELECT (NOW() AT TIME ZONE 'America/Santiago')::date AS day,
            NOW() AT TIME ZONE 'UTC' AS now_utc
   ), period AS (
-    SELECT day, day - COALESCE($2::int - 1, EXTRACT(DOW FROM day)::int) AS start_day, now_utc
+    SELECT COALESCE($4::date, day) AS day,
+           COALESCE($3::date, day - COALESCE($2::int - 1, EXTRACT(DOW FROM day)::int)) AS start_day,
+           LEAST(now_utc, ((($4::date + 1)::timestamp AT TIME ZONE 'America/Santiago') AT TIME ZONE 'UTC')
+                 - INTERVAL '1 microsecond') AS now_utc
     FROM today
   ), bounds AS (
     SELECT *, (start_day::timestamp AT TIME ZONE 'America/Santiago') AT TIME ZONE 'UTC' AS start_utc
@@ -121,6 +124,7 @@ const QUERY = `
     ) groups_by_type
   ), purchases AS (
     SELECT person, order_key,
+           MIN(COALESCE(created_at, delivered_at)) AS purchased_at,
            COALESCE(MAX(total) FILTER (WHERE is_shopify), MAX(total)) AS amount,
            COALESCE(MAX(NULLIF(items, '[]')) FILTER (WHERE is_shopify), MAX(items)) AS items
     FROM orders_with_identity CROSS JOIN bounds b
@@ -128,10 +132,12 @@ const QUERY = `
     GROUP BY person, order_key
     HAVING BOOL_OR(paid OR delivered_at <= b.now_utc)
   ), baskets AS (
-    SELECT person, jsonb_agg(jsonb_build_object('amount', amount, 'items', items)) AS orders
+    SELECT person, jsonb_agg(jsonb_build_object('amount', amount, 'items', items,
+             'date', TO_CHAR(purchased_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago', 'YYYY-MM-DD'))
+             ORDER BY purchased_at, order_key) AS orders
     FROM purchases WHERE amount > 0 OR amount IS NULL GROUP BY person
   ), audience AS (
-    SELECT person FROM first_touch UNION SELECT person FROM baskets
+    SELECT person FROM first_touch UNION SELECT person FROM baskets UNION SELECT person FROM classified
   ), cohort_orders AS (
     SELECT o.person, TRUE AS ordered,
            BOOL_OR(o.delivered_at IS NULL AND o.status IN ('nuevo', 'por_despachar', 'asignado_ruta', 'en_camino')) AS active_order
@@ -145,7 +151,7 @@ const QUERY = `
          s.first_inbound >= b.start_utc AS first_time_contact,
          COALESCE(h.first_delivery < f.period_first, FALSE) AS existing_customer,
          COALESCE(h.first_delivery >= f.period_first, FALSE) AS converted,
-         h.first_delivery_total, h.sales, h.deliveries, h.missing,
+         h.first_delivery >= b.start_utc AS recent_customer, h.first_delivery_total, h.sales, h.deliveries, h.missing,
          lt.segments AS history_segments, h.segment, basket.orders AS baskets,
          CASE WHEN profile.client_type IN ('personal', 'empresa') THEN profile.client_type ELSE 'unknown' END AS buyer_type,
          COALESCE(h.repeat_delivery, FALSE) AS repeat_delivery,
@@ -175,7 +181,7 @@ const QUERY = `
   LEFT JOIN last_touch l ON l.person = f.person
   LEFT JOIN chats first_chat ON first_chat.id = f.id
   LEFT JOIN chats current_chat ON current_chat.id = l.id
-  LEFT JOIN classified h ON h.person = f.person
+  LEFT JOIN classified h ON h.person = a.person
   LEFT JOIN cohort_orders o ON o.person = f.person
 `;
 
@@ -210,8 +216,25 @@ function eggGroups() {
       [key, { customers: 0, orders: 0, revenue: 0, units: 0, missing: 0 }]))]));
 }
 
-function addEggBuyer(groups, type, buyer) {
+// Gross CLP scenario. Each customer incurs the acquisition cost once.
+function recovery(orders, buyer) {
+  if (buyer.missing) return null;
+  let margin = 0;
+  for (const order of orders) {
+    const purchase = eggBuyer([order]);
+    margin += purchase.revenue - 150 * purchase.units;
+    if (margin >= 11000) return (Date.parse(order.date) - Date.parse(orders[0].date)) / 86400000;
+  }
+  return null;
+}
+
+function addEggBuyer(groups, type, buyer, timing) {
   for (const segment of [groups.all, groups[type]]) {
+    segment.recovery ??= { count: 0, days: 0 };
+    if (timing != null) {
+      segment.recovery.count++;
+      segment.recovery.days += timing;
+    }
     const targets = [segment.all, buyer.orders === 1 ? segment.once : segment.repeat];
     if (!buyer.missing) targets.push(segment.complete);
     for (const target of targets) {
@@ -251,12 +274,15 @@ function recordAcquisition(metrics, person) {
 }
 
 async function getMarketingFunnel(pool, organizationId, period) {
-  const { rows } = await pool.query(QUERY, [organizationId, period === 'week' ? null : period]);
+  const range = typeof period === 'object' ? period : null;
+  const { rows } = await pool.query(QUERY, [organizationId, range || period === 'week' ? null : period,
+    range?.from ?? null, range?.to ?? null]);
   const { start_day: start, end_day: end } = rows[0];
-  const eggs = { history: eggGroups(), ads: eggGroups() };
+  const eggs = { history: eggGroups(), recent: eggGroups(), ads: eggGroups() };
   const summary = counts();
   const empty = () => ({ customers: 0, revenue: 0, deliveries: 0, missing: 0 });
   const lifetime = { history: empty(), ads: empty(), segments: {} };
+  const recent = { all: empty(), personal: empty(), empresa: empty(), unknown: empty() };
   for (const type of ['personal', 'empresa', 'unknown']) {
     const history = rows[0].history_segments?.[type] ?? empty();
     lifetime.segments[type] = { history, ads: empty() };
@@ -273,12 +299,22 @@ async function getMarketingFunnel(pool, organizationId, period) {
   }
 
   for (const person of rows) {
+    if (person.recent_customer) {
+      for (const group of [recent.all, recent[person.segment]]) {
+        group.customers++;
+        group.revenue += Number(person.sales);
+        group.deliveries += Number(person.deliveries);
+        group.missing += Number(person.missing);
+      }
+    }
     if (person.baskets) {
       const buyer = eggBuyer(person.baskets);
       if (buyer) {
-        addEggBuyer(eggs.history, person.buyer_type, buyer);
+        const timing = recovery(person.baskets, buyer);
+        addEggBuyer(eggs.history, person.buyer_type, buyer, timing);
+        if (person.baskets[0].date >= start) addEggBuyer(eggs.recent, person.buyer_type, buyer, timing);
         if (person.entry_day && person.first_time_contact && person.converted && person.acquisition_source === 'meta_ad') {
-          addEggBuyer(eggs.ads, person.buyer_type, buyer);
+          addEggBuyer(eggs.ads, person.buyer_type, buyer, timing);
         }
       }
     }
@@ -313,7 +349,7 @@ async function getMarketingFunnel(pool, organizationId, period) {
     (stages.get(stage) || stages.get('unknown')).count++;
   }
 
-  return { start, end, summary, acquisition, lifetime, eggs, stages: [...stages.values()], channels: [...channels.values()], sources: [...sources.values()], daily: [...daily.values()] };
+  return { start, end, summary, acquisition, lifetime, eggs, recent, stages: [...stages.values()], channels: [...channels.values()], sources: [...sources.values()], daily: [...daily.values()] };
 }
 
 module.exports = { getMarketingFunnel };
