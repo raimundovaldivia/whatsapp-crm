@@ -9,6 +9,12 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   t.after(() => db.close());
   await db.exec(`
     SET TIME ZONE 'Pacific/Auckland';
+    CREATE TABLE contacts (id serial PRIMARY KEY, organization_id int, phone text, client_type text, updated_at timestamp);
+    INSERT INTO contacts (organization_id, phone, client_type, updated_at) VALUES
+      (1, '912345671', 'empresa', '2026-10-01'),
+      (1, '+56 9 1234 5671', 'personal', '2026-11-01'),
+      (2, '912345671', 'empresa', '2026-12-01'),
+      (1, '912345675', 'empresa', NULL);
     CREATE TABLE conversations (
       id int PRIMARY KEY, organization_id int, phone_number text, source_channel text DEFAULT 'whatsapp',
       pipeline_state text DEFAULT 'exploring', order_draft text DEFAULT '{}', contact_name text DEFAULT 'Cliente',
@@ -79,7 +85,13 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   });
   assert.equal(report.channels.find(channel => channel.key === 'instagram').leads, 1);
   assert.equal(report.sources.find(source => source.key === 'meta_ad').converted, 1);
-  assert.deepEqual(report.lifetime, {
+  const { segments, ...totals } = report.lifetime;
+  assert.deepEqual(segments.personal.ads, totals.ads);
+  assert.deepEqual(segments.personal.history, totals.ads);
+  assert.deepEqual(segments.empresa.history, { customers: 1, revenue: 10000, deliveries: 1, missing: 0 });
+  assert.equal(segments.empresa.ads.customers, 0);
+  assert.deepEqual(segments.unknown.history, { customers: 1, revenue: 0, deliveries: 2, missing: 2 });
+  assert.deepEqual(totals, {
     history: { customers: 3, revenue: 87000, deliveries: 5, missing: 2 },
     ads: { customers: 1, revenue: 77000, deliveries: 2, missing: 0 },
   });
