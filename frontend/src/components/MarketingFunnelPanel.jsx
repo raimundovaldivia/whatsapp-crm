@@ -47,10 +47,12 @@ function Breakdown({ title, rows, labels }) {
 }
 
 function LifetimeReport({ lifetime, spend }) {
-  const groups = [
-    ['Histórico completo', lifetime.history],
-    ['Nuevos clientes de Meta del período', lifetime.ads],
-  ];
+  const types = [['personal', 'Personas naturales'], ['empresa', 'Empresas'], ['unknown', 'Sin clasificar']];
+  const groups = [['history', 'Histórico'], ['ads', 'Meta del período']].flatMap(([key, name]) => [
+    [name + ' · Total', lifetime[key]],
+    ...types.filter(([type]) => lifetime.segments?.[type])
+      .map(([type, label]) => [name + ' · ' + label, lifetime.segments[type][key]]),
+  ]);
   return <>
     <h2>Valor acumulado por cliente (LTV)</h2>
     <p>Ventas entregadas hasta hoy ÷ compradores identificados, incluidas las recompras y entregas pendientes de pago. El filtro solo cambia el grupo de Meta. Los clientes recientes han tenido menos tiempo para volver a comprar.</p>
@@ -71,7 +73,7 @@ function LifetimeReport({ lifetime, spend }) {
         })}</tbody>
       </table>
     </div>
-    <p>Si faltan montos, el promedio y sus múltiplos son parciales. LTV/CAC indica pesos vendidos por peso de adquisición. Faltan descontar costos de producto y despacho para evaluar rentabilidad. El CAC de Meta usa el gasto total de la cuenta.</p>
+    <p>Si faltan montos, el promedio y sus múltiplos son parciales. LTV/CAC indica pesos vendidos por peso de adquisición. Faltan descontar costos de producto y despacho para evaluar rentabilidad. El tipo corresponde a la ficha actual del cliente. El CAC de Meta solo se muestra en el total porque el gasto de la cuenta no está separado por tipo de cliente.</p>
   </>;
 }
 
