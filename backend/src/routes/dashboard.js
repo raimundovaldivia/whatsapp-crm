@@ -74,7 +74,17 @@ router.put('/repurchase/interval', async (req, res) => {
 });
 
 router.get('/marketing-funnel', async (req, res) => {
-  const { period } = req.query;
+  const { period, from, to } = req.query;
+  const custom = from !== undefined || to !== undefined;
+  if (custom) {
+    const valid = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Santiago' }).format(new Date());
+    if (period !== undefined || req.query.days !== undefined || !valid(from) || !valid(to)
+        || from > to || to > today || from < '0001-01-01' || Date.parse(to) - Date.parse(from) >= 90 * 86400000) {
+      return res.status(400).json({ success: false, error: 'Selecciona un rango válido de hasta 90 días, sin fechas futuras.' });
+    }
+  }
   const days = req.query.days ?? '30';
   if (period !== undefined && (period !== 'week' || req.query.days !== undefined)) {
     return res.status(400).json({ success: false, error: 'Selecciona la semana actual o un período en días.' });
@@ -84,7 +94,7 @@ router.get('/marketing-funnel', async (req, res) => {
   }
 
   try {
-    const data = await getMarketingFunnel(getPool(), req.orgId, period ?? Number(days));
+    const data = await getMarketingFunnel(getPool(), req.orgId, custom ? { from, to } : period ?? Number(days));
     res.set('Cache-Control', 'no-store');
     return res.json({ success: true, data });
   } catch (err) {
