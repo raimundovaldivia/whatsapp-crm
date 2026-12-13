@@ -400,11 +400,154 @@ export function ContentTab({ connected, connection, connect, colors }) {
   </div>;
 }
 
+function budgetDecimals(currency) {
+  const wholeUnits = ['CLP', 'COP', 'CRC', 'HUF', 'IDR', 'ISK', 'JPY', 'KRW', 'PYG', 'TWD', 'VND'];
+  return wholeUnits.includes(currency) ? 0 : new Intl.NumberFormat('es-CL', {
+    style: 'currency', currency,
+  }).resolvedOptions().maximumFractionDigits;
+}
+
+function AdsCreation({ colors, connect }) {
+  const [setup, setSetup] = useState(null);
+  const [campaignId, setCampaignId] = useState('');
+  const [campaignName, setCampaignName] = useState('');
+  const [adSetName, setAdSetName] = useState('');
+  const [budget, setBudget] = useState('');
+  const [query, setQuery] = useState('');
+  const [locations, setLocations] = useState([]);
+  const [cities, setCities] = useState([]);
+  const [busy, setBusy] = useState('');
+  const [locationState, setLocationState] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const inFlight = useRef(false);
+
+  useEffect(() => {
+    let current = true;
+    metaAPI.adsSetup().then(result => {
+      if (current) setSetup(result);
+    }).catch(error => {
+      if (current) setError(error.response?.data?.error || error.message);
+    });
+    return () => { current = false; };
+  }, []);
+
+  const campaign = setup?.campaigns.find(item => item.id === campaignId);
+  const currency = setup?.account.currency || 'CLP';
+  const decimals = budgetDecimals(currency);
+  const section = { display: 'grid', gap: 9, alignContent: 'start' };
+  const field = { display: 'grid', gap: 4, ...label(colors) };
+
+  async function submit(event, type) {
+    event.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(type);
+    setError('');
+    setNotice('');
+    try {
+      if (type === 'campaign') {
+        const created = await metaAPI.createCampaign({ name: campaignName.trim() });
+        setSetup(previous => ({ ...previous, campaigns: [created, ...previous.campaigns] }));
+        setCampaignId(created.id);
+        setCampaignName('');
+        setNotice(`Campaña creada en pausa · ${created.name} · ID ${created.id}`);
+      } else {
+        const minorAmount = Math.round(Number(budget) * 10 ** decimals);
+        const created = await metaAPI.createAdSet({
+          campaignId,
+          name: adSetName.trim(),
+          cities: cities.map(city => city.key),
+          ...(campaign.sharedBudget ? {} : { dailyBudget: minorAmount }),
+        });
+        setAdSetName('');
+        setNotice(`Conjunto creado en pausa · ${created.name} · ID ${created.id}`);
+      }
+    } catch (error) {
+      setError(error.response?.data?.error || 'No se pudo confirmar la creación. Revisa en Meta si apareció antes de volver a intentarlo.');
+    } finally {
+      inFlight.current = false;
+      setBusy('');
+    }
+  }
+
+  async function search() {
+    if (query.trim().length < 2) return;
+    setLocationState('Buscando ciudades en Meta…');
+    setLocations([]);
+    try {
+      const result = await metaAPI.adsLocations(query.trim());
+      setLocations(result);
+      setLocationState(result.length ? '' : 'Meta no encontró ciudades con ese nombre.');
+    } catch (error) {
+      setLocationState(error.response?.data?.error || 'No se pudieron buscar ciudades.');
+    }
+  }
+
+  return <Card colors={colors} style={section}>
+    <strong style={{ color: colors.textPrimary }}>Crear campañas y conjuntos</strong>
+    <div style={label(colors)}>Conversaciones por WhatsApp · Los elementos se crean en pausa.</div>
+    <ErrorBox>{error}</ErrorBox>
+    {notice && <div role="status" style={{ color: colors.green, fontSize: 13 }}>{notice}</div>}
+    {!setup && !error && <div style={label(colors)}>Cargando cuenta publicitaria…</div>}
+    {setup && !setup.canCreate && <div style={section}>
+      <div style={label(colors)}>Reconecta Meta para conceder el permiso de administración de anuncios.</div>
+      <div><button type="button" onClick={connect} style={secondary(colors)}>Reconectar Meta</button></div>
+    </div>}
+    {setup?.canCreate && <>
+      <div style={label(colors)}>{setup.account.name || setup.account.id} · {currency}{setup.pageName && ` · ${setup.pageName}`}</div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,280px),1fr))', gap: 18 }}>
+        <form onSubmit={event => submit(event, 'campaign')} style={section}>
+          <strong style={{ color: colors.textPrimary }}>Nueva campaña</strong>
+          <label style={field}>Nombre de campaña
+            <input required maxLength={255} value={campaignName} onChange={event => setCampaignName(event.target.value)} style={input(colors)} />
+          </label>
+          <div><button disabled={!!busy || !campaignName.trim()} style={primary(colors)}>Crear campaña en pausa</button></div>
+        </form>
+        <form onSubmit={event => submit(event, 'adset')} style={section}>
+          <strong style={{ color: colors.textPrimary }}>Nuevo conjunto de anuncios</strong>
+          <label style={field}>Campaña
+            <select required value={campaignId} onChange={event => setCampaignId(event.target.value)} style={input(colors)}>
+              <option value="">Selecciona una campaña</option>
+              {setup.campaigns.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <label style={field}>Nombre del conjunto
+            <input required maxLength={255} value={adSetName} onChange={event => setAdSetName(event.target.value)} style={input(colors)} />
+          </label>
+          {campaign?.sharedBudget ? <div style={label(colors)}>Usa el presupuesto compartido de la campaña.</div> :
+            <label style={field}>Presupuesto diario ({currency})
+              <input type="number" min={10 ** -decimals} step={10 ** -decimals} required value={budget}
+                onChange={event => setBudget(event.target.value)} style={input(colors)} />
+            </label>}
+          <label style={field}>Ciudades de Chile
+            <input value={query} onChange={event => setQuery(event.target.value)} maxLength={100}
+              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); search(); } }}
+              placeholder="Ej. La Serena" style={input(colors)} />
+          </label>
+          <div><button type="button" onClick={search} disabled={query.trim().length < 2} style={secondary(colors)}>Buscar ciudades</button></div>
+          {locationState && <div role="status" style={label(colors)}>{locationState}</div>}
+          {locations.filter(city => !cities.some(item => item.key === city.key)).map(city =>
+            <button type="button" key={city.key} style={secondary(colors)} disabled={cities.length >= 25}
+              onClick={() => setCities(previous => [...previous, city])}>Agregar {city.name}{city.region && ` · ${city.region}`}</button>
+          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+            {cities.map(city => <button type="button" key={city.key} style={secondary(colors)}
+              onClick={() => setCities(previous => previous.filter(item => item.key !== city.key))}>Quitar {city.name}</button>)}
+          </div>
+          <div><button disabled={!!busy || !campaign || !adSetName.trim() || !cities.length} style={primary(colors)}>Crear conjunto en pausa</button></div>
+        </form>
+      </div>
+    </>}
+  </Card>;
+}
+
 function AdsTab({ connected, connect, colors }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [days, setDays] = useState(1);
+  const [showCreation, setShowCreation] = useState(false);
   const requestId = useRef(0);
   const load = async () => {
     const id = ++requestId.current;
@@ -429,9 +572,7 @@ function AdsTab({ connected, connect, colors }) {
   const money = value => new Intl.NumberFormat('es-CL', { style: 'currency', currency, maximumFractionDigits: currency === 'CLP' ? 0 : 2 }).format(Number(value || 0));
   const budgetLabel = budget => {
     if (!budget) return '—';
-    const wholeUnits = ['CLP', 'COP', 'CRC', 'HUF', 'IDR', 'ISK', 'JPY', 'KRW', 'PYG', 'TWD', 'VND'];
-    const decimals = new Intl.NumberFormat('es-CL', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
-    const amount = money(budget.amount / (wholeUnits.includes(currency) ? 1 : 10 ** decimals));
+    const amount = money(budget.amount / 10 ** budgetDecimals(currency));
     const period = budget.period === 'daily' ? 'diario' : 'total';
     const scope = budget.scope === 'campaign' ? 'de campaña' : 'del conjunto';
     return `${amount} · ${period} ${scope}`;
@@ -444,6 +585,9 @@ function AdsTab({ connected, connect, colors }) {
   const roas = summary.spend > 0 ? Number(crm.revenue || 0) / Number(summary.spend) : 0;
   const metric = (label, value, help) => <Card key={label} colors={colors}><div style={{ color: colors.textMuted, fontSize: 11 }}>{label}</div><strong style={{ color: colors.textPrimary, fontSize: 21, display: 'block', marginTop: 5 }}>{value}</strong>{help && <div style={{ color: colors.textMuted, fontSize: 10, marginTop: 5, lineHeight: 1.35 }}>{help}</div>}</Card>;
   return <div style={{ display: 'grid', gap: 14 }}>
+    <div><button type="button" aria-expanded={showCreation} onClick={() => setShowCreation(value => !value)}
+      style={secondary(colors)}>{showCreation ? 'Cerrar creación' : 'Crear campaña o conjunto'}</button></div>
+    {showCreation && <AdsCreation colors={colors} connect={connect} />}
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: colors.textSecondary, fontSize: 12 }}>
       <div><strong style={{ color: colors.textPrimary }}>{data?.account?.name || 'Cuenta publicitaria'}</strong>{data?.account?.accountId && ` · ${data.account.accountId}`}<div style={{ color: colors.textMuted, marginTop: 3 }}>{data ? `${data.since} al ${data.until} · ${currency}` : 'Cargando período…'}</div></div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{[1, 3, 5, 7, 30, 90].map(value => <button key={value} onClick={() => setDays(value)} style={{ ...secondary(colors), borderColor: days === value ? colors.green : colors.border, color: days === value ? colors.green : colors.textSecondary }}>{value === 1 ? 'Hoy' : `${value} días`}</button>)}<button onClick={load} style={secondary(colors)}><RefreshCw size={14} /> Actualizar</button></div>

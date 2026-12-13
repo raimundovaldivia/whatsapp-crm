@@ -555,7 +555,7 @@ function validDate(value, fallback) {
   return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : fallback;
 }
 
-async function readAdSetPages(path, token, params) {
+async function readMetaPages(path, token, params) {
   const rows = [];
   let after;
   do {
@@ -563,7 +563,7 @@ async function readAdSetPages(path, token, params) {
     rows.push(...(page.data || []));
     const next = page.paging?.next && page.paging.cursors?.after;
     if (page.paging?.next && (!next || next === after)) {
-      throw new Error('Meta entregó una paginación incompleta de conjuntos');
+      throw new Error('Meta entregó una paginación incompleta');
     }
     after = next;
   } while (after);
@@ -604,10 +604,10 @@ router.get('/ads/analytics', async (req, res) => {
     const insightFields = 'spend,impressions,reach,clicks,inline_link_clicks,ctr,cpc,cpm,actions,date_start,date_stop';
     const time_range = JSON.stringify({ since, until });
     const adSetsRequest = days ? Promise.all([
-      readAdSetPages(`${connection.ad_account_id}/adsets`, token, {
+      readMetaPages(`${connection.ad_account_id}/adsets`, token, {
         fields: 'id,name,effective_status,daily_budget,lifetime_budget,campaign{id,name,daily_budget,lifetime_budget}',
       }),
-      readAdSetPages(`${connection.ad_account_id}/insights`, token, {
+      readMetaPages(`${connection.ad_account_id}/insights`, token, {
         fields: `adset_id,adset_name,campaign_id,campaign_name,${insightFields}`,
         time_range, level: 'adset',
       }),
@@ -767,6 +767,120 @@ router.get('/ads/campaigns', async (req, res) => {
     res.json({ campaigns: data.data || [] });
   } catch (error) { res.status(502).json({ error: meta.graphError(error) }); }
 });
+
+const CAMPAIGN_FIELDS = 'id,account_id,name,objective,effective_status,daily_budget,lifetime_budget,special_ad_categories';
+
+function editableWhatsAppCampaign(campaign, accountId) {
+  return String(campaign.account_id) === String(accountId).replace(/^act_/, '')
+    && campaign.objective === 'OUTCOME_ENGAGEMENT'
+    && !['ARCHIVED', 'DELETED'].includes(campaign.effective_status)
+    && !campaign.special_ad_categories?.some(category => category !== 'NONE');
+}
+
+function campaignUsesSharedBudget(campaign) {
+  return Number(campaign.daily_budget) > 0 || Number(campaign.lifetime_budget) > 0;
+}
+
+async function adsCreation(req, res, handler, { requireWrite = false } = {}) {
+  try {
+    const connection = await getConnection(req.orgId, true);
+    if (!connection?.ad_account_id) {
+      return res.status(400).json({ error: 'Selecciona una cuenta publicitaria en Conexión.' });
+    }
+    if (requireWrite && !(connection.scopes || []).includes('ads_management')) {
+      return res.status(403).json({ error: 'Reconecta Meta con permiso para administrar anuncios.' });
+    }
+    return await handler(connection, meta.decryptToken(connection.user_access_token));
+  } catch (error) {
+    return res.status(502).json({ error: meta.graphError(error) });
+  }
+}
+
+router.get('/ads/setup', (req, res) => adsCreation(req, res, async (connection, token) => {
+  const accountId = connection.ad_account_id;
+  const [account, campaigns] = await Promise.all([
+    meta.graphGet(accountId, token, { fields: 'id,name,currency' }),
+    readMetaPages(`${accountId}/campaigns`, token, { fields: CAMPAIGN_FIELDS }),
+  ]);
+  res.json({
+    account,
+    pageName: connection.page_name,
+    canCreate: (connection.scopes || []).includes('ads_management'),
+    campaigns: campaigns.filter(campaign => editableWhatsAppCampaign(campaign, accountId))
+      .map(campaign => ({ id: campaign.id, name: campaign.name, sharedBudget: campaignUsesSharedBudget(campaign) })),
+  });
+}));
+
+router.get('/ads/locations', (req, res) => adsCreation(req, res, async (_, token) => {
+  const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (query.length < 2 || query.length > 100) return res.json({ cities: [] });
+  const result = await meta.graphGet('search', token, {
+    type: 'adgeolocation',
+    location_types: JSON.stringify(['city']),
+    country_code: 'CL',
+    q: query,
+    limit: 20,
+  });
+  res.json({
+    cities: (result.data || []).filter(city => city.type === 'city' && city.country_code === 'CL')
+      .map(city => ({ key: String(city.key), name: city.name, region: city.region })),
+  });
+}));
+
+router.post('/ads/campaigns', (req, res) => adsCreation(req, res, async (connection, token) => {
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  if (!name || name.length > 255) {
+    return res.status(400).json({ error: 'Ingresa un nombre de campaña de hasta 255 caracteres.' });
+  }
+
+  const result = await meta.graphPost(`${connection.ad_account_id}/campaigns`, token, {
+    name,
+    objective: 'OUTCOME_ENGAGEMENT',
+    buying_type: 'AUCTION',
+    special_ad_categories: [],
+    is_adset_budget_sharing_enabled: false,
+    status: 'PAUSED',
+  });
+  if (!result.id) return res.status(502).json({ error: 'Meta no devolvió el ID de la campaña.' });
+  res.status(201).json({ id: result.id, name, sharedBudget: false, status: 'PAUSED' });
+}, { requireWrite: true }));
+
+router.post('/ads/adsets', (req, res) => adsCreation(req, res, async (connection, token) => {
+  const { campaignId, dailyBudget, cities } = req.body || {};
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  if (!name || name.length > 255 || typeof campaignId !== 'string' || !/^\d+$/.test(campaignId)) {
+    return res.status(400).json({ error: 'Selecciona una campaña e ingresa un nombre de hasta 255 caracteres.' });
+  }
+  if (!Array.isArray(cities) || cities.length < 1 || cities.length > 25
+    || !cities.every(key => typeof key === 'string' && /^\d+$/.test(key))) {
+    return res.status(400).json({ error: 'Selecciona entre 1 y 25 ciudades de Chile.' });
+  }
+  if (!connection.page_id) {
+    return res.status(400).json({ error: 'Selecciona una página de Facebook vinculada a WhatsApp en Conexión.' });
+  }
+  const accountId = connection.ad_account_id;
+  const campaign = await meta.graphGet(campaignId, token, { fields: CAMPAIGN_FIELDS });
+  if (!editableWhatsAppCampaign(campaign, accountId)) {
+    return res.status(400).json({ error: 'Selecciona una campaña de interacción de la cuenta conectada y sin categoría especial.' });
+  }
+  const sharedBudget = campaignUsesSharedBudget(campaign);
+  if (!sharedBudget && (!Number.isSafeInteger(dailyBudget) || dailyBudget <= 0)) {
+    return res.status(400).json({ error: 'Ingresa un presupuesto diario válido.' });
+  }
+  const result = await meta.graphPost(`${accountId}/adsets`, token, {
+    name,
+    campaign_id: campaignId,
+    billing_event: 'IMPRESSIONS',
+    optimization_goal: 'CONVERSATIONS',
+    destination_type: 'WHATSAPP',
+    promoted_object: { page_id: connection.page_id },
+    targeting: { geo_locations: { cities: [...new Set(cities)].map(key => ({ key })) } },
+    ...(!sharedBudget && { daily_budget: dailyBudget, bid_strategy: 'LOWEST_COST_WITHOUT_CAP' }),
+    status: 'PAUSED',
+  });
+  if (!result.id) return res.status(502).json({ error: 'Meta no devolvió el ID del conjunto.' });
+  res.status(201).json({ id: result.id, name, status: 'PAUSED' });
+}, { requireWrite: true }));
 
 router.post('/publish', async (req, res) => {
   try {
