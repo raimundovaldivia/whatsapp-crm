@@ -5,13 +5,20 @@ const { STORE_SLUG } = require('./xl-welcome-pricing');
 const AD_ID = '120251921295630010';
 const FRESH_EGGS_REEL_COPY_AD_ID = '120252464672320010';
 const EVOLUTION_AD_IDS = [AD_ID, FRESH_EGGS_REEL_COPY_AD_ID];
+const XL_OPENING_AD_IDS = [
+  '120252501329600010',
+  '120252501099610010',
+  '120252501286660010',
+  '120252501162530010',
+];
 const PREVIOUS_AD_ID = '120251917404930010';
 const PREVIOUS_REEL_ID = '120251480763710010';
 const KAPSO_EGG_AD = '120251607371080010';
 const MANUAL_SOURCE = 'manual_customer_promotion';
-const AD_SOURCES = [...EVOLUTION_AD_IDS, PREVIOUS_AD_ID, PREVIOUS_REEL_ID, KAPSO_EGG_AD];
+const AD_SOURCES = [...EVOLUTION_AD_IDS, ...XL_OPENING_AD_IDS, PREVIOUS_AD_ID, PREVIOUS_REEL_ID, KAPSO_EGG_AD];
 const PROMO_SWITCH_AT = '2026-11-07T19:42:15Z';
 const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
+const XL_TRAY_SKU = 'DR-EGG-V2-XL-30-MIXTO';
 const XL_BOX_SKU = 'DR-EGG-BOX-XL-120';
 const PRICES = new Map([
   [XL_BOX_SKU, 29400],
@@ -20,7 +27,7 @@ const PRICES = new Map([
   ['DR-EGG-BOX-JUMBO-120', 39000],
   ['DR-EGG-V2-M-30-MIXTO', { totals: [7900, 14900, 21900, 28800, 35000, 41400] }],
   [L_TRAY_SKU, { totals: [9000, 16000, 23000, 30000, 37000, 43800] }],
-  ['DR-EGG-V2-XL-30-MIXTO', { boxSku: 'DR-EGG-BOX-XL-180', totals: [9900, 17900, 24900, 31900, 38900, 45000] }],
+  [XL_TRAY_SKU, { boxSku: 'DR-EGG-BOX-XL-180', totals: [9900, 17900, 24900, 31900, 38900, 45000] }],
   ['DR-EGG-V2-JUMBO-20-MIXTO', { boxSku: 'DR-EGG-BOX-JUMBO-120', totals: [7900, 13900, 18900, 23400, 27000] }],
 ]);
 const mixedSku = sku => String(sku || '').replace(/-CAFE$/, '-MIXTO');
@@ -30,6 +37,20 @@ const money = amount => '$' + amount.toLocaleString('es-CL');
 function openingReply(message, offer) {
   if (!offer?.fresh) return null;
   const text = String(message || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (offer.xlFirst) {
+    if (/\b(?:factura|mayorista|mayor|comprobante|reclamo|anular|cancelar|estado del pedido|modificar|cambiar)\b/.test(text)) return null;
+    if (/\b(?:jumbo|quesos?|manjar|aceitunas?|leche|cajas?|180|120|100)\b/.test(text)
+      || /\b(?:[3-9]|\d{2,}|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+bandejas?\b/.test(text)) return null;
+    const asksMixed = /\bmixt[oa]s?\b/.test(text);
+    const asksCoffee = /\bcafes?\b/.test(text);
+    if (/\bblanc[oa]s?\b/.test(text)) return null;
+    const trays = offer.offers.filter(product => mixedSku(product.sku) === XL_TRAY_SKU
+      && (asksMixed === asksCoffee || (asksMixed ? product.sku === XL_TRAY_SKU : product.sku === coffeeSku(XL_TRAY_SKU))));
+    if (!trays.length) return null;
+    const color = trays.length > 1 ? 'mixtos o cafés' : trays[0].sku === XL_TRAY_SKU ? 'mixtos' : 'cafés';
+    const total = offer.specialPrices[trays[0].id].totals[1];
+    return `¡Hola! Somos Diez Ríos 👋 Tenemos 2 bandejas XL de 30 huevos ${color} cada una: 60 huevos por ${money(total)}. ¿En qué sector te gustaría recibirlas?`;
+  }
   if (/\b(?:cajas?|bandejas?|xl|extra(?:s)?|jumbo|primera|l|m|ques\w*|aceitunas?|leche|manjar|despach\w*|repart\w*|envio|mayor|factura|blanc\w*|cafe\w*|mixt\w*|pedid\w*|pedir|comprar|confirm\w*|manana|todos?|todas?|lista|catalogo|formatos?|\d+)\b/.test(text)) return null;
   if (!/\b(?:hola|buenas|buenos|info(?:rmacion)?|precios?|valores?|cuanto|huevos?|huevitos|ofertas?|promocion|promo)\b/.test(text)) return null;
 
@@ -122,8 +143,10 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
   const kapsoAd = ad?.ad_id === KAPSO_EGG_AD && ad.provider === 'kapso';
   const directAd = EVOLUTION_AD_IDS.includes(ad?.ad_id) && ad.provider === 'evolution' &&
     new Date(ad.first_seen_at) >= new Date(PROMO_SWITCH_AT) && normalizePhone(destination) === '56942876413';
-  const matchingAd = (kapsoAd || directAd) && ad.source_type !== 'manual_recovery' && ad.message_id != null;
-  const fresh = Boolean(!manual && matchingAd && inbound?.id != null && String(inbound.id) === String(ad.message_id));
+  const xlOpeningAd = XL_OPENING_AD_IDS.includes(ad?.ad_id);
+  const matchingAd = (kapsoAd || directAd || xlOpeningAd) && ad.source_type !== 'manual_recovery' && ad.message_id != null;
+  const canOpen = xlOpeningAd ? allowEnrollment : !manual;
+  const fresh = Boolean(canOpen && matchingAd && inbound?.id != null && String(inbound.id) === String(ad.message_id));
   let entryMessageId = member?.entry_message_id;
   // A delivered follow-up can be answered on a different sales line than the original ad.
   let trial = null;
@@ -150,26 +173,28 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
           AND w.phone_number=ANY($3::text[]) AND c.phone_number=ANY($4::text[])
         ORDER BY a.first_seen_at, a.id LIMIT 1`,
         [orgId, EVOLUTION_AD_IDS, phoneVariants('56942876413'), phoneVariants(normalized), PROMO_SWITCH_AT, PREVIOUS_AD_ID]);
-    const entry = rows[0] || currentEntry;
+    const entry = xlOpeningAd && currentEntry ? currentEntry : rows[0] || currentEntry;
     if (!entry?.message_id) return null;
     const purchases = await loadPurchases(pool, orgId, [normalized]);
-    if (purchases.some(order => !entry.first_seen_at || new Date(order.date) <= new Date(entry.first_seen_at))) return null;
+    const orderedBeforeAd = purchases.some(order => !entry.first_seen_at || new Date(order.date) <= new Date(entry.first_seen_at));
+    if (orderedBeforeAd && !(xlOpeningAd && currentEntry)) return null;
     entryMessageId = String(entry.message_id);
-    await pool.query(`INSERT INTO box_ad_customers (organization_id,phone,ad_id,entry_message_id)
-      VALUES ($1,$2,$3,$4) ON CONFLICT (organization_id,phone,ad_id) DO NOTHING`, [orgId, normalized, entry.ad_id, entryMessageId]);
+    if (!orderedBeforeAd) {
+      await pool.query(`INSERT INTO box_ad_customers (organization_id,phone,ad_id,entry_message_id)
+        VALUES ($1,$2,$3,$4) ON CONFLICT (organization_id,phone,ad_id) DO NOTHING`, [orgId, normalized, entry.ad_id, entryMessageId]);
+    }
   }
   const prices = new Map(PRICES);
   if (trial) {
     entryMessageId ||= trial;
-    const sku = 'DR-EGG-V2-XL-30-MIXTO';
-    const standard = prices.get(sku);
-    prices.set(sku, { ...standard, totals: [9000, 15000, ...standard.totals.slice(2)] });
+    const standard = prices.get(XL_TRAY_SKU);
+    prices.set(XL_TRAY_SKU, { ...standard, totals: [9000, 15000, ...standard.totals.slice(2)] });
   }
   for (const [sku, rule] of prices) {
     if (sku.endsWith('-MIXTO')) prices.set(coffeeSku(sku), rule);
   }
   const offers = products.filter(p => prices.has(p.sku) && p.active !== false && (!p.special_price || manual) &&
-    (p.inventoryQuantity == null || p.inventoryQuantity > 0));
+    (p.inventoryQuantity == null || p.inventoryQuantity > 0) && (!xlOpeningAd || p.available !== false));
   const specialPrices = Object.fromEntries(offers.map(product => {
     const rule = prices.get(product.sku);
     if (!rule.totals) return [product.id, rule];
@@ -177,7 +202,8 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
     return [product.id, { totals: rule.totals, boxProductId: box?.id }];
   }));
   return {
-    messageId: entryMessageId, fresh, manual, offers, specialPrices,
+    messageId: xlOpeningAd && fresh ? String(ad.message_id) : entryMessageId,
+    fresh, xlFirst: xlOpeningAd && fresh, manual, offers, specialPrices,
     salesGuidance: 'Responde primero lo que pidió el cliente. Si busca mayor cantidad o pregunta por cajas en general, recomienda la caja XL de 120 cuando figure disponible. Si busca los huevos más grandes o pide Jumbo, ofrece el formato Jumbo disponible. Usa los precios indicados y conserva el formato que el cliente elija.',
     products: products.map(product => {
       const rule = prices.get(product.sku);
@@ -246,4 +272,4 @@ function concernsBoxes(message, draft, offer) {
     offer.offers.some(product => product.title === (item.product_name || item.name)));
 }
 
-module.exports = { AD_ID, EVOLUTION_AD_IDS, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };
+module.exports = { AD_ID, EVOLUTION_AD_IDS, XL_OPENING_AD_IDS, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };

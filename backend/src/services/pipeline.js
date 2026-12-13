@@ -582,6 +582,12 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
       if (boxCustomer) {
         const channel = boxCampaign.EVOLUTION_AD_IDS.includes(ad?.ad_id) && conversation.whatsapp_channel_id
           ? await db.getWhatsappChannel(orgId, conversation.whatsapp_channel_id) : null;
+        const inbounds = history.filter(message => message.direction === 'inbound');
+        const xlOpeningAd = boxCampaign.XL_OPENING_AD_IDS?.includes(ad?.ad_id);
+        const inbound = xlOpeningAd
+          ? history.slice(history.findLastIndex(message => message.direction === 'outbound') + 1)
+            .find(message => message.direction === 'inbound' && String(message.id) === String(ad.message_id))
+          : inbounds.at(-1);
         customerPrices = await boxCampaign.resolve({
           pool: getPool(), orgId, isDiezRios: previousXlContext.enabled,
           destination: channel?.phone_number,
@@ -589,7 +595,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
           businessDate: salesClosing.chileParts(nowCl).isoDate,
           allowEnrollment: promotionsEnabled,
           allowManual: !isEmpresa,
-          inbound: history.filter(message => message.direction === 'inbound').at(-1),
+          inbound,
         });
         if (customerPrices) {
           xlContext = { ...xlContext, adCustomerPrices: customerPrices.specialPrices };
@@ -603,7 +609,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
         }
       }
       const adCopy = [ad?.headline, ad?.body].filter(Boolean).join('\n').trim();
-      if (adCopy && ![...boxCampaign.EVOLUTION_AD_IDS, boxCampaign.PREVIOUS_AD_ID, boxCampaign.KAPSO_EGG_AD].includes(ad.ad_id)) {
+      if (adCopy && ![...boxCampaign.EVOLUTION_AD_IDS, ...(boxCampaign.XL_OPENING_AD_IDS || []), boxCampaign.PREVIOUS_AD_ID, boxCampaign.KAPSO_EGG_AD].includes(ad.ad_id)) {
         promotionHistory = [...history, {
           direction: 'outbound',
           content: `[Template: promocion_anuncio_whatsapp]\n${adCopy}`,
@@ -1543,7 +1549,7 @@ REGLAS ABSOLUTAS:
   if (adOpening || adPriceReply) {
     await db.updatePipelineState(conversationId, 'interested', orderDraft);
     const delivery = boxAdDeliveryGreeting(deliverySchedule, deliveryZone, cutoffTime, nowCl, closingPolicy);
-    const response = adOpening ? delivery + '\n\n' + adOpening : adPriceReply;
+    const response = adOpening ? (boxOffer.xlFirst ? adOpening : delivery + '\n\n' + adOpening) : adPriceReply;
     return { response: await completeQuote(response, 'producto'), agentType: 'sales', newState: 'interested' };
   }
 
