@@ -169,7 +169,7 @@ test('la alternativa usa dos bandejas M a su precio promocional y exige disponib
   const { expectedAnswer, respond } = require('../src/services/ad-follow-up-reply');
   const tray = { sku: 'DR-EGG-V2-M-30-CAFE', inventoryQuantity: 2 };
   const message = mFollowUpReply([tray]);
-  assert.match(message, /2 bandejas M de 30 huevos cada una por \$14\.900/);
+  assert.match(message, /2 bandejas M \(30 huevos c\/u\) por \$14\.900/);
   const expected = expectedAnswer(message);
   assert.equal(expected, 'alternative_size');
   assert.equal(respond({ expected }, 'Sí').response, '¿Te acomoda más M o XL?');
@@ -185,10 +185,10 @@ test('el mensaje de despacho indica el reparto más cercano y mantiene el envío
   const delivery = { schedule: 'Lunes a viernes de 11:00 a 18:00', zone: 'La Serena y Coquimbo', cutoffTime: '13:00' };
   const before = adDeliveryReply(delivery, new Date('2026-12-14T14:00:00Z'));
   assert.match(before, /bandeja XL de 30 huevos.*\$9\.900, con despacho gratis/i);
-  assert.match(before, /despacho hoy.*13:00/);
+  assert.match(before, /Reparto hoy.*13:00/);
   const after = adDeliveryReply(delivery, new Date('2026-12-18T18:00:00Z'));
-  assert.match(after, /próximo reparto habitual.*lunes/);
-  assert.match(after, /confirmamos cobertura y cupo/);
+  assert.match(after, /Próximo reparto.*lunes/);
+  assert.match(after, /sujeto a cupo/);
   assert.match(adDeliveryReply({ ...delivery, cutoffTime: null }, new Date('2026-12-13T18:00:00Z')), /lunes/);
   const quote = { total: 9900, items: [{ name: 'Huevos XL mixtos · Bandeja de 30', quantity: 1, matched: true }] };
   const priced = withShipping(quote, shippingForStore({ fee: 2000, freeFrom: 15000 }, true));

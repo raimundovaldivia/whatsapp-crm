@@ -52,7 +52,7 @@ function openingReply(message, offer) {
     if (!trays.length) return null;
     const color = trays.length > 1 ? 'mixtos o cafés' : trays[0].sku === XL_TRAY_SKU ? 'mixtos' : 'cafés';
     const total = offer.specialPrices[trays[0].id].totals[1];
-    return `¡Hola! Somos Diez Ríos 👋 Tenemos 2 bandejas XL de 30 huevos ${color} cada una: 60 huevos por ${money(total)}. ¿En qué sector te gustaría recibirlas?`;
+    return `¡Hola! Somos Diez Ríos. 2 bandejas XL (30 huevos ${color} c/u) por ${money(total)}. ¿En qué sector estás?`;
   }
   if (/\b(?:cajas?|bandejas?|xl|extra(?:s)?|jumbo|primera|l|m|ques\w*|aceitunas?|leche|manjar|despach\w*|repart\w*|envio|mayor|factura|blanc\w*|cafe\w*|mixt\w*|pedid\w*|pedir|comprar|confirm\w*|manana|todos?|todas?|lista|catalogo|formatos?|\d+)\b/.test(text)) return null;
   if (!/\b(?:hola|buenas|buenos|info(?:rmacion)?|precios?|valores?|cuanto|huevos?|huevitos|ofertas?|promocion|promo)\b/.test(text)) return null;
@@ -73,7 +73,7 @@ function mFollowUpReply(products) {
     && product.active !== false && product.available !== false && !product.special_price
     && (product.inventoryQuantity == null || Number(product.inventoryQuantity) >= 2));
   if (!available) return null;
-  return `Si prefieres una opción más económica, también tenemos 2 bandejas M de 30 huevos cada una por ${money(PRICES.get(M_TRAY_SKU).totals[1])}. ${M_FOLLOW_UP_QUESTION}`;
+  return `También tenemos 2 bandejas M (30 huevos c/u) por ${money(PRICES.get(M_TRAY_SKU).totals[1])}. ${M_FOLLOW_UP_QUESTION}`;
 }
 
 function offerLine(product, prices) {

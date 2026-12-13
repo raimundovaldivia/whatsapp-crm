@@ -277,7 +277,7 @@ test('los cuatro anuncios comienzan con dos bandejas XL y conservan las ofertas 
   for (const adId of XL_OPENING_AD_IDS) {
     const input = { ...incoming, ad: { ...ad, ad_id: adId }, products: [...products, box, tray, xlTray] };
     const offer = await resolve(input);
-    assert.match(openingReply('Hola, me interesa', offer), /2 bandejas XL.*60 huevos por \$17\.900/);
+    assert.match(openingReply('Hola, me interesa', offer), /2 bandejas XL.*30 huevos.*por \$17\.900/);
     assert.equal(priceItems([{ product_name: xlTray.title, product_id: xlTray.id, quantity: 2 }], offer.products, {
       specialPrices: offer.specialPrices,
     }).total, 17900);
