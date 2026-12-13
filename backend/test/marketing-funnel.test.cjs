@@ -81,6 +81,16 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
 
   const pool = { query: (sql, params) => db.query(sql.replaceAll('NOW()', "TIMESTAMPTZ '2026-12-04 20:00+00'"), params) };
   const report = await getMarketingFunnel(pool, 1, 3);
+  const cut = await getMarketingFunnel(pool, 1, { from: '2026-12-02', to: '2026-12-03' });
+  assert.equal(cut.end, '2026-12-03');
+  assert.equal(cut.acquisition.ads.converted, 0);
+  assert.equal(cut.eggs.history.personal.all.customers, 0);
+  assert.equal(report.eggs.recent.personal.all.units, 160);
+  assert.deepEqual(report.eggs.recent.personal.recovery, { count: 1, days: 0 });
+  const day = await getMarketingFunnel(pool, 1, { from: '2026-12-04', to: '2026-12-04' });
+  assert.equal(day.eggs.recent.personal.all.customers, 0);
+  assert.equal(day.recent.personal.customers, 1);
+  assert.equal(day.eggs.history.personal.all.units, 160);
   assert.deepEqual(report.eggs.history.all.all, { customers: 2, orders: 3, revenue: 87000, units: 160, missing: 1 });
   assert.equal(report.eggs.history.empresa.once.missing, 1);
   assert.equal(report.eggs.history.all.complete.customers, 1);
@@ -137,6 +147,10 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
     leads: 1, converted: 1, ordersWithAmount: 0, revenue: 0,
   });
 
+  await db.exec(`UPDATE shopify_orders SET total_price = 20000 WHERE shopify_order_id = '789';
+    UPDATE orders SET items = '[{"name":"Bandeja de 30 huevos","quantity":2}]' WHERE total_price = '50000'`);
+  assert.deepEqual((await getMarketingFunnel(pool, 1, 3)).eggs.history.personal.recovery, { count: 1, days: 1 });
+  await db.exec("UPDATE shopify_orders SET total_price = NULL WHERE shopify_order_id = '789'");
   const databasePath = require.resolve('../src/db/database');
   process.env.JWT_SECRET = randomBytes(32).toString('hex');
   const users = {
@@ -156,6 +170,11 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   assert.equal((await fetch(base, { headers: headers(users[2]) })).status, 403);
   assert.equal((await fetch(`${base}?days=1&days=2`, { headers: headers(users[1]) })).status, 400);
   assert.equal((await fetch(`${base}?period=week&days=7`, { headers: headers(users[1]) })).status, 400);
+  for (const query of ['from=2025-02-29&to=2025-03-01','from=2025-01-01&to=2025-04-01','from=2025-01-01','from=2025-02-02&to=2025-01-01']) {
+    assert.equal((await fetch(base + '?' + query, { headers: headers(users[1]) })).status, 400);
+  }
+  const custom = await fetch(base + '?from=2025-01-01&to=2025-01-07', { headers: headers(users[1]) });
+  assert.equal((await custom.json()).data.daily.length, 7);
   const weekResponse = await fetch(`${base}?period=week`, { headers: headers(users[1]) });
   assert.equal(weekResponse.status, 200);
   assert.equal((await weekResponse.json()).data.start, '2026-11-29');
