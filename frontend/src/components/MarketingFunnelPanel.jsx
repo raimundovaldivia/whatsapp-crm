@@ -46,7 +46,36 @@ function Breakdown({ title, rows, labels }) {
   </section>;
 }
 
-function AcquisitionReport({ acquisition, start, end }) {
+function LifetimeReport({ lifetime, spend }) {
+  const groups = [
+    ['Histórico completo', lifetime.history],
+    ['Nuevos clientes de Meta del período', lifetime.ads],
+  ];
+  return <>
+    <h2>Valor acumulado por cliente (LTV)</h2>
+    <p>Ventas entregadas hasta hoy ÷ compradores identificados, incluidas las recompras y entregas pendientes de pago. El filtro solo cambia el grupo de Meta. Los clientes recientes han tenido menos tiempo para volver a comprar.</p>
+    <div className="marketing-table-scroll">
+      <table>
+        <thead><tr><th>Grupo</th><th>Clientes</th><th>Entregas</th><th>Ventas conocidas</th><th>LTV</th><th>Con CAC $11.000</th><th>Con CAC $12.000</th><th>Con CAC de Meta</th></tr></thead>
+        <tbody>{groups.map(([label, group]) => {
+          const ltv = group.customers ? group.revenue / group.customers : null;
+          const ratio = cac => ltv != null && cac > 0 ? multiple.format(ltv / cac) + '×' : '—';
+          return <tr key={label}>
+            <th scope="row">{label}</th>
+            <td>{number.format(group.customers)}</td><td>{number.format(group.deliveries)}</td>
+            <td>{money.format(group.revenue)}</td>
+            <td>{ltv == null ? '—' : money.format(ltv)}{group.missing > 0 && <small> · Parcial ({group.missing} sin monto)</small>}</td>
+            <td>{ratio(11000)}</td><td>{ratio(12000)}</td>
+            <td>{group === lifetime.ads && group.customers ? ratio(spend / group.customers) : '—'}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    <p>Si faltan montos, el promedio y sus múltiplos son parciales. LTV/CAC indica pesos vendidos por peso de adquisición. Faltan descontar costos de producto y despacho para evaluar rentabilidad. El CAC de Meta usa el gasto total de la cuenta.</p>
+  </>;
+}
+
+function AcquisitionReport({ acquisition, lifetime, start, end }) {
   const [meta, setMeta] = useState(null);
   const [manualSpend, setManualSpend] = useState('');
 
@@ -83,6 +112,7 @@ function AcquisitionReport({ acquisition, start, end }) {
       <Metric label="Costo por nuevo cliente de Meta" value={cost(ads.converted)} detail="Gasto ÷ nuevos leads con primera entrega" />
       <Metric label="ROAS de primeras entregas" value={spend > 0 && completeRevenue ? `${multiple.format(ads.revenue / spend)}×` : '—'} detail="Ventas atribuidas ÷ gasto total de la cuenta" />
     </div>
+    {lifetime && <LifetimeReport lifetime={lifetime} spend={spend} />}
     {meta && meta.spend === null && <label className="marketing-period marketing-manual-spend">
       Gasto del período en CLP
       <input inputMode="numeric" value={manualSpend} onChange={event => setManualSpend(event.target.value.replace(/[^0-9]/g, '').slice(0, 12))} placeholder="Ingresar monto" />
@@ -187,7 +217,7 @@ export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurch
           <Metric label="Tasa de conversión" value={rate(metrics.converted, metrics.leads)} detail="Primeras entregas ÷ leads" />
           <Metric label="Clientes que recompraron" value={number.format(metrics.repeatBuyers)} detail="Ya eran clientes cuando escribieron y recibieron otro pedido en el período" />
         </div>
-        {data.acquisition && <AcquisitionReport key={`${data.start}:${data.end}`} acquisition={data.acquisition} start={data.start} end={data.end} />}
+        {data.acquisition && <AcquisitionReport key={`${data.start}:${data.end}`} lifetime={data.lifetime} acquisition={data.acquisition} start={data.start} end={data.end} />}
         {!metrics.contacts ? <p className="marketing-card marketing-report" role="status">No hay mensajes entrantes en este período.</p> : <>
           <div className="marketing-columns">
             <section className="marketing-card marketing-report">
