@@ -46,7 +46,86 @@ function Breakdown({ title, rows, labels }) {
   </section>;
 }
 
-function AcquisitionReport({ acquisition, start, end }) {
+function EggLifetime({ eggs }) {
+  const [source, setSource] = useState('history');
+  const [type, setType] = useState('all');
+  const types = [['all', 'Todos'], ['personal', 'Personas naturales'], ['empresa', 'Empresas'], ['unknown', 'Sin clasificar']];
+  const segment = eggs[source][type];
+  const { all, complete } = segment;
+  const average = (a, b) => b ? multiple.format(a / b) : '—';
+  const rows = [['Total del grupo', all], ['Una compra', segment.once], ['Dos o más compras', segment.repeat], ['Cantidad completa', complete]];
+  return <section className="marketing-card marketing-report">
+    <h2>Solo huevos · Valor acumulado</h2>
+    <div style={{display:'flex', flexWrap:'wrap', gap:12}}>
+      <label className="marketing-period">Origen
+        <select value={source} onChange={e => setSource(e.target.value)}>
+          <option value="history">Todo el histórico</option>
+          <option value="ads">Nuevos clientes de Meta del período</option>
+        </select>
+      </label>
+      <label className="marketing-period">Tipo de cliente
+        <select value={type} onChange={e => setType(e.target.value)}>
+          {types.map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+        </select>
+      </label>
+    </div>
+    <p>Compradores identificados que solo pidieron huevos en sus compras pagadas o entregadas con total positivo. Se excluyen historiales sin detalle de productos o con montos desconocidos. Meta incluye nuevos clientes con primera entrega atribuida en el período.</p>
+    <div className="marketing-metrics marketing-acquisition-metrics">
+      <Metric label="LTV en huevos por cliente" value={average(all.units, all.customers)} detail={number.format(all.units) + ' huevos contabilizados · ' + number.format(all.customers) + ' clientes'} accent />
+      <Metric label="Huevos por pedido" value={average(all.units, all.orders)} detail={number.format(all.orders) + ' pedidos'} />
+      <Metric label="LTV en ventas" value={all.customers ? money.format(all.revenue / all.customers) : '—'} detail={money.format(all.revenue) + ' en pedidos'} />
+      <Metric label="Clientes que recompraron" value={rate(segment.repeat.customers, all.customers)} detail={number.format(segment.repeat.customers) + ' con dos o más compras'} />
+    </div>
+    {all.missing > 0 && <p role="status">Conteo parcial · {all.missing} líneas sin cantidad verificable en {all.customers - complete.customers} clientes. La fila «Cantidad completa» incluye solo historiales con todas las unidades conocidas.</p>}
+    <div className="marketing-table-scroll"><table>
+      <thead><tr><th>Historial</th><th>Clientes</th><th>Pedidos</th><th>Huevos</th><th>Huevos por pedido</th><th>Huevos por cliente</th><th>Ventas</th><th>LTV en ventas</th></tr></thead>
+      <tbody>{rows.map(([label, g]) => <tr key={label}>
+        <th scope="row">{label}</th><td>{number.format(g.customers)}</td><td>{number.format(g.orders)}</td><td>{number.format(g.units)}</td>
+        <td>{average(g.units, g.orders)}</td><td>{average(g.units, g.customers)}</td><td>{money.format(g.revenue)}</td><td>{g.customers ? money.format(g.revenue / g.customers) : '—'}</td>
+      </tr>)}</tbody>
+    </table></div>
+    <h3>Adquisición por huevo</h3>
+    <div className="marketing-metrics marketing-acquisition-metrics">
+      {[11000, 12000].map(cac => <Metric key={cac} label={'CAC supuesto de ' + money.format(cac)}
+        value={all.units ? '$' + average(cac * all.customers, all.units) + ' por huevo' : '—'}
+        detail={all.customers ? 'LTV/CAC · ' + average(all.revenue, all.customers * cac) + '× en ventas' : 'Sin compradores'} />)}
+    </div>
+    <p>El costo por huevo divide el CAC por los huevos acumulados por cliente hasta hoy. Si faltan unidades, puede estar sobreestimado. Las ventas incluyen los cargos del pedido y no descuentan costos.</p>
+  </section>;
+}
+
+function LifetimeReport({ lifetime, spend }) {
+  const types = [['personal', 'Personas naturales'], ['empresa', 'Empresas'], ['unknown', 'Sin clasificar']];
+  const groups = [['history', 'Histórico'], ['ads', 'Meta del período']].flatMap(([key, name]) => [
+    [name + ' · Total', lifetime[key]],
+    ...types.filter(([type]) => lifetime.segments?.[type])
+      .map(([type, label]) => [name + ' · ' + label, lifetime.segments[type][key]]),
+  ]);
+  return <>
+    <h2>Valor acumulado por cliente (LTV)</h2>
+    <p>Ventas entregadas hasta hoy ÷ compradores identificados, incluidas las recompras y entregas pendientes de pago. El filtro solo cambia el grupo de Meta. Los clientes recientes han tenido menos tiempo para volver a comprar.</p>
+    <div className="marketing-table-scroll">
+      <table>
+        <thead><tr><th>Grupo</th><th>Clientes</th><th>Entregas</th><th>Ventas conocidas</th><th>LTV</th><th>Con CAC $11.000</th><th>Con CAC $12.000</th><th>Con CAC de Meta</th></tr></thead>
+        <tbody>{groups.map(([label, group]) => {
+          const ltv = group.customers ? group.revenue / group.customers : null;
+          const ratio = cac => ltv != null && cac > 0 ? multiple.format(ltv / cac) + '×' : '—';
+          return <tr key={label}>
+            <th scope="row">{label}</th>
+            <td>{number.format(group.customers)}</td><td>{number.format(group.deliveries)}</td>
+            <td>{money.format(group.revenue)}</td>
+            <td>{ltv == null ? '—' : money.format(ltv)}{group.missing > 0 && <small> · Parcial ({group.missing} sin monto)</small>}</td>
+            <td>{ratio(11000)}</td><td>{ratio(12000)}</td>
+            <td>{group === lifetime.ads && group.customers ? ratio(spend / group.customers) : '—'}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    <p>Si faltan montos, el promedio y sus múltiplos son parciales. LTV/CAC indica pesos vendidos por peso de adquisición. Faltan descontar costos de producto y despacho para evaluar rentabilidad. El tipo corresponde a la ficha actual del cliente. El CAC de Meta solo se muestra en el total porque el gasto de la cuenta no está separado por tipo de cliente.</p>
+  </>;
+}
+
+function AcquisitionReport({ acquisition, lifetime, start, end }) {
   const [meta, setMeta] = useState(null);
   const [manualSpend, setManualSpend] = useState('');
 
@@ -83,6 +162,7 @@ function AcquisitionReport({ acquisition, start, end }) {
       <Metric label="Costo por nuevo cliente de Meta" value={cost(ads.converted)} detail="Gasto ÷ nuevos leads con primera entrega" />
       <Metric label="ROAS de primeras entregas" value={spend > 0 && completeRevenue ? `${multiple.format(ads.revenue / spend)}×` : '—'} detail="Ventas atribuidas ÷ gasto total de la cuenta" />
     </div>
+    {lifetime && <LifetimeReport lifetime={lifetime} spend={spend} />}
     {meta && meta.spend === null && <label className="marketing-period marketing-manual-spend">
       Gasto del período en CLP
       <input inputMode="numeric" value={manualSpend} onChange={event => setManualSpend(event.target.value.replace(/[^0-9]/g, '').slice(0, 12))} placeholder="Ingresar monto" />
@@ -187,7 +267,8 @@ export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurch
           <Metric label="Tasa de conversión" value={rate(metrics.converted, metrics.leads)} detail="Primeras entregas ÷ leads" />
           <Metric label="Clientes que recompraron" value={number.format(metrics.repeatBuyers)} detail="Ya eran clientes cuando escribieron y recibieron otro pedido en el período" />
         </div>
-        {data.acquisition && <AcquisitionReport key={`${data.start}:${data.end}`} acquisition={data.acquisition} start={data.start} end={data.end} />}
+        {data.eggs && <EggLifetime eggs={data.eggs} />}
+        {data.acquisition && <AcquisitionReport key={`${data.start}:${data.end}`} lifetime={data.lifetime} acquisition={data.acquisition} start={data.start} end={data.end} />}
         {!metrics.contacts ? <p className="marketing-card marketing-report" role="status">No hay mensajes entrantes en este período.</p> : <>
           <div className="marketing-columns">
             <section className="marketing-card marketing-report">

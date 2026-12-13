@@ -9,6 +9,12 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   t.after(() => db.close());
   await db.exec(`
     SET TIME ZONE 'Pacific/Auckland';
+    CREATE TABLE contacts (id serial PRIMARY KEY, organization_id int, phone text, client_type text, updated_at timestamp);
+    INSERT INTO contacts (organization_id, phone, client_type, updated_at) VALUES
+      (1, '912345671', 'empresa', '2026-10-01'),
+      (1, '+56 9 1234 5671', 'personal', '2026-11-01'),
+      (2, '912345671', 'empresa', '2026-12-01'),
+      (1, '912345675', 'empresa', NULL);
     CREATE TABLE conversations (
       id int PRIMARY KEY, organization_id int, phone_number text, source_channel text DEFAULT 'whatsapp',
       pipeline_state text DEFAULT 'exploring', order_draft text DEFAULT '{}', contact_name text DEFAULT 'Cliente',
@@ -63,6 +69,11 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
     UPDATE orders SET total_price = '40000' WHERE organization_id = 2 AND conversation_id = 7;
     INSERT INTO orders (organization_id, conversation_id, status, created_at, delivered_at, total_price)
       VALUES (1, 2, 'entregado', '2026-12-04 15:00', '2026-12-04 16:00', '50000');
+    ALTER TABLE orders ADD COLUMN items text;
+    ALTER TABLE shopify_orders ADD COLUMN items text;
+    UPDATE shopify_orders SET items = '[{"name":"Caja XL de 100","quantity":1}]' WHERE shopify_order_id = '789';
+    UPDATE orders SET items = '[{"name":"Huevos L bandeja de 30","quantity":2}]' WHERE conversation_id = 2;
+    UPDATE orders SET items = '[{"title":"Huevos XL","quantity":2}]' WHERE conversation_id = 8;
     INSERT INTO whatsapp_attributions VALUES
       (1, 1, 1, 'ad', 'abc', NULL, '2026-12-02 03:05+00'),
       (1, 3, 4, 'ad', 'abc', NULL, '2026-12-04 14:00+00');
@@ -70,6 +81,13 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
 
   const pool = { query: (sql, params) => db.query(sql.replaceAll('NOW()', "TIMESTAMPTZ '2026-12-04 20:00+00'"), params) };
   const report = await getMarketingFunnel(pool, 1, 3);
+  assert.deepEqual(report.eggs.history.all.all, { customers: 2, orders: 3, revenue: 87000, units: 160, missing: 1 });
+  assert.equal(report.eggs.history.empresa.once.missing, 1);
+  assert.equal(report.eggs.history.all.complete.customers, 1);
+  assert.equal(report.eggs.ads.personal.repeat.units, 160);
+  assert.deepEqual((await getMarketingFunnel(pool, 1, 1)).eggs.history, report.eggs.history);
+  await db.exec("UPDATE orders SET items = '[{\"name\":\"Queso\",\"quantity\":1}]' WHERE total_price = '50000'");
+  assert.equal((await getMarketingFunnel(pool, 1, 3)).eggs.history.personal.all.customers, 0);
   assert.deepEqual(report.summary, {
     contacts: 8, leads: 6, newLeads: 5, ordered: 3, converted: 1, existingCustomers: 2, repeatBuyers: 1,
   });
@@ -79,6 +97,17 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
   });
   assert.equal(report.channels.find(channel => channel.key === 'instagram').leads, 1);
   assert.equal(report.sources.find(source => source.key === 'meta_ad').converted, 1);
+  const { segments, ...totals } = report.lifetime;
+  assert.deepEqual(segments.personal.ads, totals.ads);
+  assert.deepEqual(segments.personal.history, totals.ads);
+  assert.deepEqual(segments.empresa.history, { customers: 1, revenue: 10000, deliveries: 1, missing: 0 });
+  assert.equal(segments.empresa.ads.customers, 0);
+  assert.deepEqual(segments.unknown.history, { customers: 1, revenue: 0, deliveries: 2, missing: 2 });
+  assert.deepEqual(totals, {
+    history: { customers: 3, revenue: 87000, deliveries: 5, missing: 2 },
+    ads: { customers: 1, revenue: 77000, deliveries: 2, missing: 0 },
+  });
+  assert.deepEqual((await getMarketingFunnel(pool, 1, 1)).lifetime.history, report.lifetime.history);
   assert.deepEqual(report.acquisition, {
     all: { leads: 5, converted: 1, ordersWithAmount: 1, revenue: 27000 },
     ads: { leads: 1, converted: 1, ordersWithAmount: 1, revenue: 27000 },
