@@ -46,20 +46,20 @@ function Breakdown({ title, rows, labels }) {
   </section>;
 }
 
-function EggLifetime({ eggs }) {
-  const [source, setSource] = useState('history');
-  const [type, setType] = useState('all');
+function EggLifetime({ eggs, source, setSource, type, setType }) {
   const types = [['all', 'Todos'], ['personal', 'Personas naturales'], ['empresa', 'Empresas'], ['unknown', 'Sin clasificar']];
-  const segment = eggs[source][type];
+  const segment = eggs[source]?.[type] ?? eggs.history[type];
+  const recovered = segment.recovery ?? { count: 0, days: 0 };
   const { all, complete } = segment;
   const average = (a, b) => b ? multiple.format(a / b) : '—';
   const rows = [['Total del grupo', all], ['Una compra', segment.once], ['Dos o más compras', segment.repeat], ['Cantidad completa', complete]];
   return <section className="marketing-card marketing-report">
     <h2>Solo huevos · Valor acumulado</h2>
     <div style={{display:'flex', flexWrap:'wrap', gap:12}}>
-      <label className="marketing-period">Origen
+      <label className="marketing-period">Grupo
         <select value={source} onChange={e => setSource(e.target.value)}>
-          <option value="history">Todo el histórico</option>
+          <option value="history">Histórico hasta la fecha de cierre</option>
+          {eggs.recent && <option value="recent">Primera compra en el período</option>}
           <option value="ads">Nuevos clientes de Meta del período</option>
         </select>
       </label>
@@ -69,6 +69,14 @@ function EggLifetime({ eggs }) {
         </select>
       </label>
     </div>
+    {eggs.recent && <div className="marketing-table-scroll"><table>
+      <thead><tr><th>Comparación</th><th>Clientes</th><th>Huevos por cliente</th><th>LTV en ventas</th></tr></thead>
+      <tbody>{[['Histórico al cierre', eggs.history[type].all], ['Primera compra en el período', eggs.recent[type].all]].map(([label, row]) =>
+        <tr key={label}><th scope="row">{label}</th><td>{number.format(row.customers)}</td>
+          <td>{average(row.units, row.customers)}{row.missing > 0 && ' (parcial)'}</td>
+          <td>{row.customers ? money.format(row.revenue / row.customers) : '—'}</td></tr>)}</tbody>
+    </table></div>}
+    <p>El detalle corresponde al grupo elegido. Las compras se agrupan por fecha de pedido y se acumulan hasta el cierre seleccionado. Los clientes recientes han tenido menos tiempo para recomprar.</p>
     <p>Compradores identificados que solo pidieron huevos en sus compras pagadas o entregadas con total positivo. Se excluyen historiales sin detalle de productos o con montos desconocidos. Meta incluye nuevos clientes con primera entrega atribuida en el período.</p>
     <div className="marketing-metrics marketing-acquisition-metrics">
       <Metric label="LTV en huevos por cliente" value={average(all.units, all.customers)} detail={number.format(all.units) + ' huevos contabilizados · ' + number.format(all.customers) + ' clientes'} accent />
@@ -84,26 +92,38 @@ function EggLifetime({ eggs }) {
         <td>{average(g.units, g.orders)}</td><td>{average(g.units, g.customers)}</td><td>{money.format(g.revenue)}</td><td>{g.customers ? money.format(g.revenue / g.customers) : '—'}</td>
       </tr>)}</tbody>
     </table></div>
+    {eggs.recent && <>
+      <h3>Recuperación del CAC · Simulación</h3>
+      <div className="marketing-metrics marketing-acquisition-metrics">
+        <Metric label="Clientes que cubrieron el CAC" value={rate(recovered.count, complete.customers)}
+          detail={recovered.count + ' de ' + complete.customers + ' con cantidades completas'} />
+        <Metric label="Tiempo promedio hasta recuperar el CAC" value={recovered.count ? average(recovered.days, recovered.count) + ' días' : '—'}
+          detail="Solo quienes lo cubrieron · Primera compra = día 0" />
+      </div>
+      <p>Desde la primera compra hasta acumular $11.000 en ventas menos $150 por huevo, con IVA incluido. Se usan fechas de pedido y el estado de pago actual. No se descuentan despacho ni otros gastos. No mide la fecha de cobro.</p>
+    </>}
     <h3>Adquisición por huevo</h3>
     <div className="marketing-metrics marketing-acquisition-metrics">
       {[11000, 12000].map(cac => <Metric key={cac} label={'CAC supuesto de ' + money.format(cac)}
         value={all.units ? '$' + average(cac * all.customers, all.units) + ' por huevo' : '—'}
         detail={all.customers ? 'LTV/CAC · ' + average(all.revenue, all.customers * cac) + '× en ventas' : 'Sin compradores'} />)}
     </div>
-    <p>El costo por huevo divide el CAC por los huevos acumulados por cliente hasta hoy. Si faltan unidades, puede estar sobreestimado. Las ventas incluyen los cargos del pedido y no descuentan costos.</p>
+    <p>El costo por huevo divide el CAC por los huevos acumulados por cliente hasta el cierre. Si faltan unidades, puede estar sobreestimado. Las ventas incluyen los cargos del pedido y no descuentan costos.</p>
   </section>;
 }
 
-function LifetimeReport({ lifetime, spend }) {
+function LifetimeReport({ lifetime, spend, recent }) {
   const types = [['personal', 'Personas naturales'], ['empresa', 'Empresas'], ['unknown', 'Sin clasificar']];
   const groups = [['history', 'Histórico'], ['ads', 'Meta del período']].flatMap(([key, name]) => [
     [name + ' · Total', lifetime[key]],
     ...types.filter(([type]) => lifetime.segments?.[type])
       .map(([type, label]) => [name + ' · ' + label, lifetime.segments[type][key]]),
   ]);
+  if (recent) groups.splice(4, 0, ['Primera entrega del período · Total', recent.all],
+    ...types.map(([key, label]) => ['Primera entrega del período · ' + label, recent[key]]));
   return <>
     <h2>Valor acumulado por cliente (LTV)</h2>
-    <p>Ventas entregadas hasta hoy ÷ compradores identificados, incluidas las recompras y entregas pendientes de pago. El filtro solo cambia el grupo de Meta. Los clientes recientes han tenido menos tiempo para volver a comprar.</p>
+    <p>Ventas entregadas hasta el cierre ÷ compradores identificados, incluidas las recompras y entregas pendientes de pago. El histórico incluye todas las entregas al cierre. El período identifica primeras entregas y nuevos clientes atribuidos a Meta. Los clientes recientes han tenido menos tiempo para volver a comprar.</p>
     <div className="marketing-table-scroll">
       <table>
         <thead><tr><th>Grupo</th><th>Clientes</th><th>Entregas</th><th>Ventas conocidas</th><th>LTV</th><th>Con CAC $11.000</th><th>Con CAC $12.000</th><th>Con CAC de Meta</th></tr></thead>
@@ -125,7 +145,7 @@ function LifetimeReport({ lifetime, spend }) {
   </>;
 }
 
-function AcquisitionReport({ acquisition, lifetime, start, end }) {
+function AcquisitionReport({ acquisition, lifetime, recent, start, end }) {
   const [meta, setMeta] = useState(null);
   const [manualSpend, setManualSpend] = useState('');
 
@@ -162,7 +182,7 @@ function AcquisitionReport({ acquisition, lifetime, start, end }) {
       <Metric label="Costo por nuevo cliente de Meta" value={cost(ads.converted)} detail="Gasto ÷ nuevos leads con primera entrega" />
       <Metric label="ROAS de primeras entregas" value={spend > 0 && completeRevenue ? `${multiple.format(ads.revenue / spend)}×` : '—'} detail="Ventas atribuidas ÷ gasto total de la cuenta" />
     </div>
-    {lifetime && <LifetimeReport lifetime={lifetime} spend={spend} />}
+    {lifetime && <LifetimeReport recent={recent} lifetime={lifetime} spend={spend} />}
     {meta && meta.spend === null && <label className="marketing-period marketing-manual-spend">
       Gasto del período en CLP
       <input inputMode="numeric" value={manualSpend} onChange={event => setManualSpend(event.target.value.replace(/[^0-9]/g, '').slice(0, 12))} placeholder="Ingresar monto" />
@@ -205,7 +225,14 @@ export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurch
   const { colors } = useTheme();
   const [selectedSection, setSection] = useState('acquisition');
   const section = selectedSection === 'customers' && !showCustomerStatistics ? 'acquisition' : selectedSection;
+  const [source, setSource] = useState('history');
+  const [type, setType] = useState('all');
   const [period, setPeriod] = useState(initialPeriod);
+  const [custom, setCustom] = useState(false);
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Santiago' }).format(new Date());
+  const [from, setFrom] = useState(today);
+  const [to, setTo] = useState(today);
+  const invalid = !from || !to || from > to || to > today || Date.parse(to) - Date.parse(from) >= 90 * 86400000;
   const [reload, setReload] = useState(0);
   const [result, setResult] = useState(null);
 
@@ -236,12 +263,23 @@ export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurch
       <header className="marketing-header">
         <div><h1>Dashboard</h1><p>Conversaciones, primeras entregas y recompra</p></div>
         {section === 'acquisition' && <label className="marketing-period">Período
-          <select value={period} onChange={event => setPeriod(event.target.value)}>
+          <select value={custom ? "custom" : period} onChange={event => { const value = event.target.value; setCustom(value === "custom"); if (value !== "custom") setPeriod(value); }}>
             <option value="week">Esta semana (domingo a hoy)</option>
-            {[7, 30, 90].map(value => <option key={value} value={value}>Últimos {value} días</option>)}
+            <option value="1">Hoy</option>
+            {[3, 7, 14, 30, 60, 90].map(value => <option key={value} value={value}>Últimos {value} días</option>)}
+            <option value="custom">Elegir fechas</option>
           </select>
         </label>}
       </header>
+      {section === 'acquisition' && <form className="marketing-period" style={{display:'flex', flexWrap:'wrap', gap:10, marginBottom:12}}
+        onSubmit={event => { event.preventDefault(); if (custom && invalid) return; if (custom) setPeriod({ from, to }); setReload(n => n + 1); }}>
+        {custom && <>
+          <label>Desde <input type="date" required max={today} value={from} onChange={e => setFrom(e.target.value)} /></label>
+          <label>Hasta <input type="date" required max={today} value={to} onChange={e => setTo(e.target.value)} /></label>
+          {invalid && <span role="alert">Elige hasta 90 días, sin fechas futuras.</span>}
+        </>}
+        <button type="submit" disabled={custom && invalid}>{custom ? 'Aplicar fechas' : 'Actualizar'}</button>
+      </form>}
       {(showRepurchase || showCustomerStatistics) && <nav aria-label="Secciones del Dashboard" className="repurchase-nav">
         <button type="button" aria-pressed={section === 'acquisition'} onClick={() => setSection('acquisition')}>Adquisición</button>
         {showRepurchase && <button type="button" aria-pressed={section === 'repurchase'} onClick={() => setSection('repurchase')}>Recompra</button>}
@@ -259,7 +297,7 @@ export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurch
         <p>No fue posible cargar las métricas.</p><button type="button" onClick={() => setReload(value => value + 1)}>Reintentar</button>
       </div>}
       {data && <>
-        <p className="marketing-range">{formatDate(data.start)} al {formatDate(data.end)} · Hora de Chile</p>
+        <p className="marketing-range">{data.start.split("-").reverse().join("/")} al {data.end.split("-").reverse().join("/")} · Hora de Chile</p>
         <div className="marketing-metrics">
           <Metric label="Contactos que escribieron" value={number.format(metrics.contacts)} detail={`${number.format(metrics.existingCustomers)} ya eran clientes`} />
           <Metric label="Leads que escribieron" value={number.format(metrics.leads)} detail={`${number.format(metrics.newLeads)} escribieron por primera vez`} />
@@ -267,8 +305,8 @@ export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurch
           <Metric label="Tasa de conversión" value={rate(metrics.converted, metrics.leads)} detail="Primeras entregas ÷ leads" />
           <Metric label="Clientes que recompraron" value={number.format(metrics.repeatBuyers)} detail="Ya eran clientes cuando escribieron y recibieron otro pedido en el período" />
         </div>
-        {data.eggs && <EggLifetime eggs={data.eggs} />}
-        {data.acquisition && <AcquisitionReport key={`${data.start}:${data.end}`} lifetime={data.lifetime} acquisition={data.acquisition} start={data.start} end={data.end} />}
+        {data.eggs && <EggLifetime eggs={data.eggs} source={source} setSource={setSource} type={type} setType={setType} />}
+        {data.acquisition && <AcquisitionReport recent={data.recent} key={`${data.start}:${data.end}`} lifetime={data.lifetime} acquisition={data.acquisition} start={data.start} end={data.end} />}
         {!metrics.contacts ? <p className="marketing-card marketing-report" role="status">No hay mensajes entrantes en este período.</p> : <>
           <div className="marketing-columns">
             <section className="marketing-card marketing-report">
@@ -283,7 +321,7 @@ export default function MarketingFunnelPanel({ initialPeriod = '30', showRepurch
             </section>
             <section className="marketing-card marketing-report">
               <h2>Etapa actual de los leads</h2>
-              <p>Una etapa por lead, tomada de su último chat con mensaje recibido en el período. La primera entrega tiene prioridad.</p>
+              <p>Una etapa por lead, tomada de su último chat con mensaje recibido en el período. La primera entrega tiene prioridad. Las etapas del chat muestran el estado actual.</p>
               <ul className="marketing-stages marketing-stages-compact">
                 {data.stages.map(stage => <li key={stage.key}>
                   <div><span>{stage.label}</span><strong>{number.format(stage.count)} <small>{rate(stage.count, metrics.leads)}</small></strong></div>
