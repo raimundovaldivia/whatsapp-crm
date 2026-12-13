@@ -103,10 +103,22 @@ const QUERY = `
            MAX(total) FILTER (WHERE delivery_number = 1) AS first_delivery_total,
            BOOL_OR(delivery_number > 1 AND delivered_at >= b.start_utc) AS repeat_delivery
     FROM ranked_deliveries CROSS JOIN bounds b GROUP BY person
+  ), profiles AS (
+    SELECT DISTINCT ON (person) person, client_type
+    FROM (
+      SELECT 'phone:' || ${phoneKey('c.phone')} AS person, c.client_type, c.updated_at, c.id
+      FROM contacts c WHERE c.organization_id = $1
+    ) p WHERE person IS NOT NULL
+    ORDER BY person, updated_at DESC NULLS LAST, id DESC
+  ), classified AS (
+    SELECT h.*, CASE WHEN p.client_type IN ('personal', 'empresa') THEN p.client_type ELSE 'unknown' END AS segment
+    FROM purchase_history h LEFT JOIN profiles p USING (person)
   ), lifetime AS (
-    SELECT COUNT(*) AS customers, SUM(sales) AS revenue, SUM(missing) AS missing,
-           SUM(deliveries) AS deliveries
-    FROM purchase_history
+    SELECT jsonb_object_agg(segment, totals) AS segments FROM (
+      SELECT segment, jsonb_build_object('customers', COUNT(*), 'revenue', COALESCE(SUM(sales), 0),
+             'missing', SUM(missing), 'deliveries', SUM(deliveries)) AS totals
+      FROM classified GROUP BY segment
+    ) groups_by_type
   ), cohort_orders AS (
     SELECT o.person, TRUE AS ordered,
            BOOL_OR(o.delivered_at IS NULL AND o.status IN ('nuevo', 'por_despachar', 'asignado_ruta', 'en_camino')) AS active_order
@@ -121,8 +133,7 @@ const QUERY = `
          COALESCE(h.first_delivery < f.period_first, FALSE) AS existing_customer,
          COALESCE(h.first_delivery >= f.period_first, FALSE) AS converted,
          h.first_delivery_total, h.sales, h.deliveries, h.missing,
-         lt.customers AS history_customers, lt.revenue AS history_sales,
-         lt.deliveries AS history_deliveries, lt.missing AS history_missing,
+         lt.segments AS history_segments, h.segment,
          COALESCE(h.repeat_delivery, FALSE) AS repeat_delivery,
          COALESCE(o.ordered, FALSE) AS ordered, COALESCE(o.active_order, FALSE) AS active_order,
          first_chat.source_channel,
@@ -147,7 +158,7 @@ const QUERY = `
   LEFT JOIN last_touch l ON l.person = f.person
   LEFT JOIN chats first_chat ON first_chat.id = f.id
   LEFT JOIN chats current_chat ON current_chat.id = l.id
-  LEFT JOIN purchase_history h ON h.person = f.person
+  LEFT JOIN classified h ON h.person = f.person
   LEFT JOIN cohort_orders o ON o.person = f.person
 `;
 
@@ -185,14 +196,13 @@ async function getMarketingFunnel(pool, organizationId, period) {
   const { rows } = await pool.query(QUERY, [organizationId, period === 'week' ? null : period]);
   const { start_day: start, end_day: end } = rows[0];
   const summary = counts();
-  const row = rows[0];
-  const lifetime = {
-    history: {
-      customers: Number(row.history_customers), revenue: Number(row.history_sales),
-      deliveries: Number(row.history_deliveries), missing: Number(row.history_missing),
-    },
-    ads: { customers: 0, revenue: 0, deliveries: 0, missing: 0 },
-  };
+  const empty = () => ({ customers: 0, revenue: 0, deliveries: 0, missing: 0 });
+  const lifetime = { history: empty(), ads: empty(), segments: {} };
+  for (const type of ['personal', 'empresa', 'unknown']) {
+    const history = rows[0].history_segments?.[type] ?? empty();
+    lifetime.segments[type] = { history, ads: empty() };
+    for (const key of Object.keys(history)) lifetime.history[key] += history[key];
+  }
   const acquisition = { all: acquisitionCounts(), ads: acquisitionCounts() };
   const stages = new Map(STAGES.map(([key, label]) => [key, { key, label, count: 0 }]));
   const channels = new Map();
@@ -218,10 +228,12 @@ async function getMarketingFunnel(pool, organizationId, period) {
       if (source === 'meta_ad') {
         recordAcquisition(acquisition.ads, person);
         if (person.converted) {
-          lifetime.ads.customers++;
-          lifetime.ads.revenue += Number(person.sales);
-          lifetime.ads.deliveries += Number(person.deliveries);
-          lifetime.ads.missing += Number(person.missing);
+          for (const group of [lifetime.ads, lifetime.segments[person.segment].ads]) {
+            group.customers++;
+            group.revenue += Number(person.sales);
+            group.deliveries += Number(person.deliveries);
+            group.missing += Number(person.missing);
+          }
         }
       }
     }
