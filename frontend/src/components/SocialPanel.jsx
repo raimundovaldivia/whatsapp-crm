@@ -542,12 +542,126 @@ function AdsCreation({ colors, connect }) {
   </Card>;
 }
 
+function AdsDelivery({ colors, onChange }) {
+  const [setup, setSetup] = useState(null);
+  const [campaignId, setCampaignId] = useState('');
+  const [snapshot, setSnapshot] = useState(null);
+  const [selected, setSelected] = useState([]);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const reportError = error => setError(error.response?.data?.error || error.message);
+  useEffect(() => {
+    metaAPI.adsSetup().then(setSetup).catch(reportError).finally(() => setBusy(false));
+  }, []);
+
+  async function inspect(id) {
+    setCampaignId(id);
+    setSelected([]);
+    setSnapshot(null);
+    setNotice('');
+    setError('');
+    if (!id) return;
+    setBusy(true);
+    try {
+      setSnapshot(await metaAPI.adsDelivery(id));
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const isOpen = item => !['DELETED', 'ARCHIVED'].includes(item.status)
+    && !['DELETED', 'ARCHIVED'].includes(item.effective_status);
+  const currency = snapshot?.account?.currency || 'CLP';
+  const formatBudget = value => new Intl.NumberFormat('es-CL', { style: 'currency', currency })
+    .format(value / 10 ** budgetDecimals(currency));
+  const sets = (snapshot?.adsets || []).filter(isOpen);
+  const chosenSets = sets.filter(set => set.ads.some(ad => selected.includes(ad.id)));
+  const amount = chosenSets.reduce((sum, set) => sum + Number(set.daily_budget || 0), 0);
+  const validBudget = amount > 0 && chosenSets.every(set => Number(set.daily_budget) > 0 && !Number(set.lifetime_budget))
+    && !Number(snapshot?.campaign?.daily_budget) && !Number(snapshot?.campaign?.lifetime_budget)
+    && !snapshot?.campaign?.is_adset_budget_sharing_enabled;
+
+  async function changeDelivery(pause, set) {
+    const message = pause
+      ? `¿Pausar ${set?.name || snapshot.campaign.name}?`
+      : `¿Activar ${selected.length} anuncios con un presupuesto diario configurado de ${formatBudget(amount)} ${currency}? Se pausarán los otros conjuntos y los anuncios no seleccionados de los conjuntos elegidos.`;
+    if (!window.confirm(message)) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = pause
+        ? await metaAPI.pauseAdsDelivery(campaignId, set?.id)
+        : await metaAPI.launchAdsDelivery(campaignId, { adIds: selected, currency, amount });
+      setSnapshot(result);
+      setNotice(pause
+        ? `Meta confirmó el apagado de ${set?.name || result.campaign.name}.`
+        : `Meta confirmó la activación de la campaña con ${selected.length} anuncios y ${formatBudget(amount)} ${currency} diarios. Consulta el estado de entrega de cada anuncio abajo.`);
+      onChange();
+    } catch (error) {
+      reportError(error);
+      await metaAPI.adsDelivery(campaignId).then(setSnapshot).catch(() => setSnapshot(null));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <Card colors={colors}>
+    <h3 style={{ margin: '0 0 12px', color: colors.textPrimary }}>Gestionar entrega en Meta</h3>
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+      <select aria-label="Campaña para gestionar" value={campaignId} disabled={busy}
+        onChange={event => inspect(event.target.value)} style={secondary(colors)}>
+        <option value="">Selecciona una campaña</option>
+        {(setup?.campaigns || []).map(campaign => <option key={campaign.id} value={campaign.id}>{campaign.name}</option>)}
+      </select>
+      <button type="button" disabled={busy || !campaignId} onClick={() => inspect(campaignId)} style={secondary(colors)}>Actualizar estados</button>
+    </div>
+    {setup && !setup.canCreate && <p>Reconecta la cuenta de Meta con permiso para administrar anuncios.</p>}
+    {busy && <p role="status">Consultando Meta…</p>}
+    {error && <ErrorBox>{error}</ErrorBox>}
+    {notice && <p role="status" style={{ color: colors.green }}>{notice}</p>}
+    {snapshot && <>
+      <p>Campaña {snapshot.campaign.status === 'PAUSED' ? 'pausada' : 'habilitada'} · {currency}</p>
+      {snapshot.campaign.status === 'ACTIVE' && <button type="button" disabled={busy || !setup?.canCreate}
+        onClick={() => changeDelivery(true)} style={secondary(colors)}>Pausar campaña</button>}
+      <div style={{ display: 'grid', gap: 12, margin: '12px 0' }}>
+        {sets.map(set => <fieldset key={set.id} style={{ border: `1px solid ${colors.border}`, borderRadius: 8 }}>
+          <legend>{set.name}</legend>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <span>{set.status === 'ACTIVE' ? 'Habilitado' : 'Pausado'} · {Number(set.daily_budget) > 0 ? `${formatBudget(set.daily_budget)} al día` : 'Sin presupuesto diario'}</span>
+            {set.status === 'ACTIVE' && <button type="button" style={secondary(colors)} disabled={busy || !setup?.canCreate}
+              onClick={() => changeDelivery(true, set)}>Pausar conjunto</button>}
+          </div>
+          {set.ads.filter(isOpen).map(ad => <label key={ad.id} style={{ display: 'block', marginTop: 6 }}>
+            <input type="checkbox" checked={selected.includes(ad.id)}
+              disabled={busy || snapshot.campaign.status !== 'PAUSED' || !setup?.canCreate}
+              onChange={event => setSelected(previous => event.target.checked
+                ? [...previous, ad.id] : previous.filter(id => id !== ad.id))} />
+            {' '}{ad.name} · {ad.status === 'ACTIVE' ? 'Habilitado' : 'Pausado'} · {ad.effective_status || 'Sin estado de entrega'}
+          </label>)}
+        </fieldset>)}
+      </div>
+      {snapshot.campaign.status === 'PAUSED' && <div>
+        <p>{selected.length} anuncios seleccionados · {formatBudget(amount)} {currency} al día</p>
+        {selected.length > 0 && !validBudget && <ErrorBox>Los conjuntos elegidos deben tener presupuestos diarios independientes para activar la campaña.</ErrorBox>}
+        <button type="button" style={primary(colors)} disabled={busy || !setup?.canCreate || !selected.length || !validBudget}
+          onClick={() => changeDelivery(false)}>Activar solo la selección</button>
+      </div>}
+    </>}
+  </Card>;
+}
+
 function AdsTab({ connected, connect, colors }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [days, setDays] = useState(1);
   const [showCreation, setShowCreation] = useState(false);
+  const [showDelivery, setShowDelivery] = useState(false);
   const requestId = useRef(0);
   const load = async () => {
     const id = ++requestId.current;
@@ -585,9 +699,14 @@ function AdsTab({ connected, connect, colors }) {
   const roas = summary.spend > 0 ? Number(crm.revenue || 0) / Number(summary.spend) : 0;
   const metric = (label, value, help) => <Card key={label} colors={colors}><div style={{ color: colors.textMuted, fontSize: 11 }}>{label}</div><strong style={{ color: colors.textPrimary, fontSize: 21, display: 'block', marginTop: 5 }}>{value}</strong>{help && <div style={{ color: colors.textMuted, fontSize: 10, marginTop: 5, lineHeight: 1.35 }}>{help}</div>}</Card>;
   return <div style={{ display: 'grid', gap: 14 }}>
-    <div><button type="button" aria-expanded={showCreation} onClick={() => setShowCreation(value => !value)}
-      style={secondary(colors)}>{showCreation ? 'Cerrar creación' : 'Crear campaña o conjunto'}</button></div>
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      <button type="button" aria-expanded={showCreation} onClick={() => setShowCreation(value => !value)}
+        style={secondary(colors)}>{showCreation ? 'Cerrar creación' : 'Crear campaña o conjunto'}</button>
+      <button type="button" aria-expanded={showDelivery} onClick={() => setShowDelivery(value => !value)}
+        style={secondary(colors)}>{showDelivery ? 'Cerrar gestión de entrega' : 'Gestionar entrega en Meta'}</button>
+    </div>
     {showCreation && <AdsCreation colors={colors} connect={connect} />}
+    {showDelivery && <AdsDelivery colors={colors} onChange={load} />}
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: colors.textSecondary, fontSize: 12 }}>
       <div><strong style={{ color: colors.textPrimary }}>{data?.account?.name || 'Cuenta publicitaria'}</strong>{data?.account?.accountId && ` · ${data.account.accountId}`}<div style={{ color: colors.textMuted, marginTop: 3 }}>{data ? `${data.since} al ${data.until} · ${currency}` : 'Cargando período…'}</div></div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{[1, 3, 5, 7, 30, 90].map(value => <button key={value} onClick={() => setDays(value)} style={{ ...secondary(colors), borderColor: days === value ? colors.green : colors.border, color: days === value ? colors.green : colors.textSecondary }}>{value === 1 ? 'Hoy' : `${value} días`}</button>)}<button onClick={load} style={secondary(colors)}><RefreshCw size={14} /> Actualizar</button></div>

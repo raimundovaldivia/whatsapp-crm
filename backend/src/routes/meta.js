@@ -12,6 +12,7 @@ const socialCrm = require('../services/social-crm');
 const { summarizeInsights } = require('../services/ad-attribution');
 const purchaseSync = require('../services/meta-purchase-sync');
 const socialMedia = require('../services/social-media');
+const { launchDelivery, selectable } = require('../services/meta-ad-delivery');
 
 const router = express.Router();
 const SCOPES = [
@@ -795,6 +796,97 @@ async function adsCreation(req, res, handler, { requireWrite = false } = {}) {
     return res.status(502).json({ error: meta.graphError(error) });
   }
 }
+
+const DELIVERY_FIELDS = 'id,name,status,effective_status';
+const isMetaId = value => typeof value === 'string' && /^\d{5,30}$/.test(value);
+
+async function readDelivery(accountId, campaignId, token) {
+  const campaign = await meta.graphGet(campaignId, token, {
+    fields: `${CAMPAIGN_FIELDS},status,is_adset_budget_sharing_enabled`,
+  });
+  if (!editableWhatsAppCampaign(campaign, accountId)) {
+    throw new Error('La campaña no pertenece a la cuenta publicitaria conectada o no admite estos controles.');
+  }
+  const [account, adsets, ads] = await Promise.all([
+    meta.graphGet(accountId, token, { fields: 'id,name,currency' }),
+    readMetaPages(`${campaign.id}/adsets`, token, { fields: `${DELIVERY_FIELDS},daily_budget,lifetime_budget` }),
+    readMetaPages(`${campaign.id}/ads`, token, { fields: `${DELIVERY_FIELDS},adset_id` }),
+  ]);
+  const adsBySet = new Map(adsets.map(set => [set.id, []]));
+  for (const ad of ads) {
+    if (!adsBySet.has(ad.adset_id)) throw new Error('Meta devolvió un anuncio sin su conjunto. Actualiza la campaña.');
+    adsBySet.get(ad.adset_id).push(ad);
+  }
+  return { account, campaign, adsets: adsets.map(set => ({ ...set, ads: adsBySet.get(set.id) })) };
+}
+
+async function writeDeliveryStatus(id, token, status) {
+  try {
+    const result = await meta.graphPost(id, token, { status });
+    if (result?.success !== true) throw new Error('Meta no confirmó el cambio de estado.');
+  } catch (error) {
+    throw new Error(meta.graphError(error));
+  }
+}
+
+async function withDeliveryLock(campaignId, action) {
+  const client = await getPool().connect();
+  const key = `meta-ads-delivery:${campaignId}`;
+  let locked = false;
+  try {
+    const { rows } = await client.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [key]);
+    locked = rows[0]?.locked;
+    if (!locked) throw new Error('Ya hay un cambio en curso para esta campaña.');
+    return await action();
+  } finally {
+    let unlockError;
+    if (locked) {
+      await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key])
+        .catch(error => { unlockError = error; });
+    }
+    client.release(unlockError);
+  }
+}
+
+router.get('/ads/campaigns/:id/delivery', (req, res) => adsCreation(req, res, async (connection, token) => {
+  if (!isMetaId(req.params.id)) return res.status(400).json({ error: 'Campaña inválida.' });
+  const snapshot = await readDelivery(connection.ad_account_id, req.params.id, token);
+  res.json(snapshot);
+}));
+
+router.post('/ads/campaigns/:id/delivery/pause', (req, res) => adsCreation(req, res, async (connection, token) => {
+  const { adSetId } = req.body || {};
+  if (!isMetaId(req.params.id) || (adSetId != null && !isMetaId(adSetId))) {
+    return res.status(400).json({ error: 'Campaña o conjunto inválido.' });
+  }
+  const read = () => readDelivery(connection.ad_account_id, req.params.id, token);
+  const snapshot = await withDeliveryLock(req.params.id, async () => {
+    const current = await read();
+    const item = adSetId == null ? current.campaign : current.adsets.find(set => set.id === adSetId);
+    if (!item || !selectable(item)) throw new Error('El conjunto ya no está disponible en esta campaña.');
+    if (item.status === 'PAUSED') return current;
+    await writeDeliveryStatus(item.id, token, 'PAUSED');
+    const updated = await read();
+    const paused = adSetId == null ? updated.campaign : updated.adsets.find(set => set.id === adSetId);
+    if (paused?.status !== 'PAUSED') throw new Error('Meta aún no confirma el apagado. Actualiza el estado.');
+    return updated;
+  });
+  res.json(snapshot);
+}, { requireWrite: true }));
+
+router.post('/ads/campaigns/:id/delivery/launch', (req, res) => adsCreation(req, res, async (connection, token) => {
+  const { adIds, amount, currency } = req.body || {};
+  if (!isMetaId(req.params.id) || !Array.isArray(adIds) || !adIds.length || adIds.length > 50
+    || !adIds.every(isMetaId) || new Set(adIds).size !== adIds.length
+    || !Number.isSafeInteger(amount) || amount <= 0 || !/^[A-Z]{3}$/.test(currency || '')) {
+    return res.status(400).json({ error: 'Selecciona anuncios y confirma el presupuesto diario.' });
+  }
+  const snapshot = await withDeliveryLock(req.params.id, () => launchDelivery({
+    read: () => readDelivery(connection.ad_account_id, req.params.id, token),
+    update: (id, status) => writeDeliveryStatus(id, token, status),
+  }, { adIds, amount, currency }));
+  res.json(snapshot);
+}, { requireWrite: true }));
 
 router.get('/ads/setup', (req, res) => adsCreation(req, res, async (connection, token) => {
   const accountId = connection.ad_account_id;
