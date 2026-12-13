@@ -69,6 +69,11 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
     UPDATE orders SET total_price = '40000' WHERE organization_id = 2 AND conversation_id = 7;
     INSERT INTO orders (organization_id, conversation_id, status, created_at, delivered_at, total_price)
       VALUES (1, 2, 'entregado', '2026-12-04 15:00', '2026-12-04 16:00', '50000');
+    ALTER TABLE orders ADD COLUMN items text;
+    ALTER TABLE shopify_orders ADD COLUMN items text;
+    UPDATE shopify_orders SET items = '[{"name":"Caja XL de 100","quantity":1}]' WHERE shopify_order_id = '789';
+    UPDATE orders SET items = '[{"name":"Huevos L bandeja de 30","quantity":2}]' WHERE conversation_id = 2;
+    UPDATE orders SET items = '[{"title":"Huevos XL","quantity":2}]' WHERE conversation_id = 8;
     INSERT INTO whatsapp_attributions VALUES
       (1, 1, 1, 'ad', 'abc', NULL, '2026-12-02 03:05+00'),
       (1, 3, 4, 'ad', 'abc', NULL, '2026-12-04 14:00+00');
@@ -76,6 +81,13 @@ test('counts unique inbound leads, verified deliveries and current chat stages b
 
   const pool = { query: (sql, params) => db.query(sql.replaceAll('NOW()', "TIMESTAMPTZ '2026-12-04 20:00+00'"), params) };
   const report = await getMarketingFunnel(pool, 1, 3);
+  assert.deepEqual(report.eggs.history.all.all, { customers: 2, orders: 3, revenue: 87000, units: 160, missing: 1 });
+  assert.equal(report.eggs.history.empresa.once.missing, 1);
+  assert.equal(report.eggs.history.all.complete.customers, 1);
+  assert.equal(report.eggs.ads.personal.repeat.units, 160);
+  assert.deepEqual((await getMarketingFunnel(pool, 1, 1)).eggs.history, report.eggs.history);
+  await db.exec("UPDATE orders SET items = '[{\"name\":\"Queso\",\"quantity\":1}]' WHERE total_price = '50000'");
+  assert.equal((await getMarketingFunnel(pool, 1, 3)).eggs.history.personal.all.customers, 0);
   assert.deepEqual(report.summary, {
     contacts: 8, leads: 6, newLeads: 5, ordered: 3, converted: 1, existingCustomers: 2, repeatBuyers: 1,
   });
