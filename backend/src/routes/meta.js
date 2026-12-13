@@ -555,29 +555,95 @@ function validDate(value, fallback) {
   return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : fallback;
 }
 
+async function readAdSetPages(path, token, params) {
+  const rows = [];
+  let after;
+  do {
+    const page = await meta.graphGet(path, token, { ...params, limit: 200, after });
+    rows.push(...(page.data || []));
+    const next = page.paging?.next && page.paging.cursors?.after;
+    if (page.paging?.next && (!next || next === after)) {
+      throw new Error('Meta entregó una paginación incompleta de conjuntos');
+    }
+    after = next;
+  } while (after);
+  return rows;
+}
+
+function adSetBudget(adSet) {
+  for (const [scope, source] of [['adset', adSet], ['campaign', adSet.campaign]]) {
+    for (const [period, field] of [['daily', 'daily_budget'], ['lifetime', 'lifetime_budget']]) {
+      const amount = Number(source?.[field]);
+      if (amount > 0) return { scope, period, amount };
+    }
+  }
+  return null;
+}
+
 router.get('/ads/analytics', async (req, res) => {
   try {
     const connection = await getConnection(req.orgId, true);
     if (!connection?.ad_account_id) return res.status(400).json({ error: 'Selecciona una cuenta publicitaria' });
     const token = meta.decryptToken(connection.user_access_token);
-    const today = new Date().toISOString().slice(0, 10);
+    const days = req.query.days === undefined ? null : Number(req.query.days);
+    if (days !== null && ![1, 3, 5, 7, 30, 90].includes(days)) {
+      return res.status(400).json({ error: 'El período seleccionado no es válido' });
+    }
+    const account = await meta.graphGet(connection.ad_account_id, token, {
+      fields: 'id,account_id,name,currency,timezone_name,account_status',
+    });
+    const timezone = days ? account.timezone_name || 'UTC' : 'UTC';
+    const today = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone }).format(new Date());
     const defaultSince = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
-    const since = validDate(req.query.since, defaultSince);
-    const until = validDate(req.query.until, today);
+    const since = days
+      ? new Date(Date.parse(today) - (days - 1) * 86400000).toISOString().slice(0, 10)
+      : validDate(req.query.since, defaultSince);
+    const until = days ? today : validDate(req.query.until, today);
     if (since > until) return res.status(400).json({ error: 'El rango de fechas no es válido' });
 
     const insightFields = 'spend,impressions,reach,clicks,inline_link_clicks,ctr,cpc,cpm,actions,date_start,date_stop';
-    const [account, accountResult, campaignResult, campaignList, adList] = await Promise.all([
-      meta.graphGet(connection.ad_account_id, token, {
-        fields: 'id,account_id,name,currency,timezone_name,account_status',
+    const time_range = JSON.stringify({ since, until });
+    const adSetsRequest = days ? Promise.all([
+      readAdSetPages(`${connection.ad_account_id}/adsets`, token, {
+        fields: 'id,name,effective_status,daily_budget,lifetime_budget,campaign{id,name,daily_budget,lifetime_budget}',
       }),
+      readAdSetPages(`${connection.ad_account_id}/insights`, token, {
+        fields: `adset_id,adset_name,campaign_id,campaign_name,${insightFields}`,
+        time_range, level: 'adset',
+      }),
+    ]).then(([settings, insights]) => {
+      const byId = new Map(insights.map(row => [String(row.adset_id), row]));
+      const adSets = settings
+        .filter(item => item.effective_status === 'ACTIVE' || byId.has(String(item.id)))
+        .map(item => ({
+          id: String(item.id),
+          name: item.name,
+          campaignName: item.campaign?.name,
+          status: item.effective_status,
+          budget: adSetBudget(item),
+          metrics: summarizeInsights(byId.get(String(item.id)) || {}),
+        }));
+      const knownIds = new Set(adSets.map(item => item.id));
+      for (const row of insights) {
+        if (!knownIds.has(String(row.adset_id))) {
+          adSets.push({
+            id: String(row.adset_id),
+            name: row.adset_name,
+            campaignName: row.campaign_name,
+            metrics: summarizeInsights(row),
+          });
+        }
+      }
+      return { adSets: adSets.sort((left, right) => right.metrics.spend - left.metrics.spend) };
+    }).catch(error => ({ adSetsError: meta.graphError(error) })) : null;
+    const [accountResult, campaignResult, campaignList, adList, adSetReport] = await Promise.all([
       meta.graphGet(`${connection.ad_account_id}/insights`, token, {
         fields: insightFields,
-        time_range: JSON.stringify({ since, until }), level: 'account',
+        time_range, level: 'account',
       }),
       meta.graphGet(`${connection.ad_account_id}/insights`, token, {
         fields: `campaign_id,campaign_name,${insightFields}`,
-        time_range: JSON.stringify({ since, until }), level: 'campaign', limit: 200,
+        time_range, level: 'campaign', limit: 200,
       }),
       meta.graphGet(`${connection.ad_account_id}/campaigns`, token, {
         fields: 'id,name,status,effective_status,objective,daily_budget,lifetime_budget', limit: 200,
@@ -585,6 +651,7 @@ router.get('/ads/analytics', async (req, res) => {
       meta.graphGet(`${connection.ad_account_id}/ads`, token, {
         fields: 'id,name,status,effective_status,campaign_id,adset_id', limit: 500,
       }),
+      adSetsRequest,
     ]);
 
     const campaignState = new Map((campaignList.data || []).map(item => [String(item.id), item]));
@@ -604,8 +671,8 @@ router.get('/ads/analytics', async (req, res) => {
         FROM ad_conversation_attributions a
         WHERE a.organization_id=$1
           AND (a.source_type='ad' OR a.source_type IS NULL)
-          AND a.attributed_at >= $2::date
-          AND a.attributed_at < ($3::date + INTERVAL '1 day')
+          AND a.attributed_at >= ($2::date::timestamp AT TIME ZONE $4)
+          AND a.attributed_at < (($3::date + INTERVAL '1 day') AT TIME ZONE $4)
         ORDER BY a.conversation_id,a.attributed_at ASC
       )
       SELECT a.*,c.contact_name,c.phone_number,
@@ -629,7 +696,7 @@ router.get('/ads/analytics', async (req, res) => {
         ORDER BY o.created_at ASC LIMIT 1
       ) ord ON TRUE
       ORDER BY a.attributed_at DESC
-      LIMIT 500`, [req.orgId, since, until]);
+      LIMIT 500`, [req.orgId, since, until, timezone]);
 
     const ads = adList.data || [];
     const adsById = new Map(ads.map(item => [String(item.id), item]));
@@ -673,6 +740,7 @@ router.get('/ads/analytics', async (req, res) => {
       },
       summary: summarizeInsights(accountResult.data?.[0] || {}),
       campaigns,
+      ...adSetReport,
       crm: {
         conversations: conversations.length,
         orders: orders.length,

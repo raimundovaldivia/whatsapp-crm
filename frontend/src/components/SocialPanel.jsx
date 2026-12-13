@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BarChart3, Facebook, Instagram, Link2, Loader, MessageCircle, RefreshCw, Send, Unplug, Upload } from 'lucide-react';
 import { conversationsAPI, metaAPI } from '../utils/api.js';
 import { useTheme } from '../theme.js';
@@ -401,18 +401,41 @@ export function ContentTab({ connected, connection, connect, colors }) {
 }
 
 function AdsTab({ connected, connect, colors }) {
-  const [data, setData] = useState(null); const [error, setError] = useState(''); const [loading, setLoading] = useState(false); const [days, setDays] = useState(30);
-  const dateRange = useMemo(() => {
-    const until = new Date();
-    const since = new Date(); since.setDate(since.getDate() - days + 1);
-    const iso = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-    return { since: iso(since), until: iso(until) };
-  }, [days]);
-  const load = async () => { setLoading(true); setError(''); try { setData(await metaAPI.adsAnalytics(dateRange)); } catch (e) { setError(e.response?.data?.error || e.message); } finally { setLoading(false); } };
-  useEffect(() => { if (connected) load(); }, [connected, dateRange.since, dateRange.until]);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [days, setDays] = useState(1);
+  const requestId = useRef(0);
+  const load = async () => {
+    const id = ++requestId.current;
+    setLoading(true);
+    setError('');
+    setData(null);
+    try {
+      const report = await metaAPI.adsAnalytics({ days });
+      if (id === requestId.current) setData(report);
+    } catch (error) {
+      if (id === requestId.current) setError(error.response?.data?.error || error.message);
+    } finally {
+      if (id === requestId.current) setLoading(false);
+    }
+  };
+  useEffect(() => {
+    if (connected) load();
+    return () => { requestId.current++; };
+  }, [connected, days]);
   if (!connected) return <ConnectNeeded connect={connect} colors={colors} />;
   const currency = data?.account?.currency || 'CLP';
   const money = value => new Intl.NumberFormat('es-CL', { style: 'currency', currency, maximumFractionDigits: currency === 'CLP' ? 0 : 2 }).format(Number(value || 0));
+  const budgetLabel = budget => {
+    if (!budget) return '—';
+    const wholeUnits = ['CLP', 'COP', 'CRC', 'HUF', 'IDR', 'ISK', 'JPY', 'KRW', 'PYG', 'TWD', 'VND'];
+    const decimals = new Intl.NumberFormat('es-CL', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits;
+    const amount = money(budget.amount / (wholeUnits.includes(currency) ? 1 : 10 ** decimals));
+    const period = budget.period === 'daily' ? 'diario' : 'total';
+    const scope = budget.scope === 'campaign' ? 'de campaña' : 'del conjunto';
+    return `${amount} · ${period} ${scope}`;
+  };
   const number = value => Number(value || 0).toLocaleString('es-CL');
   const pct = value => `${Number(value || 0).toFixed(1).replace('.', ',')}%`;
   const status = value => ({ ACTIVE: 'Activa', PAUSED: 'Pausada', ARCHIVED: 'Archivada', DELETED: 'Eliminada' }[value] || value || '—');
@@ -423,14 +446,14 @@ function AdsTab({ connected, connect, colors }) {
   return <div style={{ display: 'grid', gap: 14 }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', color: colors.textSecondary, fontSize: 12 }}>
       <div><strong style={{ color: colors.textPrimary }}>{data?.account?.name || 'Cuenta publicitaria'}</strong>{data?.account?.accountId && ` · ${data.account.accountId}`}<div style={{ color: colors.textMuted, marginTop: 3 }}>{data ? `${data.since} al ${data.until} · ${currency}` : 'Cargando período…'}</div></div>
-      <div style={{ display: 'flex', gap: 6 }}>{[7, 30, 90].map(value => <button key={value} onClick={() => setDays(value)} style={{ ...secondary(colors), borderColor: days === value ? colors.green : colors.border, color: days === value ? colors.green : colors.textSecondary }}>{value} días</button>)}<button onClick={load} style={secondary(colors)}><RefreshCw size={14} /> Actualizar</button></div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>{[1, 3, 5, 7, 30, 90].map(value => <button key={value} onClick={() => setDays(value)} style={{ ...secondary(colors), borderColor: days === value ? colors.green : colors.border, color: days === value ? colors.green : colors.textSecondary }}>{value === 1 ? 'Hoy' : `${value} días`}</button>)}<button onClick={load} style={secondary(colors)}><RefreshCw size={14} /> Actualizar</button></div>
     </div>
     <ErrorBox>{error}</ErrorBox>
     {loading ? <div style={{ color: colors.textMuted }}>Cargando resultados de Meta y del CRM…</div> : data && <>
       <div>
         <div style={{ color: colors.textPrimary, fontSize: 13, fontWeight: 700, marginBottom: 9 }}>Resultados informados por Meta</div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 10 }}>
-          {metric('Inversión', money(summary.spend))}
+          {metric(days === 1 ? 'Gasto de hoy' : 'Inversión', money(summary.spend), days === 1 ? `Acumulado del día en Meta${data.account?.timezone ? ` · ${data.account.timezone}` : ''}` : null)}
           {metric('Conversaciones iniciadas', number(summary.conversations), 'Resultado atribuido por Meta; no equivale necesariamente a personas únicas.')}
           {metric('Costo por conversación', summary.costPerConversation == null ? '—' : money(summary.costPerConversation))}
           {metric('Clics', number(summary.clicks))}
@@ -452,6 +475,30 @@ function AdsTab({ connected, connect, colors }) {
       <Card colors={colors} style={{ overflowX: 'auto' }}>
         <strong style={{ color: colors.textPrimary, fontSize: 13 }}>Rendimiento por campaña</strong>
         <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 10, fontSize: 12 }}><thead><tr>{['Campaña','Estado','Inversión','Conversaciones','Costo / conversación','Clics','CTR'].map(h => <th key={h} style={{ textAlign: 'left', color: colors.textMuted, padding: 8, borderBottom: `1px solid ${colors.border}` }}>{h}</th>)}</tr></thead><tbody>{(data.campaigns || []).map(c => <tr key={c.id}><td style={{ ...cell(colors), color: colors.textPrimary, whiteSpace: 'normal', minWidth: 220 }}>{c.name}</td><td style={cell(colors)}>{status(c.effectiveStatus || c.status)}</td><td style={cell(colors)}>{money(c.metrics?.spend)}</td><td style={cell(colors)}>{number(c.metrics?.conversations)}</td><td style={cell(colors)}>{c.metrics?.costPerConversation == null ? '—' : money(c.metrics.costPerConversation)}</td><td style={cell(colors)}>{number(c.metrics?.clicks)}</td><td style={cell(colors)}>{pct(c.metrics?.ctr)}</td></tr>)}{(data.campaigns || []).length === 0 && <tr><td colSpan="7" style={{ ...cell(colors), color: colors.textMuted }}>Sin actividad de campañas en este período.</td></tr>}</tbody></table>
+      </Card>
+      <Card colors={colors} style={{ overflowX: 'auto' }}>
+        <strong style={{ color: colors.textPrimary, fontSize: 13 }}>Rendimiento por conjunto de anuncios</strong>
+        <ErrorBox>{data.adSetsError && `No se pudieron consultar los conjuntos en Meta. ${data.adSetsError}`}</ErrorBox>
+        {data.adSets && <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 10, fontSize: 12 }}>
+          <thead><tr>{['Conjunto', 'Estado', 'Presupuesto vigente', days === 1 ? 'Gasto de hoy' : 'Gasto del período', 'Alcance', 'Conversaciones', 'Costo / conversación'].map(label =>
+            <th key={label} style={{ textAlign: 'left', ...cell(colors) }}>{label}</th>
+          )}</tr></thead>
+          <tbody>
+            {data.adSets.map(item => <tr key={item.id}>
+              <td style={{ ...cell(colors), whiteSpace: 'normal', minWidth: 220 }}>
+                <strong>{item.name || item.id}</strong>
+                <div style={{ color: colors.textMuted }}>{item.campaignName}</div>
+              </td>
+              <td style={cell(colors)}>{status(item.status)}</td>
+              <td style={cell(colors)}>{budgetLabel(item.budget)}</td>
+              <td style={cell(colors)}>{money(item.metrics.spend)}</td>
+              <td style={cell(colors)}>{number(item.metrics.reach)}</td>
+              <td style={cell(colors)}>{number(item.metrics.conversations)}</td>
+              <td style={cell(colors)}>{item.metrics.costPerConversation == null ? '—' : money(item.metrics.costPerConversation)}</td>
+            </tr>)}
+            {!data.adSets.length && <tr><td colSpan={7} style={cell(colors)}>Sin conjuntos activos ni actividad en este período.</td></tr>}
+          </tbody>
+        </table>}
       </Card>
       <Card colors={colors} style={{ overflowX: 'auto' }}>
         <strong style={{ color: colors.textPrimary, fontSize: 13 }}>Conversaciones identificadas</strong>
