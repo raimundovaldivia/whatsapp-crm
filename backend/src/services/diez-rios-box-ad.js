@@ -64,6 +64,10 @@ function openingReply(message, offer) {
   return `¡Hola! Somos Diez Ríos 👋 Nuestra promo es de 2 bandejas de 30 huevos de primera (L ${color}), 60 huevos por ${money(total)}. ¿En qué sector te gustaría recibirlos?`;
 }
 
+function singleXlTrayPrice() {
+  return money(PRICES.get(XL_TRAY_SKU).totals[0]);
+}
+
 function mFollowUpReply(products) {
   const available = products.some(product => mixedSku(product.sku || '') === M_TRAY_SKU
     && product.active !== false && product.available !== false && !product.special_price
@@ -283,4 +287,4 @@ function concernsBoxes(message, draft, offer) {
     offer.offers.some(product => product.title === (item.product_name || item.name)));
 }
 
-module.exports = { AD_ID, EVOLUTION_AD_IDS, XL_OPENING_AD_IDS, XL_OPENING_PROMPT, M_FOLLOW_UP_QUESTION, mFollowUpReply, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };
+module.exports = { AD_ID, EVOLUTION_AD_IDS, XL_OPENING_AD_IDS, XL_OPENING_PROMPT, M_FOLLOW_UP_QUESTION, mFollowUpReply, singleXlTrayPrice, PREVIOUS_AD_ID, KAPSO_EGG_AD, resolve, concernsBoxes, directPriceReply, openingReply, manualPricingContact, setManualPricing, promotionalPricingPhones };

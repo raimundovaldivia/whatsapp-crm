@@ -34,7 +34,7 @@ const orderInputPolicy = require('./order-input-policy');
 const adFollowUp = require('./ad-follow-up-reply');
 const { requestsAdditionalOrder } = require('./order-creation-policy');
 const deliveryCoverage = require('./delivery-coverage');
-const { resolveExplicitDeliveryDate, todayISOChile, toISODate, addDays, formatDateEs: formatDeliveryDate } = require('./business-date');
+const { resolveExplicitDeliveryDate, todayISOChile, toISODate } = require('./business-date');
 const salesClosing = require('./sales-closing');
 const purchaseFeedback = require('./purchase-feedback');
 const personalOffers = require('./personal-offers');
@@ -80,7 +80,7 @@ const DELIVERY_AVAILABILITY_PATTERNS = [
   /\b(hasta\s+qu[eé]\s+hora|horario\s+de\s+(?:reparto|entrega|despacho))\b/iu,
 ];
 
-const DELIVERY_DAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const { scheduleCoversWeekday, deliveryWindowEnded, boxAdDeliveryGreeting } = require('./delivery-timing');
 
 function folded(value) {
   return String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -94,20 +94,6 @@ function requestedDeliveryDay(message, now = new Date()) {
   if (!date) return null;
   const weekday = new Intl.DateTimeFormat('es-CL', { timeZone: 'America/Santiago', weekday: 'long' }).format(date);
   return { date: date.toLocaleDateString('sv-SE', { timeZone: 'America/Santiago' }), weekday };
-}
-
-function scheduleCoversWeekday(schedule, weekday) {
-  const text = folded(schedule);
-  const wanted = folded(weekday);
-  if (!text || !wanted) return null;
-  const index = DELIVERY_DAYS.map(folded).indexOf(wanted);
-  const range = text.match(/\b(domingo|lunes|martes|miercoles|jueves|viernes|sabado)\s+a\s+(domingo|lunes|martes|miercoles|jueves|viernes|sabado)\b/);
-  if (range) {
-    const start = DELIVERY_DAYS.map(folded).indexOf(range[1]);
-    const end = DELIVERY_DAYS.map(folded).indexOf(range[2]);
-    if (start >= 0 && end >= 0) return start <= end ? index >= start && index <= end : index >= start || index <= end;
-  }
-  return new RegExp(`\\b${wanted}\\b`).test(text) ? true : null;
 }
 
 function isWeekendDeliveryDate(date) {
@@ -148,44 +134,6 @@ function orderQuantityCorrection(message, draft = {}) {
   if (!match) return null;
   const quantity = Number(match[1]) || words[match[1]] || 0;
   return quantity >= 1 && quantity <= 99 ? quantity : null;
-}
-
-function chileClock(now = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Santiago', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).formatToParts(now);
-  const hour = Number(parts.find(part => part.type === 'hour')?.value || 0) % 24;
-  const minute = Number(parts.find(part => part.type === 'minute')?.value || 0);
-  return { totalMinutes: hour * 60 + minute };
-}
-
-function deliveryWindowEnded(schedule, now = new Date()) {
-  const times = [...String(schedule || '').matchAll(/\b(\d{1,2})[:.](\d{2})\b/g)];
-  if (times.length < 2) return false;
-  const end = times[times.length - 1];
-  const endMinutes = Number(end[1]) * 60 + Number(end[2]);
-  return chileClock(now).totalMinutes > endMinutes;
-}
-
-function boxAdDeliveryGreeting(schedule, zone, cutoff, now, policy) {
-  const confirmation = 'Te confirmamos el día de despacho según tu dirección y el cupo de la ruta.';
-  if (!schedule || !zone || !cutoff) return confirmation;
-  const day = salesClosing.chileParts(now);
-  const window = schedule.match(/\bde\s+(\d{1,2}:\d{2})\s+a\s+(?:las\s+)?(\d{1,2}:\d{2})\b/i);
-  const hours = window ? `, entre las ${window[1]} y las ${window[2]}` : '';
-  if (policy.canContinueSameDay && scheduleCoversWeekday(schedule, DELIVERY_DAYS[day.weekday]) === true &&
-      !deliveryWindowEnded(schedule, now)) {
-    return `🚚 Tenemos despacho hoy en ${zone}${hours}. Confirma tu pedido hasta las ${cutoff}. Sujeto a cobertura y cupo de reparto.`;
-  }
-  if (policy.needsHumanReview) return '🚚 Estamos revisando con el equipo si tu pedido aún alcanza el despacho de hoy.';
-  for (let offset = 1; offset <= 7; offset++) {
-    const weekday = (day.weekday + offset) % 7;
-    if (weekday !== 0 && scheduleCoversWeekday(schedule, DELIVERY_DAYS[weekday]) === true) {
-      const next = formatDeliveryDate(addDays(day.isoDate, offset));
-      return `🚚 El próximo reparto habitual en ${zone} es el ${next}${hours}. Te confirmamos cobertura y cupo al tomar tu pedido.`;
-    }
-  }
-  return confirmation;
 }
 
 function asksForPaymentInstructions(message) {

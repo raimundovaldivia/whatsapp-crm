@@ -13,9 +13,12 @@ const { resolveCoveredPlace } = require('./delivery-coverage');
 const { sameDayPolicy, chileParts, deliveryCutoff, weekdaysOnlySchedule } = require('./sales-closing');
 
 const { XL_OPENING_AD_IDS, XL_OPENING_PROMPT, mFollowUpReply } = require('./diez-rios-box-ad');
+const { adDeliveryReply } = require('./delivery-timing');
 const { loadBotCatalog } = require('./bot-catalog');
 const DELAY_MINUTES = 25;
-const XL_DELAY_MINUTES = 1;
+const XL_DELAY_SECONDS = 60;
+const XL_DELIVERY_DELAY_SECONDS = 3;
+const XL_DELIVERY_EXPIRY_MINUTES = 1;
 const XL_EXPIRY_MINUTES = 4;
 const EXPIRY_MINUTES = 30;
 const { AGENT_TYPE, PREFIX, expectedAnswer, quoteOnly } = require('./ad-follow-up-reply');
@@ -91,8 +94,10 @@ function buildMessage(quote, history, draft, delivery, now) {
   return '¿Te reviso el próximo reparto para ' + offer + ' en tu sector?';
 }
 
-async function findCandidates(pool, now, quoteId = null, { xlOpening = false } = {}) {
-  if (!isCustomerMessagingHour(now)) return [];
+async function findCandidates(pool, now, quoteId = null, { xlOpening = false, xlDelivery = false } = {}) {
+  if (!xlDelivery && !isCustomerMessagingHour(now)) return [];
+  const xl = xlOpening || xlDelivery;
+  const claimTable = xlDelivery ? 'ad_xl_delivery_follow_ups' : 'ad_quote_follow_ups';
   // The overnight interval is recomputed from the current local date, so a
   // worker restart cannot lose a deferred follow-up or revive older quotes.
   const { rows } = await pool.query(
@@ -107,15 +112,21 @@ async function findCandidates(pool, now, quoteId = null, { xlOpening = false } =
      )
      SELECT c.id, c.organization_id, c.phone_number, c.whatsapp_channel_id, c.order_draft,
             c.sales_started_at, c.same_day_hold_until,
-            q.id AS quote_id, q.content AS quote, q.created_at AT TIME ZONE 'UTC' AS quote_at
+            q.id AS quote_id, q.content AS quote, q.created_at AT TIME ZONE 'UTC' AS quote_at,
+            ${xlOpening ? 'q.last_outbound_at' : "q.created_at AT TIME ZONE 'UTC'"} AS last_outbound_at
        FROM settings cfg
        CROSS JOIN overnight
        JOIN conversations c ON c.organization_id = cfg.organization_id
+       ${xlDelivery ? `JOIN messages opening_source ON opening_source.conversation_id = c.id
+         AND opening_source.prompt_version = $8 AND opening_source.direction = 'outbound'
+         AND opening_source.created_at > ($1::timestamptz AT TIME ZONE 'UTC') - make_interval(mins => $3::int)` : ''}
        JOIN whatsapp_channels w ON w.id = c.whatsapp_channel_id AND w.organization_id = c.organization_id
        JOIN LATERAL (
-         SELECT m.id, m.direction, m.sent_by, m.agent_type, m.type, m.status, m.content, m.created_at
-                ${xlOpening ? ', m.prompt_version' : ''}
-         FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1
+         ${xlOpening ? `SELECT opening.*, latest.created_at AT TIME ZONE 'UTC' AS last_outbound_at
+           FROM (SELECT m.id, m.created_at FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1) latest
+           LEFT JOIN ad_xl_delivery_follow_ups delivery ON delivery.sent_message_id = latest.id
+           JOIN messages opening ON opening.id = COALESCE(delivery.quote_message_id, latest.id)`
+           : `SELECT m.* FROM messages m WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1`}
        ) q ON TRUE
       WHERE cfg.key = 'ad_quote_follow_up_since'
         AND c.source_channel = 'whatsapp' AND w.provider = 'evolution' AND w.assigned_user_id IS NULL
@@ -126,8 +137,8 @@ async function findCandidates(pool, now, quoteId = null, { xlOpening = false } =
         AND q.direction = 'outbound' AND q.sent_by = 'ai' AND q.agent_type IN ('sales', 'orders')
         AND q.type = 'text' AND q.status IN ('sent', 'delivered', 'read')
         AND q.created_at >= (cfg.value::timestamptz AT TIME ZONE 'UTC')
-        AND q.created_at <= ($1::timestamptz AT TIME ZONE 'UTC') - ($2::int * INTERVAL '1 minute')
-        ${xlOpening ? `AND q.prompt_version = $8
+        AND q.created_at <= ($1::timestamptz AT TIME ZONE 'UTC') - ($2::int * INTERVAL '1 second')
+        ${xl ? `AND q.prompt_version = $8
           AND c.pipeline_state = 'interested'
           AND c.last_message_at > ($1::timestamptz AT TIME ZONE 'UTC') - make_interval(mins => $3::int)
           AND q.created_at > ($1::timestamptz AT TIME ZONE 'UTC') - make_interval(mins => $3::int)`
@@ -136,17 +147,18 @@ async function findCandidates(pool, now, quoteId = null, { xlOpening = false } =
                                  AND ($1::timestamptz AT TIME ZONE 'UTC') - INTERVAL '24 minutes'
             AND q.created_at > ($1::timestamptz AT TIME ZONE 'UTC') - make_interval(mins => $3::int))
           OR (q.created_at > overnight.closed_at - make_interval(mins => $3::int)
-            AND q.created_at < overnight.opened_at - make_interval(mins => $2::int))
+            AND q.created_at < overnight.opened_at - make_interval(secs => $2::double precision))
         )`}
+        ${xlDelivery ? 'AND q.id = opening_source.id' : ''}
         AND ($4::int IS NULL OR q.id = $4)
-        AND ($4::int IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ad_quote_follow_ups f WHERE f.quote_message_id = q.id))
+        AND ($4::int IS NOT NULL OR NOT EXISTS (SELECT 1 FROM ${claimTable} f WHERE f.quote_message_id = q.id))
         AND EXISTS (
           SELECT 1 FROM whatsapp_attributions a
           WHERE a.organization_id = c.organization_id AND a.conversation_id = c.id AND a.provider = 'evolution'
             AND a.source_type IS DISTINCT FROM 'manual_recovery' AND a.message_id IS NOT NULL
             AND (a.ad_id IS NOT NULL OR a.ctwa_clid IS NOT NULL)
             AND a.last_seen_at >= cfg.value::timestamptz
-            ${xlOpening ? 'AND a.ad_id = ANY($9::text[])' : ''}
+            ${xl ? 'AND a.ad_id = ANY($9::text[])' : ''}
         )
         AND EXISTS (
           SELECT 1 FROM messages i WHERE i.conversation_id = c.id AND i.direction = 'inbound'
@@ -188,16 +200,18 @@ async function findCandidates(pool, now, quoteId = null, { xlOpening = false } =
         )
       ORDER BY q.created_at ASC
       LIMIT 50`,
-    [now, xlOpening ? XL_DELAY_MINUTES : DELAY_MINUTES, xlOpening ? XL_EXPIRY_MINUTES : EXPIRY_MINUTES, quoteId,
+    [now, xlDelivery ? XL_DELIVERY_DELAY_SECONDS : xlOpening ? XL_DELAY_SECONDS : DELAY_MINUTES * 60,
+      xlDelivery ? XL_DELIVERY_EXPIRY_MINUTES : xlOpening ? XL_EXPIRY_MINUTES : EXPIRY_MINUTES, quoteId,
       CUSTOMER_TIME_ZONE, CUSTOMER_WINDOW_START_HOUR, CUSTOMER_WINDOW_END_HOUR,
-      ...(xlOpening ? [XL_OPENING_PROMPT, XL_OPENING_AD_IDS] : [])]
+      ...(xl ? [XL_OPENING_PROMPT, XL_OPENING_AD_IDS] : [])]
   );
   return rows;
 }
 
-async function claim(pool, quoteId) {
+async function claim(pool, quoteId, { xlDelivery = false } = {}) {
+  const table = xlDelivery ? 'ad_xl_delivery_follow_ups' : 'ad_quote_follow_ups';
   const { rowCount } = await pool.query(
-    'INSERT INTO ad_quote_follow_ups (quote_message_id) VALUES ($1) ON CONFLICT DO NOTHING',
+    `INSERT INTO ${table} (quote_message_id) VALUES ($1) ON CONFLICT DO NOTHING`,
     [quoteId]
   );
   return rowCount === 1;
@@ -205,7 +219,7 @@ async function claim(pool, quoteId) {
 
 async function run(io, options = {}) {
   const now = new Date();
-  if (!isCustomerMessagingHour(now)) return;
+  if (!options.xlDelivery && !isCustomerMessagingHour(now)) return;
   const pool = db.getPool();
   for (const candidate of await findCandidates(pool, now, null, options)) {
     const org = candidate.organization_id;
@@ -222,26 +236,35 @@ async function run(io, options = {}) {
         ...decode(candidate.order_draft), sales_started_at: candidate.sales_started_at, same_day_hold_until: candidate.same_day_hold_until,
       }, decode(delivery), new Date());
       if (!message) continue;
-      if (options.xlOpening) {
+      if (options.xlOpening || options.xlDelivery) {
         if (await db.getSetting(org, 'promotions_enabled') === 'false'
           || await db.hasOpenFulfillmentOrder(org, candidate.id)) continue;
-        message = mFollowUpReply(await loadBotCatalog(db, org));
+        if (options.xlDelivery && !await require('./commercial').permitted(org, 'delivery')) continue;
+        message = options.xlDelivery ? adDeliveryReply(decode(delivery), new Date())
+          : mFollowUpReply(await loadBotCatalog(db, org));
         if (!message) continue;
       }
       const remote = await latestDirectMessage(candidate.phone_number, config);
-      if (remote && remote.at > new Date(candidate.quote_at).getTime()) continue;
+      if (remote && remote.at > new Date(candidate.last_outbound_at).getTime()) continue;
       if (!(await findCandidates(pool, new Date(), candidate.quote_id, options)).length) continue;
-      if (!isCustomerMessagingHour() || !await claim(pool, candidate.quote_id)) continue;
-      if (options.xlOpening && !(await findCandidates(pool, new Date(), candidate.quote_id, options)).length) continue;
+      if ((!options.xlDelivery && !isCustomerMessagingHour()) || !await claim(pool, candidate.quote_id, options)) continue;
+      if ((options.xlOpening || options.xlDelivery) && !(await findCandidates(pool, new Date(), candidate.quote_id, options)).length) continue;
 
       const result = await provider.sendTextMessage(candidate.phone_number, message, config);
       const messageId = provider.messageId(result);
       if (!messageId) throw new Error('Evolution no devolvió identificador de mensaje');
-      await pool.query('UPDATE ad_quote_follow_ups SET sent_at = NOW() WHERE quote_message_id = $1', [candidate.quote_id]);
+      if (!options.xlDelivery) {
+        await pool.query('UPDATE ad_quote_follow_ups SET sent_at = NOW() WHERE quote_message_id = $1', [candidate.quote_id]);
+      }
       const saved = await db.saveMessage({
         conversationId: candidate.id, whatsappMessageId: messageId, direction: 'outbound', content: message,
-        sentBy: 'ai', agentType: AGENT_TYPE, promptVersion: PREFIX + expectedAnswer(message),
+        sentBy: 'ai', agentType: options.xlDelivery ? 'ad_xl_delivery' : AGENT_TYPE,
+        promptVersion: options.xlDelivery ? 'ad_xl_delivery:v1' : PREFIX + expectedAnswer(message),
       });
+      if (options.xlDelivery && saved) {
+        await pool.query('UPDATE ad_xl_delivery_follow_ups SET sent_message_id = $2 WHERE quote_message_id = $1',
+          [candidate.quote_id, saved.id]);
+      }
       await db.updateConversationLastMessage(candidate.id, message, false);
       if (io && saved) {
         const conversation = await db.getConversationById(candidate.id, org);
@@ -259,6 +282,8 @@ let work;
 let thirdWork;
 let xlTimer;
 let xlWork;
+let deliveryTimer;
+let deliveryWork;
 function start(io) {
   if (timer) return;
   const tick = () => {
@@ -277,6 +302,13 @@ function start(io) {
       .finally(() => { xlWork = null; });
   }, 5_000);
   xlTimer.unref();
+  deliveryTimer = setInterval(() => {
+    if (!deliveryWork) deliveryWork = run(io, { xlDelivery: true })
+      .catch(error => console.error('[AdXlDeliveryFollowUp]', error.message))
+      .finally(() => { deliveryWork = null; });
+  }, 1_000);
+  deliveryTimer.unref();
+  console.log('[AdXlDeliveryFollowUp] Información de despacho a los 3 segundos');
   console.log('[AdQuoteFollowUp] Seguimiento por Evolution activo (25 minutos y 1 minuto para la oferta XL)');
 }
 
@@ -285,7 +317,9 @@ async function stop() {
   timer = null;
   clearInterval(xlTimer);
   xlTimer = null;
-  await Promise.all([work, thirdWork, xlWork]);
+  clearInterval(deliveryTimer);
+  deliveryTimer = null;
+  await Promise.all([work, thirdWork, xlWork, deliveryWork]);
 }
 
 module.exports = { start, stop, buildMessage, findCandidates, claim };

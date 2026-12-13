@@ -37,3 +37,13 @@ INSERT INTO settings (organization_id, key, value)
 SELECT id, 'ad_promo_third_follow_up_since', '2026-12-06T00:00:00-03:00'
 FROM organizations WHERE slug = 'diez-rios-mrs96z69'
 ON CONFLICT (organization_id, key) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS ad_xl_delivery_follow_ups (
+  quote_message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  sent_message_id INTEGER UNIQUE REFERENCES messages(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS ad_xl_opening_recent
+  ON messages (created_at, id)
+  WHERE prompt_version = 'ad_xl_opening:v1' AND direction = 'outbound';

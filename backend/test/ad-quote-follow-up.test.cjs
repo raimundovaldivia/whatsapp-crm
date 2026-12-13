@@ -96,6 +96,7 @@ test('la ventana de 25 a 30 minutos reclama una sola vez y revalida respuestas, 
     const fastTime = new Date('2026-12-09T15:01:00Z');
     await pool.exec(`
       ALTER TABLE messages ADD COLUMN prompt_version text;
+      CREATE TABLE ad_xl_delivery_follow_ups (quote_message_id int PRIMARY KEY, sent_message_id int);
       DELETE FROM ad_quote_follow_ups;
       UPDATE messages SET created_at = '2026-12-09 14:59:00' WHERE id = 1;
       UPDATE messages SET created_at = '2026-12-09 15:00:00' WHERE id = 2;
@@ -107,9 +108,23 @@ test('la ventana de 25 a 30 minutos reclama una sola vez y revalida respuestas, 
     await pool.query('UPDATE whatsapp_attributions SET ad_id = $1', [XL_OPENING_AD_IDS[0]]);
     assert.equal((await findCandidates(pool, new Date('2026-12-09T15:00:59Z'), null, xlOpening)).length, 0);
     assert.deepEqual((await findCandidates(pool, fastTime, null, xlOpening)).map(row => row.quote_id), [2]);
-    await pool.exec("INSERT INTO messages VALUES (3, 1, 'inbound', 'client', NULL, 'text', 'read', 'Sí', '2026-12-09 15:00:58', NULL)");
+
+    const xlDelivery = { xlDelivery: true };
+    assert.equal((await findCandidates(pool, new Date('2026-12-09T15:00:02Z'), null, xlDelivery)).length, 0);
+    assert.deepEqual((await findCandidates(pool, new Date('2026-12-09T15:00:03Z'), null, xlDelivery)).map(row => row.quote_id), [2]);
+    assert.deepEqual(await Promise.all([claim(pool, 2, xlDelivery), claim(pool, 2, xlDelivery)]), [true, false]);
+    await pool.exec(`
+      INSERT INTO messages VALUES (4, 1, 'outbound', 'ai', 'ad_xl_delivery', 'text', 'sent',
+        'Despacho gratis desde una bandeja', '2026-12-09 15:00:03', 'ad_xl_delivery:v1');
+      UPDATE ad_xl_delivery_follow_ups SET sent_message_id = 4 WHERE quote_message_id = 2;
+    `);
+    const [next] = await findCandidates(pool, fastTime, null, xlOpening);
+    assert.equal(next.quote_id, 2);
+    assert.equal(next.last_outbound_at.toISOString(), '2026-12-09T15:00:03.000Z');
+    assert.equal((await findCandidates(pool, fastTime, null, xlDelivery)).length, 0);
+    await pool.exec("INSERT INTO messages VALUES (5, 1, 'inbound', 'client', NULL, 'text', 'read', 'Sí', '2026-12-09 15:00:58', NULL)");
     assert.equal((await findCandidates(pool, fastTime, null, xlOpening)).length, 0);
-    await pool.exec('DELETE FROM messages WHERE id = 3');
+    await pool.exec('DELETE FROM messages WHERE id IN (4, 5)');
     assert.equal(await claim(pool, 2), true);
     assert.equal((await findCandidates(pool, fastTime, null, xlOpening)).length, 0);
     await pool.exec('DELETE FROM ad_quote_follow_ups; UPDATE messages SET prompt_version = NULL WHERE id = 2');
@@ -162,4 +177,21 @@ test('la alternativa usa dos bandejas M a su precio promocional y exige disponib
   assert.equal(mFollowUpReply([{ ...tray, inventoryQuantity: 1 }]), null);
   assert.equal(mFollowUpReply([{ ...tray, available: false }]), null);
   assert.equal(mFollowUpReply([{ ...tray, sku: 'DR-EGG-V2-XL-30-CAFE' }]), null);
+});
+
+test('el mensaje de despacho indica el reparto más cercano y mantiene el envío gratis de una bandeja', () => {
+  const { adDeliveryReply } = require('../src/services/delivery-timing');
+  const { shippingForStore, withShipping } = require('../src/services/quantity-pricing');
+  const delivery = { schedule: 'Lunes a viernes de 11:00 a 18:00', zone: 'La Serena y Coquimbo', cutoffTime: '13:00' };
+  const before = adDeliveryReply(delivery, new Date('2026-12-14T14:00:00Z'));
+  assert.match(before, /bandeja XL de 30 huevos.*\$9\.900, con despacho gratis/i);
+  assert.match(before, /despacho hoy.*13:00/);
+  const after = adDeliveryReply(delivery, new Date('2026-12-18T18:00:00Z'));
+  assert.match(after, /próximo reparto habitual.*lunes/);
+  assert.match(after, /confirmamos cobertura y cupo/);
+  assert.match(adDeliveryReply({ ...delivery, cutoffTime: null }, new Date('2026-12-13T18:00:00Z')), /lunes/);
+  const quote = { total: 9900, items: [{ name: 'Huevos XL mixtos · Bandeja de 30', quantity: 1, matched: true }] };
+  const priced = withShipping(quote, shippingForStore({ fee: 2000, freeFrom: 15000 }, true));
+  assert.equal(priced.deliveryFee, 0);
+  assert.equal(priced.total, 9900);
 });

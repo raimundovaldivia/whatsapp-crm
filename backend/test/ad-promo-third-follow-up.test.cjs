@@ -43,6 +43,7 @@ test('the next local morning, a single entry per phone and eligibility across li
         (10, 5, 'outbound', 'ai', 'ad_quote_follow_up', 'text', 'sent', 'Despacho para las dos bandejas de primera por $16.000.', '2026-12-06 03:25'),
         (1, 2, 'inbound', 'client', NULL, 'text', 'read', 'Hola', '2026-12-07 21:32');
     `);
+    await db.exec('ALTER TABLE messages ADD COLUMN prompt_version text');
     await db.exec(readFileSync(join(__dirname, '../src/db/ad-quote-follow-up.sql'), 'utf8'));
     await enqueue(db);
     assert.equal((await db.query('SELECT * FROM ad_promo_third_follow_ups')).rows.length, 3);
