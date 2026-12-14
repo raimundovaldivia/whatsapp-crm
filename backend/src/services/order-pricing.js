@@ -317,15 +317,24 @@ function priceItems(items = [], products = [], opts = {}) {
   // Reprice AFTER merging: "one tray + another tray" uses the two-tray tier.
   const quantityPricing = require('./quantity-pricing');
   const scaled = quantityPricing.apply(merged, products, specialPrices);
-  const eligibleGroup = item => item.matched && !item.locked_quote && !item.free_gift
+  const combo = opts.campaignCombo;
+  const combined = combo
+    ? require('./campaign-combos').allocate(scaled, combo.offer, combo.choices, (item, quantity) => {
+      const candidate = catalog.find(p => String(p.product_id) === String(item.product_id)
+        && String(p.variant_id || '') === String(item.variant_id || ''));
+      const { price, source } = unitPriceFor(candidate, quantity, specialPrices);
+      return quantityPricing.apply([{ ...item, quantity, price, unit_source: source }], products, specialPrices);
+    })
+    : scaled;
+  const eligibleGroup = item => item.matched && !item.locked_quote && !item.free_gift && item.campaign_group_id == null
     ? specialPrices[item.product_id]?.campaignGroup : null;
   const quantityByGroup = new Map();
-  for (const item of scaled) {
+  for (const item of combined) {
     const group = eligibleGroup(item);
     if (group) quantityByGroup.set(group.id, (quantityByGroup.get(group.id) ?? 0) + item.quantity);
   }
   const remainingByGroup = new Map();
-  const allocated = scaled.flatMap(item => {
+  const allocated = combined.flatMap(item => {
     const group = eligibleGroup(item);
     if (!group || quantityByGroup.get(group.id) < (group.minimum ?? 1)) return [item];
     const remaining = remainingByGroup.get(group.id) ?? group.cap ?? Infinity;
@@ -345,16 +354,7 @@ function priceItems(items = [], products = [], opts = {}) {
     }
     return [promoted, ...quantityPricing.apply([ordinary], products, specialPrices)];
   });
-  const combo = opts.campaignCombo;
-  const finalItems = combo
-    ? require('./campaign-combos').allocate(allocated, combo.offer, combo.choices, (item, quantity) => {
-      const candidate = catalog.find(p => String(p.product_id) === String(item.product_id)
-        && String(p.variant_id || '') === String(item.variant_id || ''));
-      const { price, source } = unitPriceFor(candidate, quantity, specialPrices);
-      return quantityPricing.apply([{ ...item, quantity, price, unit_source: source }], products, specialPrices);
-    })
-    : allocated;
-  merged.splice(0, merged.length, ...finalItems);
+  merged.splice(0, merged.length, ...allocated);
 
   const subtotal = merged.reduce((s, it) => s + it.price * it.quantity, 0);
   const categoryDiscounts = Array.isArray(opts.categoryDiscounts) ? opts.categoryDiscounts : [];

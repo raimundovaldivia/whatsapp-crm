@@ -687,7 +687,8 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
 
   // Contexto que necesita el agente de pedidos para valorizar el carrito
   const orderCtx = {
-    limitedCampaignOffers: sentCampaignOffers.filter(offer => offer.scope?.shipping?.max_units != null),
+    campaignProductOffers: sentCampaignOffers,
+    limitedCampaignOffers: sentOffers.filter(offer => offer.scope?.shipping?.max_units != null),
     products, specialPrices, baseSpecialPrices, sentCampaignCombos, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
     newEggBoxes,
     xlContext: personalOffer ? { ...xlContext, enabled: false, eligible: false } : xlContext,
@@ -3125,6 +3126,10 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const comboSelection = orderDraft.campaign_combo?.complete ? orderDraft.campaign_combo : null;
   const comboOffer = comboSelection && orderCtx.sentCampaignCombos?.find(offer =>
     String(offer.id) === String(comboSelection.id) && !campaignOffers.isExpiredOffer(offer, orderNow));
+  const comboShippingRule = comboOffer && campaignShipping.parse(comboOffer.scope?.shipping);
+  const sameMessageOffers = comboShippingRule && comboOffer.message_id != null
+    ? (orderCtx.campaignProductOffers || []).filter(offer => offer.message_id === comboOffer.message_id) : [];
+  const comboExtras = campaignOffers.toPromotionContextMany(sameMessageOffers, orderNow);
   const catalogReference = comboSelection
     ? 'Conserva los productos elegidos para el combo en el borrador actual. No agregues opciones del menú ni interpretes sus números como cantidades. Agrega artículos extra únicamente si el cliente los pide expresamente.'
     : keywordQuote
@@ -3345,7 +3350,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       : (isLead && !campaignApplies && !orderCtx.xlContext?.enabled && !personalOffer ? updatedDraft.discount_pct : 0),
     maxDiscountPct: promotionApplies && promotionContext.discountPct ? 100 : undefined,
     ...(comboOffer && { campaignCombo: { offer: comboOffer, choices: comboSelection.choices },
-      specialPrices: baseSpecialPrices, discountPct: 0, categoryDiscounts: [], secondUnitDiscounts: [] }),
+      specialPrices: { ...baseSpecialPrices, ...comboExtras?.specialPrices }, discountPct: 0, categoryDiscounts: [], secondUnitDiscounts: [] }),
   };
   let priced = pricing.priceItems(updatedDraft.items, products, pricingOptions);
   if (comboSelection && (!comboOffer || !priced.items.some(item => item.campaign_combo_group != null))) {
@@ -3387,7 +3392,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     delete updatedDraft.awaiting_free_gift;
   }
   if (!comboOffer) priced = require('./xl-welcome-pricing').applyQuote(priced, orderCtx.xlContext);
-  if (campaignApplies && !comboOffer && orderCtx.limitedCampaignOffers?.length) {
+  if (orderCtx.limitedCampaignOffers?.length && (campaignApplies || comboShippingRule)) {
     const limitIssue = await campaignOffersStore.campaignLimitIssue(getPool(), orgId, conversationId,
       orderCtx.limitedCampaignOffers, priced.items, updatedDraft.editing_order_id || null);
     if (limitIssue) {
@@ -3396,9 +3401,11 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       return { response: limitIssue, agentType: 'orders', newState: 'collecting_order' };
     }
   }
-  const offerShipping = promotionApplies && !comboOffer
-    ? campaignShipping.apply(priced, promotionContext, updatedDraft.city, orderCtx.deliveryZone)
-    : null;
+  const shippingPromotion = comboShippingRule ? { active: true, campaignShippingOffers: [
+    ...(comboExtras?.campaignShippingOffers || []),
+    { offerId: comboOffer.id, messageId: comboOffer.message_id, rule: comboShippingRule },
+  ] } : promotionApplies && !comboOffer ? promotionContext : null;
+  const offerShipping = campaignShipping.apply(priced, shippingPromotion, updatedDraft.city, orderCtx.deliveryZone);
   priced = offerShipping || require('./quantity-pricing').withShipping(priced, orderCtx.shippingRule);
   if (orderCtx.adTrialOffer && !comboOffer && !promotionApplies) {
     const phone = require('./customer-identity').normalizePhone(updatedDraft.customer_phone || conversation.phone_number);

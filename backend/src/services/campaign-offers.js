@@ -73,6 +73,10 @@ function hasOfferConflicts(offers) {
       const name = combos.comboNameKey(offer);
       return name !== '' && name === combos.comboNameKey(other);
     }
+    const left = offer.scope?.shipping;
+    const right = other.scope?.shipping;
+    if (Boolean(combos.groupsOf(offer)) !== Boolean(combos.groupsOf(other)) && left?.max_units != null
+      && ['max_units', 'city', 'fee', 'free_from_units'].every(key => left[key] === right?.[key])) return false;
     const ids = offerProductIds(other);
     return offerProductIds(offer).some(id => ids.includes(id));
   }));
@@ -124,7 +128,19 @@ function validateOfferDraft(fields = {}, { catalog = [], now = new Date() } = {}
 
   const combo = combos.groupsOf(fields);
   if (combo) {
-    const result = combos.validate(fields, catalog);
+    const { shipping, ...comboScope } = fields.scope;
+    const result = combos.validate({ ...fields, scope: comboScope }, catalog);
+    if (shipping != null) {
+      const ids = offerProductIds(fields);
+      const actualTrays = new Set(catalog.filter(product => ids.includes(String(product.product_id))
+        && isPurchasedEggTray({ title: product.title, quantity: 1 })).map(product => String(product.product_id)));
+      const suppliedTrays = shipping.tray_product_ids;
+      if (!campaignShipping.parse(shipping) || !Array.isArray(suppliedTrays) || !actualTrays.size
+        || suppliedTrays.length !== actualTrays.size || new Set(suppliedTrays).size !== actualTrays.size
+        || suppliedTrays.some(id => !actualTrays.has(id))) {
+        errors.push('Indica exactamente las bandejas de huevos del combo para el despacho de campaña.');
+      }
+    }
     errors.push(...result.errors);
     warnings.push(...result.warnings);
     if (warnings.length && fields.margin_confirmed !== true) missing.push('margin_confirmed');

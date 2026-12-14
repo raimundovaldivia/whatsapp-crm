@@ -120,7 +120,7 @@ async function campaignLimitIssue(client, orgId, conversationId, offers, items, 
     const { rows: siblings } = await client.query(`SELECT id, product_id, scope FROM campaign_offers
       WHERE organization_id = $1 AND conversation_id = $2 AND message_id = $3 AND scope->'shipping' ? 'max_units'`,
     [orgId, conversationId, messageId]);
-    const productIds = new Set(siblings.flatMap(rules.offerProductIds));
+    const productIds = new Set(siblings.flatMap(offer => offer.scope.shipping.tray_product_ids ?? rules.offerProductIds(offer)));
     const requested = items.reduce((sum, item) => sum + (!item.free_gift && productIds.has(String(item.product_id))
       ? Number(item.quantity) : 0), 0);
     const { rows: [usage] } = await client.query(`SELECT COALESCE(SUM((line.value->>'quantity')::integer), 0)::int AS units
@@ -129,9 +129,9 @@ async function campaignLimitIssue(client, orgId, conversationId, offers, items, 
       CROSS JOIN LATERAL jsonb_array_elements(o.items) AS line(value)
       WHERE a.organization_id = $1 AND a.conversation_id = $2 AND a.message_id = $3
         AND (line.value->>'campaign_group_id') = a.id::text AND (line.value->>'quantity') ~ '^[0-9]{1,6}$'
-        AND o.id IS DISTINCT FROM $4::bigint
+        AND o.id IS DISTINCT FROM $4::bigint AND line.value->>'product_id' = ANY($5::text[])
         AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'canceled', 'refunded', 'voided', 'anulado', 'cancelado')`,
-    [orgId, conversationId, messageId, editingOrderId]);
+    [orgId, conversationId, messageId, editingOrderId, [...productIds]]);
     const remaining = Math.max(0, limit - usage.units);
     if (requested > remaining) {
       if (!remaining) return `Ya usaste las ${limit} bandejas que permite esta promoción por cliente.`;

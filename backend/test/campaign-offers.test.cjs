@@ -289,9 +289,10 @@ test('el límite compartido suma XL, L y M y descuenta compras previas del clien
     { id: '1', title: 'Huevos XL blancos · Bandeja de 30', price: 9000 },
     { id: '2', title: 'Huevos L blancos · Bandeja de 30', price: 8000 },
     { id: '3', title: 'Huevos M cafés · Bandeja de 30', price: 7000 },
+    { id: '4', title: 'Queso fresco · pieza de 700 g', price: 9000 },
   ];
   const prices = [7000, 6000, 5000];
-  const snapshot = products.map(({ id }, index) => ({
+  const snapshot = products.slice(0, 3).map(({ id }, index) => ({
     id: Number(id) + 10, product_id: id, offer_price: prices[index], message_id: 120,
     scope: { shipping: rule, cap_units: 3 }, status: 'sent', expires_at: '2099-12-20',
   }));
@@ -302,12 +303,36 @@ test('el límite compartido suma XL, L y M y descuenta compras previas del clien
       CREATE TABLE campaign_offers(id INT PRIMARY KEY, organization_id INT, conversation_id INT, message_id INT, product_id TEXT,
         offer_price INT, scope JSONB, status TEXT, expires_at TIMESTAMPTZ, sent_at TIMESTAMPTZ, created_at TIMESTAMPTZ,
         redeemed_order_id BIGINT, redeemed_at TIMESTAMPTZ);`);
-    for (const offer of snapshot) {
+    const combo = { ...snapshot[0], id: 14, offer_price: 18000,
+      scope: { combo_name: 'XL con queso', combo_groups: [
+        { label: 'XL de 30', quantity: 1, product_ids: ['1'] },
+        { label: 'Queso fresco', quantity: 1, product_ids: ['4'] },
+      ], shipping: { ...rule, tray_product_ids: ['1'] } } };
+    assert.equal(offers.hasOfferConflicts([...snapshot, combo]), false);
+    assert.equal(offers.hasOfferConflicts([snapshot[0], { ...combo, scope: { ...combo.scope, shipping: undefined } }]), true);
+    const catalog = products.map(product => ({ ...product, product_id: product.id }));
+    assert.equal(offers.validateOfferDraft({ ...combo, recipients: ['56911111111'], margin_confirmed: true }, { catalog, now }).ok, true);
+    assert.equal(offers.validateOfferDraft({ ...combo, scope: { ...combo.scope, shipping: {
+      ...rule, tray_product_ids: ['4'],
+    } }, recipients: ['56911111111'], margin_confirmed: true }, { catalog, now }).ok, false);
+    for (const offer of [...snapshot, combo]) {
       await db.query(`INSERT INTO campaign_offers(id, organization_id, conversation_id, message_id, product_id,
         offer_price, scope, status, expires_at, sent_at, created_at) VALUES ($1,7,8,$2,$3,$4,$5,$6,$7,NOW(),NOW())`,
       [offer.id, offer.message_id, offer.product_id, offer.offer_price, JSON.stringify(offer.scope), offer.status, offer.expires_at]);
     }
     const promotion = offers.toPromotionContextMany(snapshot, now);
+    const comboQuote = (xl, m) => priceItems([
+      { title: products[0].title, quantity: xl }, { title: products[3].title, quantity: 1 },
+      ...(m ? [{ title: products[2].title, quantity: m }] : []),
+    ], products, { ...promotion, campaignCombo: { offer: combo, choices: { 0: '1', 1: '4' } } });
+    const comboPromotion = { ...promotion, campaignShippingOffers: [...promotion.campaignShippingOffers,
+      { offerId: combo.id, messageId: combo.message_id, rule: combo.scope.shipping }] };
+    const combination = shipping.apply(comboQuote(1, 1), comboPromotion, 'Coquimbo', 'La Serena y Coquimbo');
+    assert.deepEqual([combination.productsTotal, combination.deliveryFee, combination.total], [23000, 0, 23000]);
+    const comboAlone = shipping.apply(comboQuote(1, 0), comboPromotion, 'La Serena', 'La Serena y Coquimbo');
+    assert.deepEqual([comboAlone.productsTotal, comboAlone.deliveryFee, comboAlone.total], [18000, 1500, 19500]);
+    assert.equal(await store.campaignLimitIssue(db, 7, 8, [...snapshot, combo], comboQuote(2, 1).items), null);
+    assert.match(await store.campaignLimitIssue(db, 7, 8, [...snapshot, combo], comboQuote(2, 2).items), /hasta 3 bandejas/);
     const price = quantities => priceItems(quantities.flatMap((quantity, i) =>
       quantity ? [{ title: products[i].title, quantity }] : []), products, promotion);
     assert.deepEqual(shipping.parse(rule), rule);
@@ -329,5 +354,9 @@ test('el límite compartido suma XL, L y M y descuenta compras previas del clien
     assert.equal((await db.query("SELECT status FROM campaign_offers WHERE id = 12")).rows[0].status, 'sent');
     await db.exec("UPDATE orders SET status = 'cancelled' WHERE id = 200");
     assert.equal(await store.campaignLimitIssue(db, 7, 8, snapshot, price([0, 1, 1]).items), null);
+    await db.query("INSERT INTO orders VALUES (202,7,'nuevo',$1)", [JSON.stringify(comboAlone.items)]);
+    await store.redeemGroups(db, 7, 8, 202, comboAlone.items);
+    assert.equal(await store.campaignLimitIssue(db, 7, 8, snapshot, price([0, 1, 1]).items), null);
+    assert.match(await store.campaignLimitIssue(db, 7, 8, snapshot, price([0, 2, 1]).items), /Te quedan 2 bandejas/);
   } finally { await db.close(); }
 });
