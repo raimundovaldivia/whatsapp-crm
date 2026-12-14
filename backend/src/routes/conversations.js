@@ -340,7 +340,7 @@ router.post('/:id/payment-options', async (req, res) => {
 router.post('/:id/messages', async (req, res) => {
   let providerAccepted = false;
   try {
-    const { text } = req.body;
+    const { text, replyToMessageId } = req.body;
     if (typeof text !== 'string' || !text.trim() || text.trim().length > 4096) return res.status(400).json({ success: false, error: 'El mensaje debe tener entre 1 y 4096 caracteres' });
 
     const conv = await db.getConversationById(parseInt(req.params.id), req.orgId);
@@ -349,8 +349,32 @@ router.post('/:id/messages', async (req, res) => {
     const wc = await outboundConfig(req.orgId, conv);
     if (!wc) return res.status(400).json({ success: false, error: 'WhatsApp no configurado' });
 
+    let replyQuote = null;
+    if (replyToMessageId != null) {
+      if (!Number.isSafeInteger(replyToMessageId) || replyToMessageId < 1) {
+        return res.status(400).json({ success: false, error: 'El mensaje citado es inválido.' });
+      }
+      if (wc.provider !== 'evolution' || !conv.whatsapp_channel_id || wc.id !== conv.whatsapp_channel_id) {
+        return res.status(409).json({ success: false, error: 'El mismo canal de Evolution debe estar disponible para citar el mensaje.' });
+      }
+      const { rows: [original] } = await getPool().query(
+        `SELECT whatsapp_message_id, direction, content FROM messages
+         WHERE id = $1 AND conversation_id = $2 AND type = 'text'
+           AND whatsapp_message_id IS NOT NULL AND status IS DISTINCT FROM 'failed'`,
+        [replyToMessageId, conv.id]
+      );
+      if (!original?.whatsapp_message_id || !original.content?.trim()) {
+        return res.status(404).json({ success: false, error: 'El mensaje de texto citado ya no está disponible.' });
+      }
+      replyQuote = {
+        messageId: original.whatsapp_message_id,
+        direction: original.direction,
+        content: original.content,
+      };
+    }
+
     const queued = await require('../services/outbound-message-queue').deferOutsideHours({
-      orgId: req.orgId, conversationId: conv.id, text, sentBy: 'human', manualChatReply: true, createdBy: req.userId, sendingProvider: wc.provider || 'meta', io,
+      orgId: req.orgId, conversationId: conv.id, text, replyQuote, sentBy: 'human', manualChatReply: true, createdBy: req.userId, sendingProvider: wc.provider || 'meta', io,
     });
     if (queued) {
       await db.setAgentMode(conv.id, 'human');
@@ -363,7 +387,7 @@ router.post('/:id/messages', async (req, res) => {
     // Enviar por el proveedor correcto según configuración
     let sentResult;
     try {
-      sentResult = await whatsappProvider.sendTextMessage(conv.phone_number, text.trim(), wc);
+      sentResult = await whatsappProvider.sendTextMessage(conv.phone_number, text.trim(), wc, replyQuote ? { replyQuote } : undefined);
     } catch (sendErr) {
       if (sendErr.is24hWindow) {
         return res.status(400).json({
@@ -385,6 +409,7 @@ router.post('/:id/messages', async (req, res) => {
       direction: 'outbound',
       content: text.trim(),
       sentBy: 'human',
+      replyQuote,
     });
     if (message?.id) {
       await db.attachConversationTrackingLinksToMessage(req.orgId, conv.id, message.id, extractTrackingTokens(text.trim()));
