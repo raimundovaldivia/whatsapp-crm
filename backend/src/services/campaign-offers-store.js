@@ -108,11 +108,51 @@ async function redeem(pool, orgId, offerId, orderId, now = new Date()) {
   return rows[0];
 }
 
+// A message can carry several offers with different prices and one combined allowance.
+async function campaignLimitIssue(client, orgId, conversationId, offers, items, editingOrderId = null) {
+  const appliedIds = new Set(items.filter(item => item.campaign_group_id != null)
+    .map(item => String(item.campaign_group_id)));
+  const limited = offers.filter(offer => offer.scope?.shipping?.max_units != null && appliedIds.has(String(offer.id)));
+  const messages = new Set(limited.map(offer => offer.message_id));
+  for (const messageId of messages) {
+    if (messageId == null) return 'No pude verificar el máximo de esta promoción. El equipo revisará tu pedido.';
+    const limit = Math.min(...limited.filter(offer => offer.message_id === messageId).map(offer => offer.scope.shipping.max_units));
+    const { rows: siblings } = await client.query(`SELECT id, product_id, scope FROM campaign_offers
+      WHERE organization_id = $1 AND conversation_id = $2 AND message_id = $3 AND scope->'shipping' ? 'max_units'`,
+    [orgId, conversationId, messageId]);
+    const productIds = new Set(siblings.flatMap(rules.offerProductIds));
+    const requested = items.reduce((sum, item) => sum + (!item.free_gift && productIds.has(String(item.product_id))
+      ? Number(item.quantity) : 0), 0);
+    const { rows: [usage] } = await client.query(`SELECT COALESCE(SUM((line.value->>'quantity')::integer), 0)::int AS units
+      FROM campaign_offers a
+      JOIN orders o ON o.id = a.redeemed_order_id AND o.organization_id = a.organization_id
+      CROSS JOIN LATERAL jsonb_array_elements(o.items) AS line(value)
+      WHERE a.organization_id = $1 AND a.conversation_id = $2 AND a.message_id = $3
+        AND (line.value->>'campaign_group_id') = a.id::text AND (line.value->>'quantity') ~ '^[0-9]{1,6}$'
+        AND o.id IS DISTINCT FROM $4::bigint
+        AND LOWER(COALESCE(o.status, '')) NOT IN ('cancelled', 'canceled', 'refunded', 'voided', 'anulado', 'cancelado')`,
+    [orgId, conversationId, messageId, editingOrderId]);
+    const remaining = Math.max(0, limit - usage.units);
+    if (requested > remaining) {
+      if (!remaining) return `Ya usaste las ${limit} bandejas que permite esta promoción por cliente.`;
+      return `Esta promoción permite hasta ${limit} bandejas por cliente en total, sumando calibres y colores. ${remaining === limit
+        ? '¿Cuáles prefieres llevar dentro de ese máximo?'
+        : `Te quedan ${remaining} ${remaining === 1 ? 'bandeja' : 'bandejas'} con la promoción. ¿Qué te gustaría llevar?`}`;
+    }
+  }
+  return null;
+}
+
 /** Canjea cada oferta por colores una vez dentro de la transacción del pedido. */
 async function redeemGroups(client, orgId, conversationId, orderId, items) {
   const groupedItems = items.filter(item => item.campaign_group_id != null);
   if (!groupedItems.length) return;
   const offers = await activeForConversation(client, orgId, conversationId);
+  if (offers.some(offer => offer.scope?.shipping?.max_units != null)) {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`campaign-tray-limit:${orgId}:${conversationId}`]);
+    const issue = await campaignLimitIssue(client, orgId, conversationId, offers, items, orderId);
+    if (issue) throw Object.assign(new Error(issue), { code: 'CAMPAIGN_TRAY_LIMIT', status: 409 });
+  }
   const ids = [...new Set(groupedItems.map(item => String(item.campaign_group_id)))].sort();
   for (const id of ids) {
     const offer = offers.find(candidate => String(candidate.id) === id);
@@ -161,4 +201,4 @@ async function expireDue(pool, orgId, now = new Date()) {
   return rows;
 }
 
-module.exports = { activeForConversation, latestForConversation, createDraft, markSent, redeem, redeemGroups, releaseOnCancel, expireDue };
+module.exports = { activeForConversation, latestForConversation, createDraft, markSent, redeem, redeemGroups, campaignLimitIssue, releaseOnCancel, expireDue };

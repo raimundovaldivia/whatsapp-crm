@@ -687,6 +687,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
 
   // Contexto que necesita el agente de pedidos para valorizar el carrito
   const orderCtx = {
+    limitedCampaignOffers: sentCampaignOffers.filter(offer => offer.scope?.shipping?.max_units != null),
     products, specialPrices, baseSpecialPrices, sentCampaignCombos, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
     newEggBoxes,
     xlContext: personalOffer ? { ...xlContext, enabled: false, eligible: false } : xlContext,
@@ -3286,7 +3287,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       ? { product_name: item.product_name || item.name, quantity: item.quantity || 1 }
       : item);
   }
-  if (promotionApplies && promotionContext.templateName !== keywordOffers.TEMPLATE) {
+  if (promotionApplies && promotionContext.templateName !== keywordOffers.TEMPLATE && !orderCtx.limitedCampaignOffers?.length) {
     const inboundChoices = [
       userMessage,
       ...history.slice().reverse().filter(m => m.direction === 'inbound').map(m => m.content),
@@ -3386,6 +3387,15 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     delete updatedDraft.awaiting_free_gift;
   }
   if (!comboOffer) priced = require('./xl-welcome-pricing').applyQuote(priced, orderCtx.xlContext);
+  if (campaignApplies && !comboOffer && orderCtx.limitedCampaignOffers?.length) {
+    const limitIssue = await campaignOffersStore.campaignLimitIssue(getPool(), orgId, conversationId,
+      orderCtx.limitedCampaignOffers, priced.items, updatedDraft.editing_order_id || null);
+    if (limitIssue) {
+      delete updatedDraft._reviewed_order;
+      await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+      return { response: limitIssue, agentType: 'orders', newState: 'collecting_order' };
+    }
+  }
   const offerShipping = promotionApplies && !comboOffer
     ? campaignShipping.apply(priced, promotionContext, updatedDraft.city, orderCtx.deliveryZone)
     : null;

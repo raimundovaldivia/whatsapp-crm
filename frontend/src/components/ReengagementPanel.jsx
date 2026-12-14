@@ -1661,6 +1661,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [campaignShippingEnabled, setCampaignShippingEnabled] = useState(false);
   const [campaignDeliveryFee, setCampaignDeliveryFee] = useState('1500');
   const [campaignFreeFrom, setCampaignFreeFrom] = useState('2');
+  const [campaignMaxTrays, setCampaignMaxTrays] = useState('');
   const [drafting, setDrafting] = useState(false);
   const [draftProgress, setDraftProgress] = useState({ done: 0, total: 0 });
   const [draftReport, setDraftReport] = useState(null);
@@ -1883,7 +1884,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, customOrderCount, purchaseAge,
     customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders,
     promotionalPricing, promotionalPricingPhones, purchaseDueToday, campaignOffers, campaignShippingEnabled,
-    campaignDeliveryFee, campaignFreeFrom]);
+    campaignDeliveryFee, campaignFreeFrom, campaignMaxTrays]);
 
   async function openContactOrders(event, contact) {
     event.stopPropagation();
@@ -2649,6 +2650,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     const offerShipping = canConfigureOffers && campaignShippingEnabled;
     const fee = Number(campaignDeliveryFee);
     const freeFrom = Number(campaignFreeFrom);
+    const maxTrays = campaignMaxTrays === '' ? null : Number(campaignMaxTrays);
+    if (offerShipping && maxTrays != null && (!Number.isSafeInteger(maxTrays) || maxTrays < freeFrom)) {
+      showToast('El máximo por cliente debe ser igual o mayor al mínimo para despacho gratis.', 'error');
+      return;
+    }
     if (offerShipping && (!campaignOffers.some(offer => !Array.isArray(offer.scope?.combo_groups)) || campaignDeliveryFee === '' || !Number.isSafeInteger(fee) || fee < 0 || !Number.isSafeInteger(freeFrom) || freeFrom < 2)) {
       showToast('Agrega las ofertas y define un costo válido y un mínimo de 2 bandejas para despacho gratis.', 'error');
       return;
@@ -2657,7 +2663,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       ...offer,
       scope: {
         ...(typeof offer.scope === 'object' ? offer.scope : {}),
-        shipping: { city: 'La Serena y Coquimbo', fee, free_from_units: freeFrom },
+        shipping: { city: 'La Serena y Coquimbo', fee, free_from_units: freeFrom,
+          ...(maxTrays == null ? {} : { max_units: maxTrays }) },
       },
     })) : campaignOffers;
     if (campaignOffers.length && (offerProductsLoading || campaignOffers.some(offer =>
@@ -3536,6 +3543,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     <span>Despacho gratis desde</span>
                     <input type="number" min="2" step="1" value={campaignFreeFrom} onChange={event => setCampaignFreeFrom(event.target.value)} />
                     <small>Bandejas de esta campaña</small>
+                  </label>
+                  <label className="campaign-offer-field">
+                    <span>Máximo total por cliente</span>
+                    <input type="number" min="2" step="1" value={campaignMaxTrays} placeholder="Sin máximo total"
+                      onChange={event => setCampaignMaxTrays(event.target.value)} />
+                    <small>Suma todos los calibres y colores de esta campaña</small>
                   </label>
                 </div>
                 <p className="campaign-offer-note">Se suman las bandejas promocionadas de distintos calibres y colores. Aplica dentro de la cobertura de ambas comunas.</p>
