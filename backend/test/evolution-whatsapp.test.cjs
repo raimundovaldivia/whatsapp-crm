@@ -298,3 +298,20 @@ test('las reacciones se reemplazan por autor y una notificación antigua no rest
     await engine.close();
   }
 });
+
+test('keeps a native live location as a map point without a media attachment', () => {
+  const body = {
+    event: 'MESSAGES_UPSERT',
+    data: {
+      key: { remoteJid: '56912345678@s.whatsapp.net', fromMe: false, id: 'live-pin' },
+      message: { liveLocationMessage: { degreesLatitude: -29.95, degreesLongitude: -71.25 } },
+    },
+  };
+  const parsed = evolution.parseWebhookMessage(body);
+  assert.equal(parsed.type, 'location');
+  assert.equal(parsed.text, '📍 Ubicación en tiempo real: https://www.google.com/maps/search/?api=1&query=-29.95,-71.25');
+  assert.equal(parsed.mediaMessage, undefined);
+
+  body.data.message.liveLocationMessage.degreesLatitude = 95;
+  assert.equal(evolution.parseWebhookMessage(body), null);
+});
