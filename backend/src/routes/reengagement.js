@@ -2071,9 +2071,8 @@ router.post('/campaigns/:id/start', async (req, res) => {
         row.repurchaseDeliveryAt = new Date(item.repurchaseDeliveryAt).toISOString();
       }
       if (offerList.length) {
-        // Validación al iniciar: si una oferta no está completa o se repite un producto, no se aprueba ni se envía el lote.
-        if (campaignOffers.duplicateOfferProducts(offerList)) {
-          throw Object.assign(new Error(`Ofertas repetidas por producto para ${phone}`), { status: 400 });
+        if (campaignOffers.hasOfferConflicts(offerList)) {
+          throw Object.assign(new Error(`Revisa nombres de combos o productos repetidos en ofertas individuales para ${phone}`), { status: 400 });
         }
         if (!offerCatalog) {
           offerCatalog = (await db.getProducts(req.orgId, true)).map(p => ({

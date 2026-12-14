@@ -67,9 +67,15 @@ function offerProductIds(offer = {}) {
     : offer.product_id ? [String(offer.product_id)] : [];
 }
 
-function duplicateOfferProducts(offers) {
-  const ids = offers.flatMap(offerProductIds);
-  return new Set(ids).size !== ids.length;
+function hasOfferConflicts(offers) {
+  return offers.some((offer, index) => offers.slice(index + 1).some(other => {
+    if (combos.groupsOf(offer) && combos.groupsOf(other)) {
+      const name = combos.comboNameKey(offer);
+      return name !== '' && name === combos.comboNameKey(other);
+    }
+    const ids = offerProductIds(other);
+    return offerProductIds(offer).some(id => ids.includes(id));
+  }));
 }
 
 function eggOfferVariant(title) {
@@ -334,7 +340,7 @@ module.exports = {
   TEMPLATE, usesGroupPricing,
   offerCatalogForAudience,
   offerProductIds,
-  duplicateOfferProducts,
+  hasOfferConflicts,
   offerExpiryDate: toDate,
   offerListFrom,
   toPromotionContextMany,

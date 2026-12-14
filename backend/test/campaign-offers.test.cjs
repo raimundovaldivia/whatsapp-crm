@@ -140,7 +140,7 @@ test('las ofertas por colores comparten cupo y conservan el precio habitual del 
   const available = products.map(p => ({ ...p, product_id: p.id }));
   assert.equal(offers.validateOfferDraft(group, { catalog: available, now }).ok, true);
   assert.equal(offers.validateOfferDraft({ ...group, scope: { ...scope, product_ids: ['91', '94'] } }, { catalog: available, now }).ok, false);
-  assert.equal(offers.duplicateOfferProducts([group, { product_id: '92' }]), true);
+  assert.equal(offers.hasOfferConflicts([group, { product_id: '92' }]), true);
   const cart = [{ title: products[0].title, quantity: 1 }, { title: products[1].title, quantity: 2 }];
   const { specialPrices } = offers.toPromotionContext(group, now);
   const quote = pricing.priceItems(cart, products, { specialPrices });

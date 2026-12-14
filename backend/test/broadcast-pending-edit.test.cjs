@@ -24,7 +24,9 @@ test('only stopped pending recipients take revised text and offers, with atomic 
     const pool = { query: (...args) => db.query(...args),
       connect: async () => ({ query: (...args) => db.query(...args), release() {} }) };
     const save = edits => savePendingMessages({ pool, orgId: 1, campaignId: 1, userId: 5, edits,
-      getProducts: async () => [{ id: 1, title: 'Bandeja', unit_cost: 1000, min_margin_pct: 20 }],
+      getProducts: async () => ['Bandeja', 'Queso', 'Aceitunas'].map((title, index) => ({
+        id: index + 1, title, unit_cost: 1000, min_margin_pct: 20,
+      })),
       getContact: async () => ({ client_type: 'personal' }),
     });
     const [pending, other] = await pendingMessages(pool, 1, 1);
@@ -57,5 +59,20 @@ test('only stopped pending recipients take revised text and offers, with atomic 
     const { rows: [campaign] } = await db.query('SELECT * FROM broadcast_campaigns');
     assert.equal(campaign.status, 'interrupted');
     assert.equal(campaign.pacing_settings.approval.fingerprint, 'original');
+
+    const [revised] = await pendingMessages(pool, 1, 1);
+    const makeCombo = (label, productId, price) => ({
+      product_id: '1', offer_price: price, expires_at: '2099-12-30', scope: {
+        combo_name: `XL con ${label}`, combo_groups: [
+          { label: 'Bandeja', quantity: 1, product_ids: ['1'] },
+          { label, quantity: 1, product_ids: [productId] },
+        ],
+      },
+    });
+    const combos = [makeCombo('Queso', '2', 13900), makeCombo('Aceitunas', '3', 10900)];
+    assert.equal(await save([{ id: revised.id, version: revised.version, message: 'Elige tu combo', offers: combos }]), 1);
+    const [withCombos] = await pendingMessages(pool, 1, 1);
+    assert.deepEqual(withCombos.offers.map(offer => [offer.scope.combo_name, offer.offer_price]),
+      [['XL con Queso', 13900], ['XL con Aceitunas', 10900]]);
   } finally { await db.close(); }
 });
