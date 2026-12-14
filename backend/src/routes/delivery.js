@@ -1114,7 +1114,10 @@ router.get('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador')
         const summaries = await getRouteFirstPurchases(
           pool, req.orgId, routes, route => route.orders.length ? route.orders : routeStops(route), orderKey
         );
-        for (const route of routes) route.firstPurchases = summaries.get(route.id) || null;
+        for (const route of routes) {
+          const summary = summaries.get(route.id);
+          route.firstPurchases = summary ? { count: summary.count, unverified: summary.unverified } : null;
+        }
       } catch (error) {
         console.warn('[Delivery/first-purchases]', error.message);
         for (const route of routes) route.firstPurchasesUnavailable = true;
@@ -1276,6 +1279,14 @@ router.get('/routes/:id', async (req, res) => {
     let hydratedRoute = await hydrateRouteItems(pool, route, req.orgId);
     hydratedRoute = await attachAttemptHistory(pool, hydratedRoute, req.orgId);
     hydratedRoute.financial_summary = await routeFinancialSummary(pool, hydratedRoute, req.orgId);
+    try {
+      const summaries = await getRouteFirstPurchases(
+        pool, req.orgId, [hydratedRoute], current => current.orders.length ? current.orders : routeStops(current), orderKey
+      );
+      hydratedRoute.firstPurchaseStopKeys = summaries.get(hydratedRoute.id)?.stopKeys || [];
+    } catch (error) {
+      console.warn('[Delivery/first-purchase-stops]', error.message);
+    }
     res.json({ success: true, route: hydratedRoute });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
