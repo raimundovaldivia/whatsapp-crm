@@ -61,22 +61,23 @@ async function deferOutsideHours(input, pool = db.getPool()) {
          AND NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.conversation_id=c.id
            AND reply.direction='inbound' AND reply.id>m.id)))
       AND (m.outbound_queue->>'replyToInboundId') IS NOT DISTINCT FROM $9::text
+       AND (m.reply_quote->>'messageId') IS NOT DISTINCT FROM $10::text
       AND COALESCE(m.outbound_queue->>'createdBy','')=COALESCE($5::text,'')
       AND (m.outbound_queue->'productMedia') IS NOT DISTINCT FROM $6::jsonb ORDER BY m.id DESC LIMIT 1`,
-    [orgId, conversationId, text.trim(), sentBy, createdBy, photo ? JSON.stringify(photo) : null, input.manualChatReply === true && sentBy === 'human', now.toISOString(), context.replyToInboundId ? String(context.replyToInboundId) : null]);
+    [orgId, conversationId, text.trim(), sentBy, createdBy, photo ? JSON.stringify(photo) : null, input.manualChatReply === true && sentBy === 'human', now.toISOString(), context.replyToInboundId ? String(context.replyToInboundId) : null, input.replyQuote?.messageId || null]);
     if (existing) { await client.query('COMMIT'); return existing; }
     // Only the latest automatic response remains eligible. Human drafts remain separate.
     if (context.state === 'queued') replaced = (await client.query(`UPDATE messages m SET status='failed', outbound_queue=outbound_queue || '{"state":"cancelled","reason":"Reemplazado por una respuesta más reciente"}'::jsonb
       FROM conversations c WHERE m.conversation_id=c.id AND c.organization_id=$1 AND c.id=$2
       AND m.sent_by='ai' AND m.outbound_queue->>'state'='queued' AND NOT (m.outbound_queue ? 'orderNotice') RETURNING m.*`, [orgId, conversationId])).rows;
-    const { rows } = await client.query(`INSERT INTO messages (conversation_id,direction,content,type,status,sent_by,agent_type,ai_provider,ai_model,prompt_version,outbound_queue)
+    const { rows } = await client.query(`INSERT INTO messages (conversation_id,direction,content,type,status,sent_by,agent_type,ai_provider,ai_model,prompt_version,outbound_queue,reply_quote)
       SELECT c.id,'outbound',$3,'text',CASE WHEN $9::jsonb->>'state'='review' THEN 'failed' ELSE 'pending' END,$4,$5,$6,$7,$8,
         jsonb_build_object('dueAt',
           (((($10::timestamptz AT TIME ZONE 'America/Santiago')::date +
             CASE WHEN EXTRACT(HOUR FROM $10::timestamptz AT TIME ZONE 'America/Santiago') >= $12 THEN 1 ELSE 0 END)
-            + make_interval(mins => $11::int)) AT TIME ZONE 'America/Santiago')) || $9::jsonb
+            + make_interval(mins => $11::int)) AT TIME ZONE 'America/Santiago')) || $9::jsonb, $13
       FROM conversations c WHERE c.id=$2 AND c.organization_id=$1 RETURNING *`,
-    [orgId, conversationId, text.trim(), sentBy, input.agentType || null, input.aiProvider || null, input.aiModel || null, input.promptVersion || null, JSON.stringify(context), now.toISOString(), policy.CHAT_QUEUE_WINDOW_START_MINUTES, policy.CUSTOMER_WINDOW_END_HOUR]);
+    [orgId, conversationId, text.trim(), sentBy, input.agentType || null, input.aiProvider || null, input.aiModel || null, input.promptVersion || null, JSON.stringify(context), now.toISOString(), policy.CHAT_QUEUE_WINDOW_START_MINUTES, policy.CUSTOMER_WINDOW_END_HOUR, input.replyQuote || null]);
     message = rows[0];
     await client.query('COMMIT');
   } catch (error) { await client.query('ROLLBACK'); throw error; }
@@ -227,7 +228,8 @@ function createWorker({ pool = db.getPool(), send = provider.sendTextMessage, se
       }
       config = config || await configForConversation(orgId, conv);
       if (!config) return settle(orgId, message, 'review', 'Canal no disponible');
-      if (context.sendingProvider && context.sendingProvider !== (config.provider || 'meta')) {
+      if ((message.reply_quote && config.provider !== 'evolution') ||
+          (context.sendingProvider && context.sendingProvider !== (config.provider || 'meta'))) {
         return settle(orgId, message, 'review', 'El proveedor del chat cambió; revisar el canal de envío');
       }
       // Check again at the transport boundary (a slow lookup may cross 21:00).
@@ -253,7 +255,7 @@ function createWorker({ pool = db.getPool(), send = provider.sendTextMessage, se
       const botReply = message.sent_by === 'ai' && Boolean(context.replyToInboundId);
       const photo = botReply ? null : context.productMedia;
       const result = photo ? await sendMedia(conv.phone_number, photo, config)
-        : await send(conv.phone_number, message.content, config, { botReply });
+        : await send(conv.phone_number, message.content, config, { botReply, ...(message.reply_quote ? { replyQuote: message.reply_quote } : {}) });
       const id = provider.messageId(result);
       if (!id) return settle(orgId, message, 'uncertain', 'WhatsApp no devolvió un identificador; revisar antes de reenviar', 'pending');
       const { rows: [updated] } = await pool.query(`UPDATE messages m SET whatsapp_message_id=$3,status='sent',created_at=$4::timestamptz AT TIME ZONE 'UTC',
