@@ -227,6 +227,9 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
     console.log(`   Shopify eventos : POST /shopify-webhook/:orgId`);
     console.log(`   Panel frontend  : ${process.env.FRONTEND_URL || 'http://localhost:5173'}\n`);
     require('./services/webhook-inbox').startWebhookWorker();
+    pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'recover-evolution-live-locations.sql'), 'utf8'))
+      .then(result => console.log(`[Evolution] Ubicaciones en tiempo real recuperadas: ${result.rowCount}`))
+      .catch(error => console.warn('[Evolution] No se pudo recuperar el historial de ubicaciones:', error.message));
     require('./services/outbound-message-queue').start(io);
     require('./services/order-notice-queue').start(io);
     require('./services/attribution-backfill').backfillWhatsappAttributions()
