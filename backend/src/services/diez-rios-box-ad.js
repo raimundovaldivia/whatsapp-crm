@@ -23,6 +23,7 @@ const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
 const XL_TRAY_SKU = 'DR-EGG-V2-XL-30-MIXTO';
 const M_TRAY_SKU = 'DR-EGG-V2-M-30-MIXTO';
 const XL_BOX_SKU = 'DR-EGG-BOX-XL-120';
+const XL_AD_TRAY_TOTALS = [9000, 16000];
 const PRICES = new Map([
   [XL_BOX_SKU, 29400],
   ['DR-EGG-BOX-XL-180', 45000],
@@ -65,7 +66,7 @@ function openingReply(message, offer) {
 }
 
 function singleXlTrayPrice() {
-  return money(PRICES.get(XL_TRAY_SKU).totals[0]);
+  return money(XL_AD_TRAY_TOTALS[0]);
 }
 
 function mFollowUpReply(products) {
@@ -200,7 +201,11 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
     }
   }
   const prices = new Map(PRICES);
-  if (trial) {
+  if ((xlOpeningAd && matchingAd) || XL_OPENING_AD_IDS.includes(member?.ad_id)) {
+    const standard = prices.get(XL_TRAY_SKU);
+    prices.set(XL_TRAY_SKU, { ...standard, totals: [...XL_AD_TRAY_TOTALS, ...standard.totals.slice(2)],
+      pairGroup: XL_TRAY_SKU });
+  } else if (trial) {
     entryMessageId ||= trial;
     const standard = prices.get(XL_TRAY_SKU);
     prices.set(XL_TRAY_SKU, { ...standard, totals: [9000, 15000, ...standard.totals.slice(2)] });
@@ -214,7 +219,7 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
     const rule = prices.get(product.sku);
     if (!rule.totals) return [product.id, rule];
     const box = offers.find(p => p.sku === rule.boxSku);
-    return [product.id, { totals: rule.totals, boxProductId: box?.id }];
+    return [product.id, { totals: rule.totals, boxProductId: box?.id, ...(rule.pairGroup && { pairGroup: rule.pairGroup }) }];
   }));
   return {
     messageId: xlOpeningAd && fresh ? String(ad.message_id) : entryMessageId,

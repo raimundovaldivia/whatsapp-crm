@@ -273,14 +273,24 @@ test('los cuatro anuncios comienzan con dos bandejas XL y conservan las ofertas 
   const box = { id: '3', sku: 'DR-EGG-BOX-XL-120', title: 'Caja de 120 huevos XL', priceMin: 39060 };
   const tray = { id: '4', sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', priceMin: 9990 };
   const xlTray = { id: '5', sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', priceMin: 11990 };
+  const xlCoffee = { ...xlTray, id: '6', sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30' };
   assert.equal(XL_OPENING_AD_IDS.length, 4);
   for (const adId of XL_OPENING_AD_IDS) {
-    const input = { ...incoming, ad: { ...ad, ad_id: adId }, products: [...products, box, tray, xlTray] };
+    const input = { ...incoming, ad: { ...ad, ad_id: adId }, products: [...products, box, tray, xlTray, xlCoffee] };
     const offer = await resolve(input);
-    assert.match(openingReply('Hola, me interesa', offer), /2 bandejas XL.*30 huevos.*por \$17\.900/);
+    assert.match(openingReply('Hola, me interesa', offer), /2 bandejas XL.*30 huevos.*por \$16\.000/);
     assert.equal(priceItems([{ product_name: xlTray.title, product_id: xlTray.id, quantity: 2 }], offer.products, {
       specialPrices: offer.specialPrices,
-    }).total, 17900);
+    }).total, 16000);
+    const lines = [xlTray, xlCoffee].map(product => ({ product_name: product.title, product_id: product.id, quantity: 1 }));
+    const options = { specialPrices: offer.specialPrices };
+    const { shippingForStore, withShipping } = require('../src/services/quantity-pricing');
+    const shipping = shippingForStore({ fee: 2000, freeFrom: 18000 }, true);
+    for (const [items, total] of [[lines.slice(0, 1), 9000], [lines, 16000]]) {
+      const quote = withShipping(priceItems(items, offer.products, options), shipping);
+      assert.equal(quote.total, total);
+      assert.equal(quote.deliveryFee, 0);
+    }
     assert.equal(openingReply('¿Tienen queso?', offer), null);
     assert.match(directPriceReply('precio de dos bandejas L', offer), /\$16\.000/);
     assert.equal(priceItems([{ product_name: box.title, product_id: box.id, quantity: 1 }], offer.products, {
@@ -289,6 +299,7 @@ test('los cuatro anuncios comienzan con dos bandejas XL y conservan las ofertas 
 
     const followup = await resolve({ ...input, inbound: { id: 20 }, draft: { box_ad_message_id: '19' } });
     assert.equal(openingReply('Hola', followup), null);
+    assert.match(directPriceReply('precio de bandejas XL', followup), /\$9\.000.*\$16\.000/);
     assert.match(directPriceReply('precio de la caja XL de 120', followup), /\$29\.400/);
     assert.equal(await resolve({ ...input, ad: { ...input.ad, source_type: 'manual_recovery' } }), null);
 
@@ -311,7 +322,7 @@ test('retargeting ofrece los precios en el chat atribuido sin inscribir permanen
   const xlTray = { id: '5', sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', priceMin: 11990 };
   const input = { ...incoming, pool, ad: { ...ad, ad_id: XL_OPENING_AD_IDS[3] }, products: [xlTray] };
   const offer = await resolve(input);
-  assert.match(openingReply('Hola', offer), /\$17\.900/);
+  assert.match(openingReply('Hola', offer), /\$16\.000/);
   assert.deepEqual(writes, []);
   assert.equal(await resolve({ ...input, ad: null }), null);
 });

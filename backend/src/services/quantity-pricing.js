@@ -34,14 +34,26 @@ function totalFor(totals, quantity) {
 }
 function apply(items, products, specialPrices = {}) {
   const purchasedIds = new Set(items.filter(item => item.matched && !item.free_gift).map(item => String(item.product_id)));
-  return items.map(item => {
+  const promotionRule = item => {
     const special = specialPrices[item.product_id];
-    const rule = special?.campaignGroup ? special.previousPrice : special;
+    return special?.campaignGroup ? special.previousPrice : special;
+  };
+  const pairQuantities = new Map();
+  for (const item of items) {
+    const group = promotionRule(item)?.pairGroup;
+    if (group && item.matched && !item.free_gift && !item.locked_quote) {
+      pairQuantities.set(group, (pairQuantities.get(group) || 0) + Number(item.quantity));
+    }
+  }
+  return items.map(item => {
+    const rule = promotionRule(item);
     if (rule?.totals && !item.free_gift && !item.locked_quote) {
-      const total = totalFor(rule.totals, item.quantity);
+      const sharesPair = rule.pairGroup && pairQuantities.get(rule.pairGroup) === 2 && item.matched;
+      const quantity = sharesPair ? 2 : item.quantity;
+      const total = totalFor(rule.totals, quantity);
       if (total !== null) {
         const includesBox = rule.boxProductId != null && purchasedIds.has(String(rule.boxProductId));
-        const price = includesBox ? rule.totals.at(-1) / rule.totals.length : total / item.quantity;
+        const price = includesBox ? rule.totals.at(-1) / rule.totals.length : total / quantity;
         return { ...item, price, unit_source: 'promocion_cantidad' };
       }
     }
