@@ -76,11 +76,18 @@ function botTypingDelay(text) {
   return Math.round(base + Math.random() * 1000);
 }
 
-async function sendTextMessage(to, text, config, { botReply = false } = {}) {
+async function sendTextMessage(to, text, config, { botReply = false, replyQuote = null } = {}) {
   const { instance } = credentials(config);
+  const number = String(to).replace(/\D/g, '');
+  let quoted;
+  if (replyQuote) {
+    const key = await directMessageKey(replyQuote.messageId, replyQuote.direction === 'outbound', number, config);
+    quoted = { key, message: { conversation: replyQuote.content } };
+  }
   const response = await trackedSend(config, () => client(config).post(`/message/sendText/${encodeURIComponent(instance)}`, {
-    number: String(to).replace(/\D/g, ''),
+    number,
     text,
+    ...(quoted ? { quoted } : {}),
     ...(botReply ? { delay: botTypingDelay(text) } : {}),
   }));
   const messageId = response.data?.key?.id || response.data?.message?.key?.id || response.data?.id || null;
@@ -109,21 +116,22 @@ async function sendMediaMessage(to, media, config) {
   return { ...response.data, messageId, uploadedMediaId };
 }
 
-async function sendReaction(message, phone, emoji, config) {
+async function directMessageKey(id, fromMe, phone, config) {
   const { instance } = credentials(config);
-  const http = client(config);
-  const encodedInstance = encodeURIComponent(instance);
-  const id = message.whatsapp_message_id;
-  const fromMe = message.direction === 'outbound';
-  const { data: history } = await http.post(`/chat/findMessages/${encodedInstance}`, { where: { key: { id } }, offset: 10, page: 1 });
+  const { data: history } = await client(config).post(`/chat/findMessages/${encodeURIComponent(instance)}`, { where: { key: { id } }, offset: 10, page: 1 });
   const records = history?.messages?.records || history?.records || history;
   const stored = Array.isArray(records) && records.find(row => row.key?.id === id && row.key.fromMe === fromMe);
   const remoteJid = stored?.key.remoteJid || `${String(phone).replace(/\D/g, '')}@s.whatsapp.net`;
   if (!/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/i.test(remoteJid)) throw new Error('Este mensaje no pertenece a un chat individual');
 
-  const target = { id, remoteJid, fromMe };
+  return { id, remoteJid, fromMe };
+}
+
+async function sendReaction(message, phone, emoji, config) {
+  const { instance } = credentials(config);
+  const key = await directMessageKey(message.whatsapp_message_id, message.direction === 'outbound', phone, config);
   const timestamp = Date.now();
-  const { data } = await http.post(`/message/sendReaction/${encodedInstance}`, { key: target, reaction: emoji });
+  const { data } = await client(config).post(`/message/sendReaction/${encodeURIComponent(instance)}`, { key, reaction: emoji });
   const sent = parseWebhookReaction({ event: 'send.message', data });
   return { actor: 'business', emoji, timestamp: sent?.timestamp ?? timestamp };
 }
