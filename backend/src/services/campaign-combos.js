@@ -106,10 +106,77 @@ function choiceFor(group, products, text) {
   return matches.length === 1 ? matches[0][0] : null;
 }
 
-function comboMenu(offers) {
+function campaignMenu(offers, history) {
+  const offerIdsByMessage = new Map();
+  for (const offer of offers) {
+    if (offer.message_id == null) continue;
+    const id = String(offer.message_id);
+    if (!offerIdsByMessage.has(id)) offerIdsByMessage.set(id, []);
+    offerIdsByMessage.get(id).push(offer);
+  }
+  const sent = history.findLast(message => message.direction === 'outbound' && offerIdsByMessage.has(String(message.id)));
+  const latestOffer = offers.filter(offer => offer.campaign_message_content)
+    .reduce((latest, offer) => !latest || Number(offer.message_id) > Number(latest.message_id) ? offer : latest, null);
+  const source = latestOffer && (!sent || Number(latestOffer.message_id) > Number(sent.id))
+    ? { id: latestOffer.message_id, content: latestOffer.campaign_message_content } : sent;
+  if (!source) return [];
+  const candidates = offerIdsByMessage.get(String(source.id));
+  const menu = [];
+  for (const line of String(source.content ?? '').split('\n')) {
+    const option = /^\s*(?:\*\*)?([1-9]\d?)\s*[).:\uFE0F\u20E3]\s*(.*)$/.exec(line);
+    if (!option) continue;
+    const heading = normalize(option[2]);
+    const matches = candidates.filter(offer => {
+      const name = comboNameKey(offer).replace(/^combo /, '');
+      return name && (' ' + heading.replace(/^combo /, '') + ' ').startsWith(' ' + name + ' ');
+    });
+    if (matches.length === 1) menu[Number(option[1]) - 1] = String(matches[0].id);
+  }
+  return Array.from(menu, id => id ?? null);
+}
+
+function eggBundleMatches(offers, catalog, text) {
+  // Acota la selección automática a un pedido explícito de un solo SKU.
+  const request = /^(?:(?:hola|buenas) )?(?:(?:quiero|llevo|dame|mandame|necesito|me das) )?(\d{1,2}|una?|dos|tres|cuatro) bandejas? (.+?)(?: porfa| por favor| gracias)?$/.exec(text);
+  if (!request) return [];
+  const [, units, description] = request;
+  const quantity = Number(units) || { un: 1, una: 1, dos: 2, tres: 3, cuatro: 4 }[units];
+  const tokens = description.split(' ');
+  const grade = /\b(jumbo|xl|l|m|s)\b/.exec(description)?.[1];
+  const size = /\b(20|30)\b/.exec(description)?.[1];
+  const color = /\b(cafes?|blanc[oa]s?|mixt[oa]s?)\b/.exec(description)?.[1].slice(0, 3);
+  if (!grade || !size || !color || tokens.some(token =>
+    !/^(?:de|del|calibre|tamano|huevos?|cada|una|c|u|jumbo|xl|l|m|s|20|30|cafes?|blanc[oa]s?|mixt[oa]s?)$/.test(token))) return [];
+  if ([/\b(jumbo|xl|l|m|s)\b/g, /\b(20|30)\b/g, /\b(cafes?|blanc[oa]s?|mixt[oa]s?)\b/g]
+    .some(pattern => [...description.matchAll(pattern)].length !== 1)) return [];
+
+  return offers.flatMap(offer => {
+    const groups = groupsOf(offer);
+    if (groups.reduce((sum, group) => sum + group.quantity, 0) !== quantity) return [];
+    const ids = groups[0].product_ids.filter(id => groups.every(group => group.product_ids.includes(id))
+      && /\bbandeja\b/.test(normalize(catalog.get(id)?.title)));
+    const matchedIds = ids.filter(id => {
+      const title = normalize(catalog.get(id).title);
+      const productColor = /\b(cafes?|blanc[oa]s?|mixt[oa]s?)\b/.exec(title)?.[1].slice(0, 3);
+      return productColor === color && hasPhrase(title, grade) && hasPhrase(title, size);
+    });
+    return matchedIds.length === 1 ? [{ offer, id: matchedIds[0], quantity }] : [];
+  });
+}
+
+function comboMenu(offers, previousMenu = []) {
+  const offerMenu = [...previousMenu];
+  for (const offer of offers) {
+    const id = String(offer.id);
+    if (!offerMenu.includes(id)) offerMenu.push(id);
+  }
+  const lines = offerMenu.flatMap((id, index) => {
+    const offer = offers.find(candidate => String(candidate.id) === id);
+    return offer ? [`${index + 1}. ${formatOffer(offer)}`] : [];
+  });
   return {
-    offerMenu: offers.map(offer => String(offer.id)),
-    response: 'Los combos vigentes son:\n' + offers.map((offer, index) => `${index + 1}. ${formatOffer(offer)}`).join('\n')
+    offerMenu,
+    response: 'Los combos vigentes son:\n' + lines.join('\n')
       + '\n\n¿Cuál te interesa? Puedes responder con el número o el nombre.',
   };
 }
@@ -125,46 +192,59 @@ function offersMatchingProducts(offers, catalog, text) {
   return distinctive.length ? distinctive : offers.filter((_, index) => [...terms[index]].some(term => mentioned.has(term)));
 }
 
-function turn({ offers, previous, offerMenu, products, message, affirmative = false, campaignReply = false }) {
+function turn({ offers, previous, offerMenu, history = [], products, message, affirmative = false, campaignReply = false }) {
   const text = normalize(message);
   const comboMention = /\bcombos?\b/.test(text);
   const named = offers.filter(offer => hasPhrase(text, comboNameKey(offer)))
     .filter((offer, _, matches) => !matches.some(other => comboNameKey(other) !== comboNameKey(offer)
       && hasPhrase(comboNameKey(other), comboNameKey(offer))));
   const menuNumber = Number(/^(?:la )?(?:opcion )?(\d+)(?: por favor)?$/.exec(text)?.[1]);
-  const numberedOffer = menuNumber && offerMenu?.length
-    ? offers.find(offer => String(offer.id) === offerMenu[menuNumber - 1]) : null;
   const pending = previous && offers.find(offer => String(offer.id) === String(previous.id));
+  const menu = offerMenu?.length ? offerMenu : campaignMenu(offers, history);
+  const latestOutbound = history.findLast(message => message.direction === 'outbound');
+  const choosingOffer = menuNumber && (offerMenu?.length || (!previous && menu.some(id =>
+    offers.some(offer => String(offer.id) === id && String(offer.message_id) === String(latestOutbound?.id)))));
+  const numberedOffer = choosingOffer
+    ? offers.find(offer => String(offer.id) === menu[menuNumber - 1]) : null;
   const declines = /^(?:(?:hola|buenas) )?no (?:quiero|gracias|me interesa|el combo)|\b(?:cancelar|sin|quita|quitar) (?:el )?combo\b/.test(text);
   if (previous && declines) return { clear: true, response: 'De acuerdo, dejo el combo fuera del pedido.' };
   if (offerMenu?.length && declines) return { offerMenu: [], response: 'De acuerdo, dejamos los combos por ahora.' };
   if (declines) return null;
   const comboReference = comboMention || /\b(?:el|la) (?:de|con)\b/.test(text);
   const termsRequested = comboReference || campaignReply || (offerMenu?.length && !menuNumber);
-  if (!pending && !previous && !termsRequested && !named.length && !affirmative && !(offerMenu?.length && menuNumber)) return null;
+  if (!offers.length && !previous && !termsRequested && !choosingOffer) return null;
   if (!offers.length) return {
     ...(previous && { clear: true }), offerMenu: [], response: 'No encuentro un combo vigente en esta conversación.',
   };
   const catalog = new Map(products.filter(product => !product.deprecated_at && product.active !== false && product.available !== false)
     .map(product => [String(product.id ?? product.product_id), product]));
-  const matches = (!pending || offerMenu?.length || comboMention) && !named.length && termsRequested && !/\b(?:sin|no quiero)\b/.test(text)
+  const exact = !named.length && !menuNumber ? eggBundleMatches(offers, catalog, text) : [];
+  if (exact.length > 1) return comboMenu(exact.map(match => match.offer), menu);
+  const direct = exact[0];
+  if (direct && !inStock(catalog.get(direct.id), direct.quantity)) {
+    return { response: 'Por ahora no hay stock suficiente de ese color para completar el combo.' };
+  }
+  if (!direct && !pending && !previous && !termsRequested && !named.length && !affirmative && !choosingOffer) return null;
+  const matches = !direct && (!pending || offerMenu?.length || comboMention) && !named.length && termsRequested && !/\b(?:sin|no quiero)\b/.test(text)
     ? offersMatchingProducts(offers, catalog, text) : [];
-  if (!pending && !previous && !comboReference && !named.length && !matches.length && !affirmative && !menuNumber) return null;
-  const addressed = named.length ? named : matches.length ? matches : offers;
+  if (!direct && !pending && !previous && !comboReference && !named.length && !matches.length && !affirmative && !menuNumber) return null;
+  const addressed = direct ? [direct.offer] : named.length ? named : matches.length ? matches : offers;
   const query = /\b(?:precio|cuanto|valor|incluye|trae|cuales|opciones|que combos?)\b/.test(text)
     && !/\b(?:quiero|llevo|dame|mandame|llevar)\b/.test(text);
-  if (query && (!pending || comboMention || named.length)) return comboMenu(addressed);
-  if ((offerMenu?.length && menuNumber && !numberedOffer) || named.length > 1 || matches.length > 1
+  if (query && (!pending || comboMention || named.length)) return comboMenu(addressed, menu);
+  if ((choosingOffer && !numberedOffer) || named.length > 1 || matches.length > 1
       || /\b(?:otro combo|cambiar de combo)\b/.test(text)
-      || (!pending && !numberedOffer && addressed.length !== 1)) return comboMenu(addressed);
-  if (previous && !pending && !numberedOffer && !named.length) {
+      || (!pending && !numberedOffer && addressed.length !== 1)) return comboMenu(addressed, menu);
+  if (previous && !pending && !numberedOffer && !named.length && !direct) {
     return { clear: true, response: 'Ese combo ya no está disponible. Si quieres, puedo cotizarte los productos por separado.' };
   }
 
-  const offer = numberedOffer || named[0] || matches[0] || pending || addressed[0];
+  const offer = direct?.offer || numberedOffer || named[0] || matches[0] || pending || addressed[0];
   const current = String(previous?.id) === String(offer.id) ? previous : null;
   const groups = groupsOf(offer);
-  const choices = { ...(current?.choices || {}) };
+  const choices = direct
+    ? Object.fromEntries(groups.map((_, index) => [index, direct.id]))
+    : { ...(current?.choices || {}) };
   for (const [index, id] of Object.entries(choices)) {
     if (!groups[index]?.product_ids.includes(id) || !catalog.has(id) || !inStock(catalog.get(id), groups[index].quantity)) delete choices[index];
   }
@@ -175,7 +255,7 @@ function turn({ offers, previous, offerMenu, products, message, affirmative = fa
   const correction = /\b(?:cambia|cambiar|mejor|corrige|prefiero|en vez)\b/.test(text);
   groups.forEach((group, index) => {
     const available = group.product_ids.filter(id => catalog.has(id) && inStock(catalog.get(id), group.quantity));
-    if (choices[index] && !correction) return;
+    if (choices[index] && (direct || !correction)) return;
     const id = (index === indexBeingAsked && available.includes(numberedChoice) ? numberedChoice : null)
       || (!negate && choiceFor(group, catalog, text))
       || (group.product_ids.length === 1 ? available[0] : null);
@@ -192,9 +272,12 @@ function turn({ offers, previous, offerMenu, products, message, affirmative = fa
   const missing = groups.findIndex((_, index) => !choices[index]);
   const state = { id: offer.id, choices };
   if (missing === -1) {
-    if (current?.complete && !correction) return numberedOffer ? { offerMenu: [], response: 'Ese combo ya está anotado en tu pedido.' } : null;
+    if (current?.complete && !correction && (!direct || groups.every((_, index) => current.choices[index] === direct.id))) {
+      return numberedOffer || direct ? { offerMenu: [], response: 'Ese combo ya está anotado en tu pedido.' } : null;
+    }
     return {
       state: { ...state, complete: true },
+      ...(direct && { explicitItems: true }),
       items: groups.map((group, index) => ({
         product_name: catalog.get(choices[index]).title, quantity: group.quantity, product_id: choices[index],
       })),

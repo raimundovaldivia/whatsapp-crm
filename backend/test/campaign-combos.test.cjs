@@ -48,7 +48,8 @@ test('una XL puede pertenecer a dos combos y solo se aplica el precio del combo 
   assert.deepEqual(picked.items.map(item => item.product_id), ['51', '61']);
   const expired = takeTurn('la opción 2', null, { offers: [cheese], offerMenu: menu.offerMenu });
   assert.equal(expired.state, undefined);
-  assert.deepEqual(expired.offerMenu, ['91']);
+  assert.deepEqual(expired.offerMenu, ['91', '92']);
+  assert.match(expired.response, /1\. XL de campo/);
   const switched = takeTurn('mejor XL de campo', picked.state, { offers });
   assert.equal(switched.state.id, cheese.id);
   const priced = priceItems(picked.items, products, { campaignCombo: { offer: olives, choices: picked.state.choices } });
@@ -106,4 +107,63 @@ test('cotiza el combo completo en CLP exactos y deja el queso adicional a su pre
   assert.equal(result.items.find(line => line.campaign_group_id == null).price, 7200);
   assert.equal(priceItems(items.slice(0, 2), products, { campaignCombo: { offer, choices } }).total, 13000);
   assert.deepEqual(combos.withoutItems(result.items, bundle).map(item => [item.product_id, item.quantity]), [['72', 1]]);
+});
+
+test('Tamara: aplica $18.000 al pedido de dos bandejas L café y conserva las opciones anunciadas', () => {
+  const eggs = [
+    { id: '101', title: 'Huevos L blancos · Bandeja de 30', price: 9900, stock: 12 },
+    { id: '102', title: 'Huevos L cafés · Bandeja de 30', price: 9935, stock: 12 },
+    { id: '103', title: 'Huevos L mixtos · Bandeja de 30', price: 9900, stock: 12 },
+    { id: '104', title: 'Queso fresco · Pieza de 700 g', price: 11000, stock: 12 },
+  ];
+  const tray = { label: 'Bandeja L de 30', quantity: 1, product_ids: ['101', '102', '103'] };
+  const pair = {
+    id: '99', message_id: 650, offer_price: 18000,
+    scope: { combo_name: 'Combo dos bandejas L', combo_groups: [
+      { ...tray, label: 'Primera bandeja L de 30' }, { ...tray, label: 'Segunda bandeja L de 30' },
+    ] },
+  };
+  const cheese = {
+    id: '98', message_id: 650, offer_price: 18000,
+    scope: { combo_name: 'Combo queso y L', combo_groups: [
+      { label: 'Queso fresco de 700 g', quantity: 1, product_ids: ['104'] }, tray,
+    ] },
+  };
+  const history = [{ id: 650, direction: 'outbound', content:
+    'Hola Tamara 😊 Somos Diez Ríos. Te dejo dos alternativas, cada una por $18.000 en total:\n\n'
+    + '1) Combo queso y L: Queso fresco de 700 g + 1 bandeja L de 30 huevos.\n'
+    + '2) Combo dos bandejas L: 2 bandejas L de 30 huevos cada una.' }];
+  const turn = (message, extra = {}) => combos.turn({ offers: [pair, cheese], products: eggs, history, message, ...extra });
+  const selected = turn('Quiero 2 bandejas de 30 L café, porfa');
+  assert.equal(selected.state.complete, true);
+  assert.equal(selected.state.id, pair.id);
+  assert.deepEqual(selected.items.map(item => [item.product_id, item.quantity]), [['102', 1], ['102', 1]]);
+  const priced = priceItems(selected.items, eggs, { campaignCombo: { offer: pair, choices: selected.state.choices } });
+  assert.equal(priced.total, 18000);
+  assert.ok(combos.matchesRedemption(pair, priced.items));
+  assert.match(turn('Quiero 2 bandejas de 30 L café, porfa', { previous: selected.state }).response, /ya está anotado/);
+
+  const menu = turn('Pero el combo dice 18.000');
+  assert.deepEqual(menu.offerMenu, [cheese.id, pair.id]);
+  assert.match(menu.response, /1\. Combo queso y L[^\n]*\n2\. Combo dos bandejas L/);
+  assert.equal(turn('1', { offerMenu: menu.offerMenu }).state.id, cheese.id);
+  assert.equal(turn('2').state.id, pair.id);
+  const afterMoreMessages = turn('¿Cuáles combos tienen?', {
+    history: [],
+    offers: [pair, cheese].map(offer => ({ ...offer, campaign_message_content: history[0].content })),
+  });
+  assert.deepEqual(afterMoreMessages.offerMenu, [cheese.id, pair.id]);
+  const onlyPair = turn('1', { offers: [pair], offerMenu: menu.offerMenu });
+  assert.match(onlyPair.response, /2\. Combo dos bandejas L/);
+  assert.equal(onlyPair.state, undefined);
+
+  assert.equal(turn('Quiero 3 bandejas de 30 L café'), null);
+  assert.equal(turn('Quiero 2 bandejas de 20 L café'), null);
+  assert.equal(turn('Quiero 2 bandejas de 30 XL café'), null);
+  assert.equal(turn('Quiero 2 bandejas de 30 L café y blancas'), null);
+  assert.equal(turn('Quiero 2 bandejas de 30 L café', { offers: [cheese] }), null);
+  assert.equal(turn('Quiero 2 bandejas de 30 L café', { offers: [] }), null);
+  assert.match(turn('Quiero 2 bandejas de 30 L café', {
+    products: eggs.map(product => product.id === '102' ? { ...product, stock: 1 } : product),
+  }).response, /stock insuficiente|no hay stock suficiente/);
 });
