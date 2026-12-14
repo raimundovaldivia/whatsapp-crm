@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { formatTime } from '../utils/dates.js';
-import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus, Reply } from 'lucide-react';
+import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus, Reply, MapPin, X } from 'lucide-react';
 import { useTheme } from '../theme.js';
 import { API_BASE, conversationsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
@@ -24,6 +25,39 @@ function parseTemplateContent(content) {
   const name = nameMatch[1].trim();
   const rest = content.slice(nameMatch[0].length).trim();
   return { name, body: rest || null };
+}
+
+function ChatImage({ src, alt, onError, style }) {
+  const [open, setOpen] = useState(false);
+  const dialog = useRef(null);
+  useEffect(() => {
+    if (open) dialog.current?.showModal();
+  }, [open]);
+
+  return (
+    <>
+      <button type="button" aria-label={`Ampliar ${alt.toLowerCase()}`} onClick={() => setOpen(true)}
+        style={{ display: 'block', maxWidth: '100%', padding: 0, border: 0, background: 'transparent', cursor: 'zoom-in' }}>
+        <img src={src} alt={alt} style={style} onError={onError} />
+      </button>
+      {open && createPortal(
+        <dialog ref={dialog} aria-label={alt} onClose={() => setOpen(false)}
+          onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}
+          style={{ width: '100vw', height: '100dvh', maxWidth: 'none', maxHeight: 'none', margin: 0,
+            padding: 0, border: 0, background: 'rgba(8, 12, 20, 0.92)' }}>
+          <button type="button" aria-label="Cerrar imagen" autoFocus onClick={() => dialog.current?.close()}
+            style={{ position: 'absolute', top: '16px', right: '16px', display: 'grid', placeItems: 'center',
+              width: '44px', height: '44px', border: 0, borderRadius: '50%', background: '#252a34', color: '#fff', cursor: 'pointer' }}>
+            <X size={23} />
+          </button>
+          <div style={{ position: 'absolute', inset: '68px 16px 24px', display: 'grid', placeItems: 'center', pointerEvents: 'none' }}>
+            <img src={src} alt={alt} style={{ maxWidth: '100%', maxHeight: '100%', minHeight: 0, objectFit: 'contain', pointerEvents: 'auto' }} />
+          </div>
+        </dialog>,
+        document.body
+      )}
+    </>
+  );
 }
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🙌'];
@@ -91,6 +125,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
   };
 
   const templateData = parseTemplateContent(message.content);
+  const location = /^📍 (Ubicación compartida|Ubicación en tiempo real): (https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?)$/.exec(message.content || '');
   const provider = message.whatsapp_provider || conversation?.whatsapp_provider;
   const canReact = onReact && provider === 'evolution' && message.whatsapp_message_id && message.status !== 'failed';
   const canReply = onReply && provider === 'evolution' && message.type === 'text'
@@ -165,7 +200,18 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
           minWidth: templateData ? '200px' : undefined,
         }}>
 
-          {message.type === 'sticker' ? (
+          {location ? (
+            <div style={{ padding: '5px 0', minWidth: '165px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 600, fontSize: '14px' }}>
+                <MapPin size={18} color={colors.green} /> {location[1]}
+              </div>
+              <a href={location[2]} target="_blank" rel="noopener noreferrer"
+                style={{ display: 'inline-block', marginTop: '6px', color: colors.textPrimary, fontSize: '13px' }}>
+                Abrir en Google Maps
+              </a>
+              <div style={{ color: colors.textSecondary, textAlign: 'right', marginTop: '4px', fontSize: '11px' }}>{time}</div>
+            </div>
+          ) : message.type === 'sticker' ? (
             message.media_id && !mediaFailed
               ? <img src={mediaUrl(message.media_id)} alt="Sticker de WhatsApp" loading="lazy"
                   onError={() => setMediaFailed(true)} style={{ display:'block', width:'128px', height:'128px', objectFit:'contain' }} />
@@ -178,11 +224,10 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
                   Esta imagen antigua ya no está disponible.
                 </div>
               ) : (
-                <img
+                <ChatImage
                   src={mediaUrl(message.media_id)}
-                  alt="Imagen enviada por WhatsApp"
+                  alt="Imagen de WhatsApp"
                   style={{ maxWidth: '240px', maxHeight: '280px', borderRadius: '8px', display: 'block', cursor: 'pointer', objectFit: 'cover' }}
-                  onClick={() => window.open(mediaUrl(message.media_id), '_blank')}
                   onError={() => setMediaFailed(true)}
                 />
               )}
@@ -248,13 +293,12 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
           ) : message.type === 'image' ? (
             /* ── Comprobante de pago ── */
             <div style={{ padding: '4px 4px 0' }}>
-              {message.media_id && (
-                <img
+              {message.media_id && !mediaFailed && (
+                <ChatImage
                   src={mediaUrl(message.media_id)}
                   alt="Comprobante de pago"
                   style={{ maxWidth: '240px', maxHeight: '280px', borderRadius: '8px 8px 0 0', display: 'block', cursor: 'pointer', objectFit: 'cover', width: '100%' }}
-                  onClick={() => window.open(mediaUrl(message.media_id), '_blank')}
-                  onError={e => { e.target.style.display='none'; }}
+                  onError={() => setMediaFailed(true)}
                 />
               )}
               <div style={{

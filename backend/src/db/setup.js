@@ -2136,6 +2136,8 @@ async function setupDatabase() {
     await ensureBroadcastEvolutionClaims(client);
     await ensureCustomerStatisticsSchema(client);
     await ensureWarehouseSalesSchema(client);
+    const recoveredLocations = await client.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'recover-evolution-live-locations.sql'), 'utf8'));
+    if (recoveredLocations.rowCount) console.log(`[Evolution] Ubicaciones en tiempo real recuperadas: ${recoveredLocations.rowCount}`);
     console.log('✅ DB PostgreSQL multi-tenant configurada');
   } finally {
     client.release();
