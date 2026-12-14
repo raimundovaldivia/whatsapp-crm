@@ -375,8 +375,8 @@ export default function App() {
     } catch (err) { console.error(err); }
   }, [isMobile]);
 
-  const handleSendMessage = useCallback(async (convId, text) => {
-    const msg = await conversationsAPI.sendMessage(convId, text);
+  const handleSendMessage = useCallback(async (convId, text, replyToMessageId) => {
+    const msg = await conversationsAPI.sendMessage(convId, text, replyToMessageId);
     seenMessageIds.current.add(msg.id);
     setMessages(prev => {
       const existing = prev[convId] || [];
