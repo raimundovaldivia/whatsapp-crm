@@ -6,14 +6,17 @@ const CAMPAIGN_ZONE = 'La Serena y Coquimbo';
 function parse(value) {
   if (!['La Serena', CAMPAIGN_ZONE].includes(value?.city)
     || !Number.isSafeInteger(value.fee) || value.fee < 0
-    || !Number.isSafeInteger(value.free_from_units) || value.free_from_units < 2) return null;
-  return { city: value.city, fee: value.fee, free_from_units: value.free_from_units };
+    || !Number.isSafeInteger(value.free_from_units) || value.free_from_units < 2
+    || (value.max_units != null && (!Number.isSafeInteger(value.max_units) || value.max_units < value.free_from_units))) return null;
+  return { city: value.city, fee: value.fee, free_from_units: value.free_from_units,
+    ...(value.max_units == null ? {} : { max_units: value.max_units }) };
 }
 
 function terms(rule) {
   return 'En ' + rule.city + ', dentro de cobertura, el despacho de esta campaña cuesta $' + rule.fee.toLocaleString('es-CL')
     + ' por pedido y es gratis desde ' + rule.free_from_units
-    + ' bandejas con precio de esta campaña. Se pueden combinar calibres y colores de la campaña. En otros sectores rige la tarifa habitual.';
+    + ' bandejas con precio de esta campaña. Se pueden combinar calibres y colores de la campaña. En otros sectores rige la tarifa habitual.'
+    + (rule.max_units == null ? '' : ' Máximo de ' + rule.max_units + ' bandejas en total por cliente, sumando calibres y colores.');
 }
 
 function guidance(promotion) {

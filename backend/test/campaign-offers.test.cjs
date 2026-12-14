@@ -277,3 +277,57 @@ test('la oferta con tope para un solo producto se aplica hasta el límite y el r
   assert.deepEqual(quote.items.map(item => [item.quantity, item.price]), [[2, 7300], [1, 9000]]);
   assert.equal(priceItems(quote.items, [product], promotion).total, 23600);
 });
+
+test('el límite compartido suma XL, L y M y descuenta compras previas del cliente', async () => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const store = require('../src/services/campaign-offers-store');
+  const shipping = require('../src/services/campaign-shipping');
+  const { priceItems } = require('../src/services/order-pricing');
+  const db = new PGlite();
+  const rule = { city: 'La Serena y Coquimbo', fee: 1500, free_from_units: 2, max_units: 3 };
+  const products = [
+    { id: '1', title: 'Huevos XL blancos · Bandeja de 30', price: 9000 },
+    { id: '2', title: 'Huevos L blancos · Bandeja de 30', price: 8000 },
+    { id: '3', title: 'Huevos M cafés · Bandeja de 30', price: 7000 },
+  ];
+  const prices = [7000, 6000, 5000];
+  const snapshot = products.map(({ id }, index) => ({
+    id: Number(id) + 10, product_id: id, offer_price: prices[index], message_id: 120,
+    scope: { shipping: rule, cap_units: 3 }, status: 'sent', expires_at: '2099-12-20',
+  }));
+  try {
+    await db.exec(`CREATE TABLE orders(id BIGINT PRIMARY KEY, organization_id INT, status TEXT, items JSONB);
+      CREATE TABLE products(id INT PRIMARY KEY, organization_id INT, title TEXT);
+      CREATE TABLE messages(id INT PRIMARY KEY, conversation_id INT, direction TEXT, content TEXT);
+      CREATE TABLE campaign_offers(id INT PRIMARY KEY, organization_id INT, conversation_id INT, message_id INT, product_id TEXT,
+        offer_price INT, scope JSONB, status TEXT, expires_at TIMESTAMPTZ, sent_at TIMESTAMPTZ, created_at TIMESTAMPTZ,
+        redeemed_order_id BIGINT, redeemed_at TIMESTAMPTZ);`);
+    for (const offer of snapshot) {
+      await db.query(`INSERT INTO campaign_offers(id, organization_id, conversation_id, message_id, product_id,
+        offer_price, scope, status, expires_at, sent_at, created_at) VALUES ($1,7,8,$2,$3,$4,$5,$6,$7,NOW(),NOW())`,
+      [offer.id, offer.message_id, offer.product_id, offer.offer_price, JSON.stringify(offer.scope), offer.status, offer.expires_at]);
+    }
+    const promotion = offers.toPromotionContextMany(snapshot, now);
+    const price = quantities => priceItems(quantities.flatMap((quantity, i) =>
+      quantity ? [{ title: products[i].title, quantity }] : []), products, promotion);
+    assert.deepEqual(shipping.parse(rule), rule);
+    assert.equal(shipping.parse({ ...rule, max_units: 1 }), null);
+    assert.match(shipping.guidance(promotion), /Máximo de 3 bandejas en total/);
+    const pair = shipping.apply(price([1, 0, 1]), promotion, 'Coquimbo', 'La Serena y Coquimbo');
+    assert.deepEqual([pair.productsTotal, pair.deliveryFee, pair.total], [12000, 0, 12000]);
+    const single = shipping.apply(price([0, 1, 0]), promotion, 'La Serena', 'La Serena y Coquimbo');
+    assert.deepEqual([single.productsTotal, single.deliveryFee, single.total], [6000, 1500, 7500]);
+    assert.equal(await store.campaignLimitIssue(db, 7, 8, snapshot, price([1, 1, 1]).items), null);
+    assert.match(await store.campaignLimitIssue(db, 7, 8, snapshot, price([2, 1, 1]).items), /hasta 3 bandejas/);
+    assert.match(await store.campaignLimitIssue(db, 7, 8, snapshot, price([4, 0, 0]).items), /hasta 3 bandejas/);
+
+    await db.query("INSERT INTO orders VALUES (200,7,'nuevo',$1)", [JSON.stringify(price([2, 0, 0]).items)]);
+    await store.redeemGroups(db, 7, 8, 200, price([2, 0, 0]).items);
+    assert.equal(await store.campaignLimitIssue(db, 7, 8, snapshot, price([0, 1, 0]).items), null);
+    assert.match(await store.campaignLimitIssue(db, 7, 8, snapshot, price([0, 1, 1]).items), /Te quedan 1 bandeja/);
+    await assert.rejects(store.redeemGroups(db, 7, 8, 201, price([0, 1, 1]).items), { code: 'CAMPAIGN_TRAY_LIMIT' });
+    assert.equal((await db.query("SELECT status FROM campaign_offers WHERE id = 12")).rows[0].status, 'sent');
+    await db.exec("UPDATE orders SET status = 'cancelled' WHERE id = 200");
+    assert.equal(await store.campaignLimitIssue(db, 7, 8, snapshot, price([0, 1, 1]).items), null);
+  } finally { await db.close(); }
+});
