@@ -115,10 +115,14 @@ function campaignMenu(offers, history) {
     offerIdsByMessage.get(id).push(offer);
   }
   const sent = history.findLast(message => message.direction === 'outbound' && offerIdsByMessage.has(String(message.id)));
-  if (!sent) return [];
-  const candidates = offerIdsByMessage.get(String(sent.id));
+  const latestOffer = offers.filter(offer => offer.campaign_message_content)
+    .reduce((latest, offer) => !latest || Number(offer.message_id) > Number(latest.message_id) ? offer : latest, null);
+  const source = latestOffer && (!sent || Number(latestOffer.message_id) > Number(sent.id))
+    ? { id: latestOffer.message_id, content: latestOffer.campaign_message_content } : sent;
+  if (!source) return [];
+  const candidates = offerIdsByMessage.get(String(source.id));
   const menu = [];
-  for (const line of String(sent.content ?? '').split('\n')) {
+  for (const line of String(source.content ?? '').split('\n')) {
     const option = /^\s*(?:\*\*)?([1-9]\d?)\s*[).:\uFE0F\u20E3]\s*(.*)$/.exec(line);
     if (!option) continue;
     const heading = normalize(option[2]);
