@@ -24,7 +24,7 @@ async function getRouteFirstPurchases(pool, orgId, routes, routeStops, orderKey)
       const id = Number(stop.id);
       const botId = stop.source === 'bot' && Number.isInteger(id) && id > 0 && id <= 2147483647 ? id : null;
       stops.push({ route_id: route.id, source: stop.source, order_id: String(stop.id), bot_id: botId, phone: normalizePhone(stop.phone) });
-      if (!summaries.has(route.id)) summaries.set(route.id, { count: 0, unverified: 0 });
+      if (!summaries.has(route.id)) summaries.set(route.id, { count: 0, unverified: 0, stopKeys: [] });
     }
   }
   if (!stops.length) return summaries;
@@ -60,7 +60,8 @@ async function getRouteFirstPurchases(pool, orgId, routes, routeStops, orderKey)
              OR s.crm_status = 'entregado' OR s.delivered_at IS NOT NULL)
         AND ${normalizedPhone('s.customer_phone')} IN (SELECT phone FROM route_orders)
     )
-    SELECT r.route_id, r.phone, (r.created_at IS NOT NULL AND LENGTH(COALESCE(r.phone, '')) >= 8) AS verified,
+    SELECT r.route_id, r.source, r.order_id, r.phone,
+           (r.created_at IS NOT NULL AND LENGTH(COALESCE(r.phone, '')) >= 8) AS verified,
            EXISTS (
              SELECT 1 FROM purchase_history h
              WHERE h.phone = r.phone AND h.created_at < r.created_at
@@ -81,7 +82,10 @@ async function getRouteFirstPurchases(pool, orgId, routes, routeStops, orderKey)
     const customer = `${row.route_id}:${row.phone}`;
     if (classified.has(customer)) continue;
     classified.add(customer);
-    if (!row.has_prior_purchase) summary.count++;
+    if (!row.has_prior_purchase) {
+      summary.count++;
+      summary.stopKeys.push(orderKey({ source: row.source, id: row.order_id }));
+    }
   }
   return summaries;
 }
