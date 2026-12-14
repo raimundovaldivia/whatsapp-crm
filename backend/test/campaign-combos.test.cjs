@@ -148,6 +148,11 @@ test('Tamara: aplica $18.000 al pedido de dos bandejas L café y conserva las op
   assert.match(menu.response, /1\. Combo queso y L[^\n]*\n2\. Combo dos bandejas L/);
   assert.equal(turn('1', { offerMenu: menu.offerMenu }).state.id, cheese.id);
   assert.equal(turn('2').state.id, pair.id);
+  const afterMoreMessages = turn('¿Cuáles combos tienen?', {
+    history: [],
+    offers: [pair, cheese].map(offer => ({ ...offer, campaign_message_content: history[0].content })),
+  });
+  assert.deepEqual(afterMoreMessages.offerMenu, [cheese.id, pair.id]);
   const onlyPair = turn('1', { offers: [pair], offerMenu: menu.offerMenu });
   assert.match(onlyPair.response, /2\. Combo dos bandejas L/);
   assert.equal(onlyPair.state, undefined);
