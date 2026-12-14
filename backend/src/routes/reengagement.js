@@ -3006,7 +3006,10 @@ async function sendBulk(req, res) {
           return res.status(429).json({ rateLimited: true, retryAfterSeconds: permit.retryAfterSeconds, outsideSendWindow: Boolean(permit.outsideSendWindow), error: permit.outsideSendWindow ? 'Fuera del horario de envío: 08:00 a 22:30, hora de Chile' : 'Pausa entre mensajes directos' });
         }
         nextSendDelaySeconds = permit.nextSendDelaySeconds;
-        if (pacing.manualReplies === true && campaignId) {
+        // Diva handles structured combo selections and applies their campaign price.
+        const hasCombo = require('../services/campaign-offers').offerListFrom(item)
+          .some(offer => require('../services/campaign-combos').groupsOf(offer)?.length);
+        if (pacing.manualReplies === true && campaignId && !hasCombo) {
           const recipient = await db.upsertConversation(req.orgId, item.phone, item.contactName || 'Cliente', sendingChannelId);
           const paused = await db.setAgentMode(recipient.id, 'human', { holdForCampaign: true });
           if (!paused) throw new Error('No se pudo reservar el chat para atención personal');
