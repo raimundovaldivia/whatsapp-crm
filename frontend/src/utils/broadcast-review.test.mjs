@@ -98,7 +98,7 @@ test('100 selected recipients are accounted for and exclusions group by stable r
 });
 
 test('agrupa colores por calibre, presentación y cantidad, y conserva las opciones individuales', async () => {
-  const { groupedEggOffers, duplicateOfferProducts } = await import('./broadcast-drafts.mjs');
+  const { groupedEggOffers, offersConflict } = await import('./broadcast-drafts.mjs');
   const products = [
     { id: '1', title: 'Huevos XL blancos · Bandeja de 30' },
     { id: '2', title: 'Huevos XL cafés · Bandeja de 30' },
@@ -113,9 +113,26 @@ test('agrupa colores por calibre, presentación y cantidad, y conserva las opcio
     { title: 'Bandeja XL de 30 · Todos los colores', ids: ['1', '2', '3'] },
     { title: 'Caja XL de 120 · Todos los colores', ids: ['4', '5', '6'] },
   ]);
-  assert.deepEqual(duplicateOfferProducts({ item: { offers: [
+  assert.equal(offersConflict(
     { product_id: '4', scope: { product_ids: ['4', '5', '6'], cap_units: 2 } }, { product_id: '5' },
-  ] } }), ['5']);
+  ), true);
+});
+
+test('permite el mismo producto en combos de nombres distintos en el editor y la revisión', async () => {
+  const { applyOfferToAll, excludedOfferProductIds, offerReady, offerKey, offersConflict } = await import('./broadcast-drafts.mjs');
+  const combo = (name, extra) => ({ product_id: '1', scope: { combo_name: name, combo_groups: [
+    { product_ids: ['1'] }, { product_ids: [extra] },
+  ] } });
+  const cheese = combo('XL con queso', '2');
+  const olives = combo('XL con aceitunas', '3');
+  assert.deepEqual(excludedOfferProductIds(olives, [cheese]), []);
+  assert.deepEqual(excludedOfferProductIds({ product_id: '1' }, [cheese]), ['1', '2']);
+  assert.equal(offersConflict(cheese, combo('XL CON QUESÓ!', '3')), true);
+  const plan = { entries: [{ item: { phone: '56911111111', offers: [cheese] } }] };
+  const [entry] = applyOfferToAll(plan, olives).entries;
+  assert.deepEqual(entry.item.offers.map(offer => offer.scope.combo_name), ['XL con queso', 'XL con aceitunas']);
+  entry.offerChecks = entry.item.offers.map(offer => ({ ok: true, key: offerKey(offer) }));
+  assert.equal(offerReady(entry), true);
 });
 
 

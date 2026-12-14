@@ -1441,31 +1441,14 @@ REGLAS ABSOLUTAS:
       escalationReason: priorityHandoff.reason };
   }
 
-  if (promotionsEnabled && !isEmpresa && !activeOrder && deliveryEnabled && customerPrices?.trialEligible
-      && personalOfferPaymentMode === 'cod' && !promotionContext?.active
-      && ['exploring', 'interested', 'collecting_order'].includes(currentState)
-      && (await db.getSetting(orgId, 'bot_sales_enabled')) !== 'false') {
-    const trial = await require('./ad-trial-offer').turn(getPool(), {
-      orgId, conversationId, phone: conversation.phone_number, message: userMessage, history, prices: customerPrices,
-    });
-    orderCtx.adTrialOffer = trial.offer;
-    if (trial.offer) {
-      const offer = trial.offer;
-      orderCtx.storeContext += `\n\nOferta de prueba activa por única vez para bandejas ${offer.grade}. Una por $${offer.unit_price}, dos por $${offer.pair_price}, con despacho gratis dentro de cobertura. Si el cliente la toma, conserva calibre y cantidad y pide solo el dato que falte. El total se calcula en el pedido. Más de dos bandejas se cotizan al precio habitual.`;
-    }
-    if (trial.response) {
-      const state = currentState === 'collecting_order' ? currentState : 'interested';
-      await db.updatePipelineState(conversationId, state, orderDraft);
-      return { response: trial.response, promptVersion: trial.promptVersion, agentType: 'sales', newState: state };
-    }
-  }
-
   if (!activeOrder && !['confirmed', 'awaiting_payment', 'opted_out'].includes(currentState)
-      && (sentCampaignCombos.length || orderDraft?.campaign_combo)) {
+      && (sentCampaignCombos.length || orderDraft?.campaign_combo || orderDraft?.campaign_combo_menu?.length)) {
     const previous = orderDraft?.campaign_combo;
     const comboTurn = campaignCombos.turn({
       offers: sentCampaignCombos, previous, products, message: userMessage,
-      affirmative: currentState === 'template_sent' && !sentCampaignOffers.length && sentCampaignCombos.length === 1
+      offerMenu: orderDraft?.campaign_combo_menu,
+      campaignReply: isTemplateReply && !sentCampaignOffers.length,
+      affirmative: currentState === 'template_sent' && !sentCampaignOffers.length && sentCampaignCombos.length > 0
         && (promotions.isBareAffirmative(userMessage)
           || /\b(?:quiero|me interesa|dame|llevo)\s+(?:la|esa|esta)\s+(?:promo(?:ci[oó]n)?|oferta)\b/iu.test(userMessage)),
     });
@@ -1477,6 +1460,7 @@ REGLAS ABSOLUTAS:
       if (comboTurn.state || comboTurn.clear) {
         const nextDraft = { ...orderDraft };
         delete nextDraft._reviewed_order;
+        delete nextDraft.campaign_combo_menu;
         if (previous?.complete && (comboTurn.clear || comboTurn.state)) {
           nextDraft.items = campaignCombos.withoutItems(nextDraft.items, previous.items);
         }
@@ -1498,7 +1482,34 @@ REGLAS ABSOLUTAS:
         }
         return { response: comboTurn.response, agentType: 'orders', newState: nextState };
       }
+      if (comboTurn.offerMenu) {
+        const nextState = isTemplateReply ? 'interested' : currentState;
+        const nextDraft = { ...orderDraft };
+        if (comboTurn.offerMenu.length) nextDraft.campaign_combo_menu = comboTurn.offerMenu;
+        else delete nextDraft.campaign_combo_menu;
+        await db.updatePipelineState(conversationId, nextState, nextDraft);
+        return { response: comboTurn.response, agentType: 'sales', newState: nextState };
+      }
       return { response: comboTurn.response, agentType: 'sales', newState: currentState };
+    }
+  }
+
+  if (promotionsEnabled && !isEmpresa && !activeOrder && deliveryEnabled && customerPrices?.trialEligible
+      && personalOfferPaymentMode === 'cod' && !promotionContext?.active
+      && ['exploring', 'interested', 'collecting_order'].includes(currentState)
+      && (await db.getSetting(orgId, 'bot_sales_enabled')) !== 'false') {
+    const trial = await require('./ad-trial-offer').turn(getPool(), {
+      orgId, conversationId, phone: conversation.phone_number, message: userMessage, history, prices: customerPrices,
+    });
+    orderCtx.adTrialOffer = trial.offer;
+    if (trial.offer) {
+      const offer = trial.offer;
+      orderCtx.storeContext += `\n\nOferta de prueba activa por única vez para bandejas ${offer.grade}. Una por $${offer.unit_price}, dos por $${offer.pair_price}, con despacho gratis dentro de cobertura. Si el cliente la toma, conserva calibre y cantidad y pide solo el dato que falte. El total se calcula en el pedido. Más de dos bandejas se cotizan al precio habitual.`;
+    }
+    if (trial.response) {
+      const state = currentState === 'collecting_order' ? currentState : 'interested';
+      await db.updatePipelineState(conversationId, state, orderDraft);
+      return { response: trial.response, promptVersion: trial.promptVersion, agentType: 'sales', newState: state };
     }
   }
 

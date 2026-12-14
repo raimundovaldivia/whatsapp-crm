@@ -54,8 +54,12 @@ export function offerProductsForAudience(products, audience) {
   return products.filter(product => (product.is_business === true) === (audience === 'empresa'));
 }
 
+const isComboOffer = offer => Array.isArray(offer.scope?.combo_groups);
+const comboNameKey = offer => String(offer.scope?.combo_name ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
 export function offerProductIds(offer) {
-  if (Array.isArray(offer.scope?.combo_groups)) {
+  if (isComboOffer(offer)) {
     return [...new Set(offer.scope.combo_groups.flatMap(group => group.product_ids))];
   }
   return offer.scope?.product_ids ?? (offer.product_id ? [String(offer.product_id)] : []);
@@ -147,10 +151,17 @@ export function editReviewedEntry(plan, index, message) {
   } : entry) };
 }
 
-// Dos ofertas del mismo producto para un destinatario no se pueden autorizar.
-export function duplicateOfferProducts(entry) {
-  const ids = offersList(entry).flatMap(offerProductIds);
-  return ids.filter((id, i) => id !== '' && ids.indexOf(id) !== i);
+export function excludedOfferProductIds(offer, otherOffers) {
+  return otherOffers.filter(other => !isComboOffer(offer) || !isComboOffer(other)).flatMap(offerProductIds);
+}
+
+export function offersConflict(offer, other) {
+  if (isComboOffer(offer) && isComboOffer(other)) {
+    const name = comboNameKey(offer);
+    return name !== '' && name === comboNameKey(other);
+  }
+  const ids = offerProductIds(other);
+  return offerProductIds(offer).some(id => ids.includes(id));
 }
 
 // Una oferta solo está lista si cada una fue validada tal como está escrita ahora.
@@ -158,7 +169,7 @@ export function offerReady(entry) {
   const offers = offersList(entry);
   if (entry.requireOffer && !offers.length) return false;
   if (!offers.length) return true;
-  if (duplicateOfferProducts(entry).length) return false;
+  if (offers.some((offer, index) => offers.slice(index + 1).some(other => offersConflict(offer, other)))) return false;
   const checks = entry.offerChecks || [];
   return offers.every((offer, i) => checks[i]?.ok === true && checks[i].key === offerKey(offer));
 }
@@ -195,12 +206,11 @@ export function setEntryOfferChecks(plan, index, results, snapshot) {
     })) } : entry) };
 }
 
-// Pone la oferta en cada destinatario, reemplazando la del mismo producto si ya existía.
+// Reemplaza las ofertas incompatibles cada vez que se aplica una oferta a todo el público.
 export function applyOfferToAll(plan, fields, matchesAudience = () => true) {
-  const productIds = offerProductIds(fields);
   return { ...plan, entries: plan.entries.map(entry => {
     if (!matchesAudience(entry.contact)) return entry;
-    const others = offersList(entry).filter(o => !offerProductIds(o).some(id => productIds.includes(id)));
+    const others = offersList(entry).filter(offer => !offersConflict(offer, fields));
     const offers = [...others, { ...fields, recipients: [entry.item.phone] }];
     return { ...entry, item: { ...entry.item, offers }, offerChecks: [] };
   }) };

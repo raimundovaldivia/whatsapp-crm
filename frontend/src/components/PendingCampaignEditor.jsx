@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../utils/api.js';
-import { MAX_OFFERS_PER_RECIPIENT, offerProductIds } from '../utils/broadcast-drafts.mjs';
+import { MAX_OFFERS_PER_RECIPIENT, excludedOfferProductIds } from '../utils/broadcast-drafts.mjs';
 
 export default function PendingCampaignEditor({ campaignId, colors, onClose, onSaved, OfferFields, products,
   offersLoading, offersError, onRetryProducts, canEditOffers, initialInstruction }) {
@@ -199,7 +199,7 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
           {offers.map((offer, position) => (
             <div key={position} style={{ display: 'grid', gap: 6, padding: 8, border: `1px solid ${colors.border}`, borderRadius: 6 }}>
               <OfferFields offer={offer} number={position + 1} products={products}
-                excludedProducts={offers.filter((_, index) => index !== position).flatMap(offerProductIds)}
+                excludedProducts={excludedOfferProductIds(offer, offers.filter((_, index) => index !== position))}
                 disabled={busy || offersLoading || Boolean(offersError)}
                 onChange={patch => editSelected({ offers: offers.map((item, index) => index === position ? { ...item, ...patch } : item) })} />
               <label><input type="checkbox" checked={offer.margin_confirmed === true} disabled={busy}

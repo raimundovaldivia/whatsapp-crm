@@ -116,7 +116,9 @@ async function savePendingMessages({ pool, orgId, campaignId, userId, edits, get
         if (campaign.pacing_settings?.purpose === 'repurchase' && offers.length) {
           throw httpError('Los recordatorios de recompra se guardan sin ofertas vinculadas.', 400);
         }
-        if (offerRules.duplicateOfferProducts(offers)) throw httpError('Hay productos repetidos en una oferta.', 400);
+        if (offerRules.hasOfferConflicts(offers)) {
+          throw httpError('Usa nombres distintos para los combos y evita repetir productos con oferta individual.', 400);
+        }
         if (offers.length) {
           catalog ??= (await getProducts(orgId, true)).map(product => ({
             product_id: String(product.id), title: product.title, available: !product.deprecated_at,

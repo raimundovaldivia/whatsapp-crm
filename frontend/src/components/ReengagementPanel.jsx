@@ -16,7 +16,7 @@ import { api, reengagementAPI } from '../utils/api.js';
 import { evolutionInstruction, recommendedEvolutionInstruction, EVOLUTION_INSTRUCTIONS } from '../utils/evolution-instructions.mjs';
 import { useTheme } from '../theme.js';
 import { matchesPurchaseAge, selectedAudience, purchaseAgeLabel, limitToMostRecent } from '../utils/broadcast-audience.mjs';
-import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, draftReady, approvableDraftIndices, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, duplicateOfferProducts, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
+import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, draftReady, approvableDraftIndices, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, excludedOfferProductIds, offersConflict, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
 import { crmOrderLabel } from '../utils/order-reference.js';
 import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel, selectableFrequencyCustomers } from '../utils/purchase-frequency.mjs';
 import { fromChileInput, formatChile, toChileInput } from '../utils/social-schedule.mjs';
@@ -3542,7 +3542,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 <div key={index} className="campaign-offer-card">
                   <CampaignOfferFields offer={offer} number={index + 1} products={campaignOfferProducts}
                     disabled={offerProductsLoading}
-                    excludedProducts={campaignOffers.filter((_, k) => k !== index).flatMap(offerProductIds)}
+                    excludedProducts={excludedOfferProductIds(offer, campaignOffers.filter((_, k) => k !== index))}
                     onChange={updateOffer} />
                   <div className="campaign-offer-footer">
                     {productsInOffer.some(product => product.unit_cost == null || product.min_margin_pct == null) && (
@@ -4274,7 +4274,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 </> : <div style={{ whiteSpace: 'pre-wrap', backgroundColor: colors.bgCard, border: `1px solid ${colors.border}`, borderRadius: 10, padding: '12px 14px', color: colors.textPrimary, fontSize: 13, lineHeight: 1.55 }}>{entry.previewText || '(Template sin cuerpo de texto)'}</div>}
                 {reviewPlan.sendingProvider === 'evolution' && (() => {
                   const offers = offersList(entry);
-                  const duplicates = duplicateOfferProducts(entry);
+                  const conflicts = offers.map((offer, index) => offers.some((other, k) => k !== index && offersConflict(offer, other)));
                   const recipientProducts = offerProductsForAudience(offerProducts, entry.contact?.client_type === 'empresa' ? 'empresa' : 'natural');
                   return (
                   <div style={{ marginTop: 12, padding: 12, borderRadius: 10, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard }}>
@@ -4288,12 +4288,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     </div>}
                     {!offerProductsLoading && !offerProductsError && !recipientProducts.length && <div style={{ fontSize: 12 }}>No hay productos disponibles para este tipo de cliente.</div>}
                     {entry.requireOffer && !offers.length && <div style={{ fontSize: 12, color: colors.textSecondary }}>Completa las ofertas de este borrador recuperado antes de marcarlo revisado.</div>}
-                    {duplicates.length > 0 && <div style={{ fontSize: 12, color: colors.red || '#c0392b', marginBottom: 8 }}>Hay dos ofertas del mismo producto. Deja una por producto.</div>}
+                    {conflicts.some(Boolean) && <div style={{ fontSize: 12, color: colors.red || '#c0392b', marginBottom: 8 }}>Usa un nombre distinto para cada combo. Si un producto tiene oferta individual, debe quedar fuera de las demás ofertas.</div>}
                     {offers.length === 0 && <div style={{ fontSize: 12, color: colors.textSecondary }}>Sin oferta para este destinatario.</div>}
                     {offers.map((offer, k) => {
-                      const usedElsewhere = offers.filter((o, n) => n !== k).flatMap(offerProductIds);
+                      const usedElsewhere = excludedOfferProductIds(offer, offers.filter((_, n) => n !== k));
                       const check = offerCheckAt(entry, k);
-                      const ready = !!check?.ok && !offerProductIds(offer).some(id => duplicates.includes(id));
+                      const ready = !!check?.ok && !conflicts[k];
                       return (
                       <div key={k} style={{ marginTop: k ? 12 : 0, paddingTop: k ? 12 : 0, borderTop: k ? `1px solid ${colors.border}` : 'none' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>

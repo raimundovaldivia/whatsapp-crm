@@ -24,13 +24,46 @@ const offer = {
 };
 const takeTurn = (message, previous, overrides = {}) => combos.turn({ offers: [offer], products, message, previous, ...overrides });
 
+test('una XL puede pertenecer a dos combos y solo se aplica el precio del combo elegido', () => {
+  const makeCombo = (id, name, price, label, productId) => ({ ...offer, id, offer_price: price, scope: {
+    combo_name: name, combo_groups: [{ label: 'Huevos XL', quantity: 1, product_ids: ['51'] },
+      { label, quantity: 1, product_ids: [productId] }],
+  } });
+  const cheese = makeCombo('91', 'XL de campo', 13900, 'Queso', '71');
+  const olives = makeCombo('92', 'XL de la casa', 10900, 'Aceitunas', '61');
+  const offers = [cheese, olives];
+  assert.equal(rules.hasOfferConflicts(offers), false);
+  assert.equal(rules.hasOfferConflicts([cheese, { ...olives, scope: { ...olives.scope, combo_name: 'XL DE CÁMPO!' } }]), true);
+  assert.equal(rules.hasOfferConflicts([cheese, { product_id: '51' }]), true);
+  assert.equal(takeTurn('Quiero el de queso', null, { offers }).state.id, cheese.id);
+  assert.equal(takeTurn('Queso', null, { offers, campaignReply: true }).state.id, cheese.id);
+  assert.equal(takeTurn('Quiero XL de la casa', null, { offers }).state.id, olives.id);
+  const menu = takeTurn('Sí', null, { offers, affirmative: true });
+  assert.deepEqual(menu.offerMenu, ['91', '92']);
+  assert.match(menu.response, /2\. XL de la casa/);
+  assert.deepEqual(takeTurn('XL', null, { offers, offerMenu: menu.offerMenu }).offerMenu, menu.offerMenu);
+  assert.equal(takeTurn('mañana', null, { offers, offerMenu: menu.offerMenu }), null);
+  const picked = takeTurn('la opción 2', null, { offers: [olives, cheese], offerMenu: menu.offerMenu });
+  assert.equal(picked.state.id, olives.id);
+  assert.deepEqual(picked.items.map(item => item.product_id), ['51', '61']);
+  const expired = takeTurn('la opción 2', null, { offers: [cheese], offerMenu: menu.offerMenu });
+  assert.equal(expired.state, undefined);
+  assert.deepEqual(expired.offerMenu, ['91']);
+  const switched = takeTurn('mejor XL de campo', picked.state, { offers });
+  assert.equal(switched.state.id, cheese.id);
+  const priced = priceItems(picked.items, products, { campaignCombo: { offer: olives, choices: picked.state.choices } });
+  assert.equal(priced.total, 10900);
+  assert.equal(priced.items.filter(line => line.product_id === '51').reduce((n, line) => n + line.quantity, 0), 1);
+  assert.ok(priced.items.every(line => line.campaign_group_id === olives.id));
+});
+
 test('admite dos, tres, cuatro y más grupos, incluso reutilizando una categoría', () => {
   const original = offer.scope.combo_groups;
   for (const count of [2, 3, 4, 8]) {
     const groups = Array.from({ length: count }, (_, index) => original[index % original.length]);
     const changed = { ...offer, scope: { ...offer.scope, combo_groups: groups } };
     assert.equal(rules.validateOfferDraft(changed, { catalog: products }).ok, true);
-    assert.equal(rules.duplicateOfferProducts([changed]), false);
+    assert.equal(rules.hasOfferConflicts([changed]), false);
   }
   assert.equal(rules.validateOfferDraft({ ...offer, scope: { ...offer.scope, combo_groups: [original[0]] } }, { catalog: products }).ok, false);
   assert.equal(rules.validateOfferDraft(offer, { catalog: products.filter(p => p.id !== '72') }).ok, false);
