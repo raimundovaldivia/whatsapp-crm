@@ -268,14 +268,15 @@ test('la caja L de 180 se cotiza a $42.000 solo con la promoción y stock dispon
   assert.equal(noStock.specialPrices[box.id], undefined);
 });
 
-test('los cuatro anuncios comienzan con dos bandejas XL y conservan las ofertas anteriores', async () => {
+test('los anuncios de Meta comienzan con dos bandejas XL y conservan las ofertas anteriores', async () => {
   const { XL_OPENING_AD_IDS, openingReply, directPriceReply } = require('../src/services/diez-rios-box-ad');
   const box = { id: '3', sku: 'DR-EGG-BOX-XL-120', title: 'Caja de 120 huevos XL', priceMin: 39060 };
   const tray = { id: '4', sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', priceMin: 9990 };
   const xlTray = { id: '5', sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', priceMin: 11990 };
   const xlCoffee = { ...xlTray, id: '6', sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30' };
   const mTray = { id: '7', sku: 'DR-EGG-V2-M-30-MIXTO', title: 'Huevos M mixtos · Bandeja de 30', priceMin: 8990 };
-  assert.equal(XL_OPENING_AD_IDS.length, 4);
+  assert.equal(XL_OPENING_AD_IDS.length, 5);
+  assert.ok(XL_OPENING_AD_IDS.includes('120252515537390010'));
   for (const adId of XL_OPENING_AD_IDS) {
     const input = { ...incoming, ad: { ...ad, ad_id: adId }, products: [...products, box, tray, xlTray, xlCoffee, mTray] };
     const offer = await resolve(input);
