@@ -1446,7 +1446,7 @@ REGLAS ABSOLUTAS:
     const previous = orderDraft?.campaign_combo;
     const comboTurn = campaignCombos.turn({
       offers: sentCampaignCombos, previous, products, message: userMessage,
-      offerMenu: orderDraft?.campaign_combo_menu,
+      offerMenu: orderDraft?.campaign_combo_menu, history,
       campaignReply: isTemplateReply && !sentCampaignOffers.length,
       affirmative: currentState === 'template_sent' && !sentCampaignOffers.length && sentCampaignCombos.length > 0
         && (promotions.isBareAffirmative(userMessage)
@@ -1466,7 +1466,12 @@ REGLAS ABSOLUTAS:
         }
         if (comboTurn.clear) delete nextDraft.campaign_combo;
         else nextDraft.campaign_combo = { ...comboTurn.state, ...(comboTurn.items && { items: comboTurn.items }) };
-        if (comboTurn.items) nextDraft.items = [...(nextDraft.items || []), ...comboTurn.items];
+        if (comboTurn.items) {
+          const existingItems = comboTurn.explicitItems
+            ? campaignCombos.withoutItems(nextDraft.items, comboTurn.items)
+            : (nextDraft.items || []);
+          nextDraft.items = [...existingItems, ...comboTurn.items];
+        }
         const nextState = nextDraft.items?.length ? 'collecting_order' : 'interested';
         await db.updatePipelineState(conversationId, nextState, nextDraft);
         if (comboTurn.items) {
