@@ -190,7 +190,7 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001;
 let eggRepurchaseTimer;
 
-const { setupDatabase, ensureMessageReactionsColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema } = require('./db/setup');
+const { setupDatabase, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema } = require('./db/setup');
 
 require('./services/database-startup').prepareDatabase(setupDatabase, process.env, () =>
   ensureDispatchAddressColumns(require('./db/database').getPool())
@@ -207,6 +207,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureCustomerStatisticsSchema(pool);
   await ensureWarehouseSalesSchema(pool);
   await ensureMessageReactionsColumn(pool);
+  await ensureMessageReplyQuoteColumn(pool);
   // Producción omite el bootstrap general, pero necesita migrar el catálogo vigente.
   if (process.env.SKIP_DATABASE_SETUP === '1') {
     await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'egg-boxes-120.sql'), 'utf8'));

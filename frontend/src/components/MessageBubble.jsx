@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatTime } from '../utils/dates.js';
-import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus } from 'lucide-react';
+import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus, Reply } from 'lucide-react';
 import { useTheme } from '../theme.js';
 import { API_BASE, conversationsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
@@ -28,7 +28,7 @@ function parseTemplateContent(content) {
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🙌'];
 
-export default function MessageBubble({ message, conversation, onReact }) {
+export default function MessageBubble({ message, conversation, onReact, onReply }) {
   const { colors, isDark } = useTheme();
   const [mediaFailed, setMediaFailed] = useState(false);
   const [queueError, setQueueError] = useState('');
@@ -93,6 +93,8 @@ export default function MessageBubble({ message, conversation, onReact }) {
   const templateData = parseTemplateContent(message.content);
   const provider = message.whatsapp_provider || conversation?.whatsapp_provider;
   const canReact = onReact && provider === 'evolution' && message.whatsapp_message_id && message.status !== 'failed';
+  const canReply = onReply && provider === 'evolution' && message.type === 'text'
+    && message.whatsapp_message_id && message.status !== 'failed' && message.content?.trim();
   const businessPhone = message.business_phone_number || conversation?.whatsapp_channel_phone;
   const channelName = message.whatsapp_channel_name || conversation?.whatsapp_channel_name;
   const channelLabel = `${provider === 'evolution' ? 'Evolution' : provider === 'kapso' ? 'Kapso' : 'WhatsApp oficial'}${businessPhone ? ` · +${String(businessPhone).replace(/^\+/, '')}` : channelName ? ` · ${channelName}` : ''}`;
@@ -326,6 +328,12 @@ export default function MessageBubble({ message, conversation, onReact }) {
           ) : (
             /* ── Mensaje normal ── */
             <>
+              {message.reply_quote && (
+                <div style={{ borderLeft: `3px solid ${colors.green}`, background: colors.bgPanel, borderRadius: '5px', padding: '5px 8px', marginBottom: '5px', fontSize: '12px', overflowWrap: 'anywhere' }}>
+                  <strong>{message.reply_quote.direction === 'outbound' ? 'Equipo' : conversation?.contact_name || 'Cliente'}</strong>
+                  <div style={{ color: colors.textSecondary, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', whiteSpace: 'pre-wrap' }}>{message.reply_quote.content}</div>
+                </div>
+              )}
               <p style={{
                 fontSize: '14px', lineHeight: '1.5', whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word', margin: 0,
@@ -339,7 +347,7 @@ export default function MessageBubble({ message, conversation, onReact }) {
             </>
           )}
         </div>
-        {(canReact || ownReaction || customerReaction) && (
+        {(canReply || canReact || ownReaction || customerReaction) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
             {customerReaction && (
               <span role="img" title="Reacción del cliente" aria-label={`Cliente: ${customerReaction}`} style={{ padding: '1px 5px', borderRadius: '10px', background: colors.bgPanel }}>
@@ -350,6 +358,15 @@ export default function MessageBubble({ message, conversation, onReact }) {
               <span role="img" title="Nuestra reacción" aria-label={`Nuestra reacción: ${ownReaction}`} style={{ padding: '1px 5px', borderRadius: '10px', background: colors.bgAccent }}>
                 {ownReaction}
               </span>
+            )}
+            {canReply && (
+              <button
+                type="button" title="Responder" aria-label="Responder"
+                onClick={() => onReply(message)}
+                style={{ display: 'grid', placeItems: 'center', width: '28px', height: '28px', border: 0, borderRadius: '6px', color: colors.textSecondary, background: 'transparent', cursor: 'pointer' }}
+              >
+                <Reply size={16} />
+              </button>
             )}
             {canReact && (
               <button

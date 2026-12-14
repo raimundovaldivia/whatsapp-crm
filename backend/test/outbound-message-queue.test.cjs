@@ -5,6 +5,7 @@ const path = require('node:path');
 const { PGlite } = require('@electric-sql/pglite');
 const { load, handler, response, noop } = require('./helpers.cjs');
 const policy = require('../src/services/outbound-policy');
+const { ensureMessageReplyQuoteColumn } = require('../src/db/setup');
 const NIGHT = new Date('2026-10-24T03:50:00Z');
 const MORNING = new Date('2026-10-24T11:30:00Z');
 
@@ -22,6 +23,7 @@ async function fixture(t) {
     INSERT INTO users VALUES(1,1,'owner',NULL),(2,2,'owner',NULL),(3,1,'repartidor',NULL);`);
   const migration = fs.readFileSync(path.join(__dirname,'../src/db/outbound-message-queue.sql'),'utf8');
   await pg.exec(migration); await pg.exec(migration);
+  await ensureMessageReplyQuoteColumn(pg);
   let available = Promise.resolve();
   const connect = async () => {
     const previous = available; let release;
@@ -90,6 +92,24 @@ test('worker sends once, persists provider receipt on same message, preserves te
   assert.equal(f.sends.length,1); assert.equal(f.sends[0][0],'56911111111');
   const rows=await f.messages(); assert.equal(rows.length,1);assert.equal(rows[0].id,m.id);
   assert.equal(rows[0].outbound_queue.state,'sent');assert.equal(rows[0].whatsapp_message_id,'wa-1');
+});
+
+test('keeps Evolution quotes distinct and sends the queued text as a quoted reply', async t => {
+  const f = await fixture(t);
+  const quote = { messageId: 'original-wa-id', direction: 'inbound', content: 'Está ok' };
+  const options = { sendingProvider: 'evolution', replyQuote: quote };
+  const quoted = await f.enqueue(options);
+  assert.deepEqual(quoted.reply_quote, quote);
+  assert.equal((await f.enqueue(options)).id, quoted.id);
+  assert.notEqual((await f.enqueue()).id, quoted.id);
+
+  const config = { provider: 'evolution' };
+  await f.worker({ configForConversation: async () => config }).sendDue(1, quoted.id);
+  assert.equal(f.sends[0][3].botReply, false);
+  assert.deepEqual(f.sends[0][3].replyQuote, quote);
+  const [saved] = await f.messages();
+  assert.equal(saved.outbound_queue.state, 'sent');
+  assert.deepEqual(saved.reply_quote, quote);
 });
 
 test('a photo selected overnight is sent and recorded as an image at opening',async t=>{
