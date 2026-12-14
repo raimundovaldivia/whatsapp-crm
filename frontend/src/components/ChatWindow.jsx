@@ -406,6 +406,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [orderProductSearch, setOrderProductSearch] = useState('');
   const [showOrderPurchases, setShowOrderPurchases] = useState(false);
   const [orderItems, setOrderItems]           = useState({}); // { productId: quantity }
+  const [emptyOrderQuantityId, setEmptyOrderQuantityId] = useState(null);
   const [orderAddress, setOrderAddress]       = useState('');
   const [orderDetails, setOrderDetails] = useState(addressDetails);
   const [orderCity, setOrderCity]             = useState('');
@@ -1035,6 +1036,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     setReviewAccepted(false);
     setEditingOrderProduct(null);
     setOrderItems({});
+    setEmptyOrderQuantityId(null);
     setOrderProductSearch('');
     setShowOrderPurchases(false);
     setOrderAddress('');
@@ -1157,6 +1159,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     setOrderItems(prev => {
       const cur = prev[id] || 0;
       const next = Math.max(0, cur + delta);
+      if (!Number.isSafeInteger(next)) return prev;
       if (next === 0) { const n = {...prev}; delete n[id]; return n; }
       return { ...prev, [id]: next };
     });
@@ -2465,7 +2468,30 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                       <button type="button" aria-label={`Quitar una unidad de ${p.title}`} onClick={() => setQty(p.id, -1)} disabled={qty === 0}>
                         <Minus size={12} />
                       </button>
-                      <span style={{ minWidth:'20px', textAlign:'center', fontWeight:700, fontSize:'14px', color:qty>0?colors.green:colors.textMuted }}>{qty}</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        aria-label={`Cantidad de ${p.title}`}
+                        value={emptyOrderQuantityId === p.id ? '' : qty}
+                        onFocus={event => event.currentTarget.select()}
+                        onBlur={() => setEmptyOrderQuantityId(null)}
+                        onChange={event => {
+                          const value = event.target.value;
+                          if (value === '') {
+                            setEmptyOrderQuantityId(p.id);
+                          } else if (/^[0-9]+$/.test(value) && Number.isSafeInteger(Number(value))) {
+                            setEmptyOrderQuantityId(null);
+                            setQty(p.id, Number(value) - qty);
+                          }
+                        }}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                          }
+                        }}
+                        style={{ width:'48px', height:'28px', boxSizing:'border-box', padding:'0 3px', border:`1px solid ${colors.border}`, borderRadius:'6px', background:colors.bgInput, textAlign:'center', fontWeight:700, fontSize:'16px', color:qty>0?colors.green:colors.textMuted }}
+                      />
                       <button type="button" aria-label={`Agregar una unidad de ${p.title}`} onClick={() => setQty(p.id, +1)}>
                         <Plus size={12} />
                       </button>
