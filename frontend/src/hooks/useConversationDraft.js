@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 function createDraftStore(organizationId, userId) {
   const prefix = `crm:chat-draft:${organizationId}:${userId}:`;
   const timePrefix = `crm:chat-draft-edited:${organizationId}:${userId}:`;
+  const replyPrefix = `crm:chat-draft-reply:${organizationId}:${userId}:`;
+  const replies = new Map();
   const listeners = new Map();
   const orderListeners = new Set();
   const unsaved = new Map();
@@ -73,13 +75,41 @@ function createDraftStore(organizationId, userId) {
     notify(key);
   }
 
+  function readReply(id) {
+    const key = String(id);
+    if (!replies.has(key)) {
+      let reply = null;
+      try { reply = JSON.parse(localStorage.getItem(replyPrefix + key)); } catch { /* Storage unavailable. */ }
+      replies.set(key, reply);
+    }
+    return replies.get(key);
+  }
+
+  function updateReply(id, value) {
+    const key = String(id);
+    const current = readReply(id);
+    const next = typeof value === 'function' ? value(current) : value;
+    if (next === current) return;
+    replies.set(key, next);
+    try {
+      if (next) localStorage.setItem(replyPrefix + key, JSON.stringify(next));
+      else localStorage.removeItem(replyPrefix + key);
+    } catch { /* Keep the quote in this tab. */ }
+    notify(key);
+  }
+
   function onStorage(event) {
     if (event.storageArea !== localStorage) return;
     if (event.key === null) {
       unsaved.clear();
+      replies.clear();
       order = new Map();
       orderListeners.forEach(listener => listener());
       listeners.forEach((_, id) => notify(id));
+    } else if (event.key.startsWith(replyPrefix)) {
+      const id = event.key.slice(replyPrefix.length);
+      replies.delete(id);
+      notify(id);
     } else if (event.key.startsWith(prefix) || event.key.startsWith(timePrefix)) {
       const id = event.key.slice(event.key.lastIndexOf(':') + 1);
       unsaved.delete(id);
@@ -89,7 +119,7 @@ function createDraftStore(organizationId, userId) {
   }
 
   return {
-    read, update, onStorage,
+    read, update, readReply, updateReply, onStorage,
     getOrder: () => order,
     subscribeOrder(listener) {
       orderListeners.add(listener);
