@@ -399,9 +399,11 @@ test('instruction campaigns reject unapproved or changed texts, isolate tenants 
   try {
     await engine.exec(`CREATE TABLE broadcast_campaigns (id BIGINT PRIMARY KEY, organization_id INT, total_count INT,
       sending_provider TEXT, sending_channel_id INT, server_managed BOOLEAN DEFAULT FALSE, status TEXT DEFAULT 'processing',
-      pacing_settings JSONB, completed_at TIMESTAMPTZ);
-      CREATE TABLE broadcast_jobs (id SERIAL, campaign_id BIGINT, organization_id INT, position INT, item JSONB);
-      CREATE TABLE broadcast_campaign_recipients(campaign_id BIGINT);
+      pacing_settings JSONB, completed_at TIMESTAMPTZ, test_mode BOOLEAN DEFAULT FALSE);
+      CREATE TABLE broadcast_jobs (id SERIAL, campaign_id BIGINT, organization_id INT, position INT, item JSONB,
+        state TEXT DEFAULT 'pending', result JSONB);
+      CREATE TABLE broadcast_campaign_recipients(campaign_id BIGINT, organization_id INT, destination_phone TEXT,
+        original_phone TEXT, contact_name TEXT, template_name TEXT, result_status TEXT, error_message TEXT);
       INSERT INTO broadcast_campaigns(id,organization_id,total_count,sending_provider,sending_channel_id,pacing_settings)
       VALUES(1,7,1,'evolution',3,'{"generationMode":"instruction"}');`);
     const pool = { query: (...args) => engine.query(...args), connect: async () => ({ query: (...args) => engine.query(...args), release() {} }) };
@@ -431,6 +433,43 @@ test('instruction campaigns reject unapproved or changed texts, isolate tenants 
     assert.equal(campaign.pacing_settings.approval.fingerprint, approval.fingerprint);
     res = response(); await handler(router, 'post', '/campaigns/1/stop')(req, res);
     assert.equal(res.body.campaign.status, 'interrupted');
+
+    await engine.exec(`INSERT INTO broadcast_campaigns
+      (id, organization_id, total_count, sending_provider, sending_channel_id, pacing_settings, server_managed, status, test_mode)
+      VALUES
+        (2,7,2,'evolution',4,'{"generationMode":"instruction"}',FALSE,'processing',FALSE),
+        (3,7,1,'evolution',3,'{"generationMode":"instruction"}',FALSE,'processing',FALSE),
+        (4,8,1,'evolution',3,'{"generationMode":"instruction"}',TRUE,'processing',FALSE),
+        (5,7,1,'kapso',NULL,'{}',TRUE,'processing',FALSE),
+        (6,7,1,'evolution',3,'{"generationMode":"instruction"}',TRUE,'processing',TRUE);
+      INSERT INTO broadcast_jobs (campaign_id, organization_id, position, item, state) VALUES
+        (4,8,1,'{"phone":"56922222222"}','pending'),
+        (5,7,1,'{"phone":"56933333333"}','processing'),
+        (6,7,1,'{"phone":"56922222222"}','pending');`);
+    const launch = async (id, batch) => {
+      const result = response();
+      await handler(router, 'post', `/campaigns/${id}/start`)({ ...req, params: { id }, body: {
+        items: batch, approval: { confirmed: true, fingerprint: drafts.fingerprint(batch) },
+      } }, result);
+      assert.equal(result.code, 200, JSON.stringify(result.body));
+      return result.body;
+    };
+    const otherOrgTest = { phone: '56922222222', message: 'Oferta nueva' };
+    const mixed = await launch(2, [...items, otherOrgTest]);
+    assert.deepEqual([mixed.enqueued, mixed.excludedQueued], [1, 1]);
+    assert.equal(mixed.campaign.status, 'processing');
+    const allBusy = await launch(3, [{ phone: '56933333333', message: 'Segunda oferta' }]);
+    assert.deepEqual([allBusy.enqueued, allBusy.excludedQueued], [0, 1]);
+    assert.equal(allBusy.campaign.status, 'completed');
+    assert.deepEqual([(await launch(3, [])).excludedQueued, (await launch(2, [])).enqueued], [1, 1]);
+    const { rows: queuedJobs } = await engine.query(`SELECT campaign_id::int, position, state, result
+      FROM broadcast_jobs WHERE campaign_id IN (2, 3) ORDER BY campaign_id, position`);
+    assert.deepEqual(queuedJobs.map(job => [job.campaign_id, job.position, job.state, job.result?.skipped || false]),
+      [[2, 1, 'done', true], [2, 2, 'pending', false], [3, 1, 'done', true]]);
+    const { rows: audit } = await engine.query(`SELECT destination_phone, result_status
+      FROM broadcast_campaign_recipients ORDER BY destination_phone`);
+    assert.deepEqual(audit, [{ destination_phone: '56911111111', result_status: 'skipped' },
+      { destination_phone: '56933333333', result_status: 'skipped' }]);
   } finally { await engine.close(); }
 });
 
