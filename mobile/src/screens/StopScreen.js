@@ -1,5 +1,5 @@
 import { navigationDestination, navigationUrl } from '../utils/routeMap';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, TextInput,
   Linking, Alert, ActivityIndicator, Platform, ScrollView,
@@ -22,7 +22,8 @@ const ATTEMPT_LABEL = {
 
 export default function StopScreen({ route: navRoute, navigation }) {
   // onComplete es opcional y legacy: RouteScreen se refresca sola al volver.
-  const { stop, routeId, stopKey, stopNumber, stopLabel, totalStops, onComplete } = navRoute.params;
+  const { stop, routeId, stopKey, stopNumber, stopLabel, totalStops, onComplete, isFirstPurchase } = navRoute.params;
+  const alertedStopKey = useRef(null);
   const [loading, setLoading] = useState(false);
   const [done,    setDone]    = useState(false);
   const [status,  setStatus]  = useState(null);
@@ -76,6 +77,12 @@ export default function StopScreen({ route: navRoute, navigation }) {
   const [enRouteWindow,    setEnRouteWindow]    = useState({ loading: true, available: false, message: '' });
   const [sendingEnRoute,   setSendingEnRoute]   = useState(false);
   const [enRouteSent,      setEnRouteSent]      = useState(false);
+
+  useEffect(() => {
+    if (isFirstPurchase !== true || !stopKey || alertedStopKey.current === stopKey) return;
+    alertedStopKey.current = stopKey;
+    Alert.alert('Cliente nuevo', 'Este es su primer pedido con nosotros.', [{ text: 'Entendido' }]);
+  }, [isFirstPurchase, stopKey]);
 
   useEffect(() => {
     getSellCatalog()
