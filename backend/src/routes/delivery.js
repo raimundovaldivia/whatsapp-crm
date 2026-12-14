@@ -39,6 +39,7 @@ const outboundMedia = require('../services/outbound-media');
 const push = require('../services/push');
 const { normalizeDeliveryItem, deliveryBusinessEggFormats } = require('../services/delivery-egg-formats');
 const { attachAttemptHistory } = require('../services/delivery-attempts');
+const { getRouteFirstPurchases } = require('../services/route-first-purchases');
 const dispatchCoverage = require('../services/dispatch-coverage');
 const { crmOrderLabel, normalizeOrderLabel } = require('../utils/order-reference');
 const businessDate = require('../services/business-date');
@@ -1108,6 +1109,17 @@ router.get('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador')
     // panel de auditoría necesita el mismo manifiesto completo que recibe la
     // app del repartidor, incluso para esas rutas ya existentes.
     const routes = await Promise.all(rows.map(route => hydrateRouteItems(pool, route, req.orgId)));
+    if (req.query.includeFirstPurchases === '1') {
+      try {
+        const summaries = await getRouteFirstPurchases(
+          pool, req.orgId, routes, route => route.orders.length ? route.orders : routeStops(route), orderKey
+        );
+        for (const route of routes) route.firstPurchases = summaries.get(route.id) || null;
+      } catch (error) {
+        console.warn('[Delivery/first-purchases]', error.message);
+        for (const route of routes) route.firstPurchasesUnavailable = true;
+      }
+    }
     res.json({ success: true, routes });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });

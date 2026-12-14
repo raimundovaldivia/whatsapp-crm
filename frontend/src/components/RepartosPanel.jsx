@@ -2144,7 +2144,7 @@ function HistorialRepartos({ colors }) {
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
-    api.get('/delivery/routes')
+    api.get('/delivery/routes', { params: { includeFirstPurchases: '1' } })
       .then(r => setRoutes(r.data.routes || []))
       .catch(e => setError(e.response?.data?.error || e.message))
       .finally(() => setLoading(false));
@@ -2372,8 +2372,15 @@ function HistorialRepartos({ colors }) {
                       {meta.label}
                     </span>
                   </div>
-                  <div style={{ display: 'flex', gap: '12px', color: colors.textMuted, fontSize: '12px' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', color: colors.textMuted, fontSize: '12px' }}>
                     <span>{total} paradas</span>
+                    {route.firstPurchases && (
+                      <span style={{ color: colors.textPrimary, fontWeight: 600 }}>
+                        {route.firstPurchases.count} {route.firstPurchases.count === 1 ? 'primera compra' : 'primeras compras'}
+                        {route.firstPurchases.unverified > 0 && ` · ${route.firstPurchases.unverified} sin verificar`}
+                      </span>
+                    )}
+                    {route.firstPurchasesUnavailable && <span>Primeras compras sin verificar</span>}
                     {done > 0    && <span style={{ color: '#22c55e' }}>✓ {done}</span>}
                     {partial > 0 && <span style={{ color: '#f59e0b' }}>◐ {partial}</span>}
                     {failed > 0  && <span style={{ color: '#f87171' }}>✕ {failed}</span>}
