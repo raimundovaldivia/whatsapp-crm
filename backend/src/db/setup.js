@@ -2,6 +2,14 @@ const { Pool } = require('pg');
 
 const addMessageReactionsColumn = "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reactions JSONB NOT NULL DEFAULT '{}'::jsonb";
 
+const addMessageReplyQuoteColumn = 'ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_quote JSONB';
+
+async function ensureMessageReplyQuoteColumn(client) {
+  const result = await client.query(`SELECT 1 FROM pg_attribute
+    WHERE attrelid = 'messages'::regclass AND attname = 'reply_quote' AND NOT attisdropped`);
+  if (!result.rowCount) await client.query(addMessageReplyQuoteColumn);
+}
+
 async function ensureMessageReactionsColumn(client) {
   await client.query(`DO $$ BEGIN
     IF NOT EXISTS (
@@ -355,6 +363,7 @@ async function setupDatabase() {
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_id TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivery_error JSONB;
       ${addMessageReactionsColumn};
+      ${addMessageReplyQuoteColumn};
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_provider TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_model TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS prompt_version TEXT;
@@ -2134,4 +2143,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureMessageReactionsColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
+module.exports = { setupDatabase, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
