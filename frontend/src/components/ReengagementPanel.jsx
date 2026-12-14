@@ -4,7 +4,7 @@ import CampaignProductFilter from './CampaignProductFilter.jsx';
 import PendingCampaignEditor from './PendingCampaignEditor.jsx';
 import JourneyDetails from './JourneyDetails.jsx';
 import ConversationReviewPanel from './ConversationReviewPanel.jsx';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useId, useRef } from 'react';
 import {
   UserCheck, RefreshCw, Sparkles, Send, Clock,
   ShoppingBag, TrendingUp,
@@ -1386,6 +1386,9 @@ function campaignOfferTheme(colors) {
 
 function ComboGroupFields({ group, index, products, disabled, onChange, onRemove }) {
   const [search, setSearch] = useState('');
+  const [formatsOpen, setFormatsOpen] = useState(false);
+  const formatListId = useId();
+  const formatButton = useRef(null);
   const normalize = value => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const visible = products.filter(product => normalize(product.title).includes(normalize(search.trim())));
   const visibleIds = visible.map(product => String(product.id));
@@ -1407,17 +1410,32 @@ function ComboGroupFields({ group, index, products, disabled, onChange, onRemove
           <input type="number" min="1" step="1" value={group.quantity ?? ''}
             onChange={event => onChange({ quantity: event.target.value ? Number(event.target.value) : null })} />
         </label>
-        {eggGroups.length > 0 && <label className="campaign-offer-field campaign-offer-product">
+        {eggGroups.length > 0 && <div className="campaign-offer-field campaign-offer-product">
           <span>Añadir todos los colores de un calibre y formato</span>
-          <select value="" onChange={event => {
-            const format = eggGroups[Number(event.target.value)];
-            if (format && event.target.value !== '') onChange({ label: group.label || format.title.split(' · ')[0], product_ids: format.ids });
-          }}>
-            <option value="">Selecciona calibre y formato</option>
-            {eggGroups.map((format, n) => <option key={format.ids.join(',')} value={n}>{format.title}</option>)}
-          </select>
-        </label>}
+          <button type="button" ref={formatButton} className="campaign-offer-add" disabled={disabled}
+            aria-expanded={formatsOpen} aria-controls={formatListId} onClick={() => setFormatsOpen(!formatsOpen)}>
+            {formatsOpen ? 'Ocultar calibres y formatos' : 'Seleccionar calibre y formato'}
+          </button>
+        </div>}
       </div>
+      {eggGroups.length > 0 && <div id={formatListId} hidden={!formatsOpen}>
+        <div className="campaign-combo-actions">
+          {eggGroups.map(format => {
+            const included = format.ids.every(id => group.product_ids.includes(id));
+            return <button type="button" key={format.ids.join(',')} className="campaign-offer-add"
+              disabled={disabled || included} onClick={() => {
+                onChange({
+                  label: group.label || format.title.split(' · ')[0],
+                  product_ids: [...new Set([...group.product_ids, ...format.ids])],
+                });
+                setFormatsOpen(false);
+                formatButton.current?.focus();
+              }}>
+              {format.title}{included ? ' (incluido)' : ''}
+            </button>;
+          })}
+        </div>
+      </div>}
       <label className="campaign-offer-field">
         <span>Opciones de este grupo</span>
         <input type="search" placeholder="Busca queso, aceituna o un formato" value={search} onChange={event => setSearch(event.target.value)} />
@@ -1435,7 +1453,7 @@ function ComboGroupFields({ group, index, products, disabled, onChange, onRemove
       <div className="campaign-combo-actions">
         <button type="button" className="campaign-offer-add" disabled={disabled || !visibleIds.length}
           onClick={() => onChange({ product_ids: [...new Set([...group.product_ids, ...visibleIds])] })}>Incluir todos los visibles</button>
-        <span className="campaign-offer-note">{group.product_ids.length} opciones incluidas</span>
+        <span className="campaign-offer-note" role="status">{group.product_ids.length} opciones incluidas</span>
         {onRemove && <button type="button" className="campaign-offer-remove" onClick={onRemove}>Quitar grupo</button>}
       </div>
     </fieldset>
