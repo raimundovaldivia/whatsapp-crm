@@ -274,9 +274,10 @@ test('los cuatro anuncios comienzan con dos bandejas XL y conservan las ofertas 
   const tray = { id: '4', sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', priceMin: 9990 };
   const xlTray = { id: '5', sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', priceMin: 11990 };
   const xlCoffee = { ...xlTray, id: '6', sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30' };
+  const mTray = { id: '7', sku: 'DR-EGG-V2-M-30-MIXTO', title: 'Huevos M mixtos · Bandeja de 30', priceMin: 8990 };
   assert.equal(XL_OPENING_AD_IDS.length, 4);
   for (const adId of XL_OPENING_AD_IDS) {
-    const input = { ...incoming, ad: { ...ad, ad_id: adId }, products: [...products, box, tray, xlTray, xlCoffee] };
+    const input = { ...incoming, ad: { ...ad, ad_id: adId }, products: [...products, box, tray, xlTray, xlCoffee, mTray] };
     const offer = await resolve(input);
     assert.match(openingReply('Hola, me interesa', offer), /2 bandejas XL.*30 huevos.*por \$16\.000/);
     assert.equal(priceItems([{ product_name: xlTray.title, product_id: xlTray.id, quantity: 2 }], offer.products, {
@@ -292,7 +293,16 @@ test('los cuatro anuncios comienzan con dos bandejas XL y conservan las ofertas 
       assert.equal(quote.deliveryFee, 0);
     }
     assert.equal(openingReply('¿Tienen queso?', offer), null);
-    assert.match(directPriceReply('precio de dos bandejas L', offer), /\$16\.000/);
+    assert.match(directPriceReply('precio de dos bandejas L', offer), /\$8\.000.*\$15\.000/);
+    assert.match(directPriceReply('precio de dos bandejas M', offer), /\$7\.500.*\$14\.000/);
+    for (const [product, totals] of [[tray, [8000, 15000]], [mTray, [7500, 14000]]]) {
+      for (const quantity of [1, 2]) {
+        const quote = withShipping(priceItems([{ product_name: product.title, product_id: product.id, quantity }],
+          offer.products, options), shipping);
+        assert.equal(quote.total, totals[quantity - 1]);
+        assert.equal(quote.deliveryFee, 0);
+      }
+    }
     assert.equal(priceItems([{ product_name: box.title, product_id: box.id, quantity: 1 }], offer.products, {
       specialPrices: offer.specialPrices,
     }).total, 29400);

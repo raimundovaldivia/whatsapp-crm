@@ -169,7 +169,7 @@ test('la alternativa usa dos bandejas M a su precio promocional y exige disponib
   const { expectedAnswer, respond } = require('../src/services/ad-follow-up-reply');
   const tray = { sku: 'DR-EGG-V2-M-30-CAFE', inventoryQuantity: 2 };
   const message = mFollowUpReply([tray]);
-  assert.match(message, /2 bandejas M \(30 huevos c\/u\) por \$14\.900/);
+  assert.match(message, /2 bandejas M \(30 huevos c\/u\) por \$14\.000/);
   const expected = expectedAnswer(message);
   assert.equal(expected, 'alternative_size');
   assert.equal(respond({ expected }, 'Sí').response, '¿Te acomoda más M o XL?');

@@ -23,7 +23,11 @@ const L_TRAY_SKU = 'DR-EGG-V2-L-30-MIXTO';
 const XL_TRAY_SKU = 'DR-EGG-V2-XL-30-MIXTO';
 const M_TRAY_SKU = 'DR-EGG-V2-M-30-MIXTO';
 const XL_BOX_SKU = 'DR-EGG-BOX-XL-120';
-const XL_AD_TRAY_TOTALS = [9000, 16000];
+const AD_TRAY_TOTALS = new Map([
+  [M_TRAY_SKU, [7500, 14000]],
+  [L_TRAY_SKU, [8000, 15000]],
+  [XL_TRAY_SKU, [9000, 16000]],
+]);
 const PRICES = new Map([
   [XL_BOX_SKU, 29400],
   ['DR-EGG-BOX-XL-180', 45000],
@@ -66,7 +70,7 @@ function openingReply(message, offer) {
 }
 
 function singleXlTrayPrice() {
-  return money(XL_AD_TRAY_TOTALS[0]);
+  return money(AD_TRAY_TOTALS.get(XL_TRAY_SKU)[0]);
 }
 
 function mFollowUpReply(products) {
@@ -74,7 +78,7 @@ function mFollowUpReply(products) {
     && product.active !== false && product.available !== false && !product.special_price
     && (product.inventoryQuantity == null || Number(product.inventoryQuantity) >= 2));
   if (!available) return null;
-  return `También tenemos 2 bandejas M (30 huevos c/u) por ${money(PRICES.get(M_TRAY_SKU).totals[1])}. ${M_FOLLOW_UP_QUESTION}`;
+  return `También tenemos 2 bandejas M (30 huevos c/u) por ${money(AD_TRAY_TOTALS.get(M_TRAY_SKU)[1])}. ${M_FOLLOW_UP_QUESTION}`;
 }
 
 function offerLine(product, prices) {
@@ -202,9 +206,10 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
   }
   const prices = new Map(PRICES);
   if ((xlOpeningAd && matchingAd) || XL_OPENING_AD_IDS.includes(member?.ad_id)) {
-    const standard = prices.get(XL_TRAY_SKU);
-    prices.set(XL_TRAY_SKU, { ...standard, totals: [...XL_AD_TRAY_TOTALS, ...standard.totals.slice(2)],
-      pairGroup: XL_TRAY_SKU });
+    for (const [sku, totals] of AD_TRAY_TOTALS) {
+      const standard = prices.get(sku);
+      prices.set(sku, { ...standard, totals: [...totals, ...standard.totals.slice(totals.length)], pairGroup: sku });
+    }
   } else if (trial) {
     entryMessageId ||= trial;
     const standard = prices.get(XL_TRAY_SKU);
