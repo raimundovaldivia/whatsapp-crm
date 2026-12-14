@@ -136,3 +136,10 @@ test('counts business egg formats in pending and selected orders', () => {
     totalAmount: 140000, totalEggs: 640, unknownEggPackages: 1,
   });
 });
+
+test('counts the historical XL café tray title used by the business order', () => {
+  const manifest = buildRouteManifest([{ items: [{ name: 'HUEVO XL CAFE (30)', quantity: 15 }] }]);
+  assert.equal(manifest.totalEggs, 450);
+  assert.equal(manifest.unknownEggPackages, 0);
+  assert.equal(manifest.eggs[0].pack, 'bandeja');
+});
