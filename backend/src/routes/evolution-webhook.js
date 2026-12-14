@@ -79,6 +79,24 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
     // before upserting the conversation so a stale echo cannot leave an empty chat.
     if (db.getMessageByWhatsappId && await db.getMessageByWhatsappId(org.id, parsed.messageId)) continue;
     const dispatcher = Boolean(channel.assigned_user_id);
+    if (parsed.type === 'location') {
+      const conversation = await db.upsertConversation(org.id, parsed.from, parsed.contactName, channel.id);
+      const message = await db.saveMessage({
+        conversationId: conversation.id, whatsappMessageId: parsed.messageId,
+        direction: parsed.fromMe ? 'outbound' : 'inbound', content: parsed.text,
+        type: 'location', sentBy: parsed.fromMe ? 'human' : 'client',
+      });
+      if (message) {
+        await db.updateConversationLastMessage(conversation.id, '📍 Ubicación en tiempo real', !parsed.fromMe);
+        const updatedConversation = await db.getConversationById(conversation.id, org.id);
+        io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message, conversation: updatedConversation });
+        if (dispatcher && !parsed.fromMe) {
+          require('../services/delivery-inbound-notifications')
+            .notifyAssignedDriversForInbound(org.id, updatedConversation, '📍 Ubicación en tiempo real').catch(() => {});
+        }
+      }
+      continue;
+    }
     const image = parsed.type === 'image' || (parsed.type === 'document' && /^image\/(jpeg|png|gif|webp)(;|$)/i.test(parsed.mimeType || ''));
     const markAsRead = () => dispatcher
       ? Promise.resolve()
