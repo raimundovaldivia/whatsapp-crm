@@ -227,3 +227,38 @@ test('el combo convive con una oferta individual y se canjea completo una sola v
     await engine.close();
   }
 });
+
+test('una aclaración de Evolution conserva a Diva en un combo vigente y respeta el modo humano', async () => {
+  const { keepHumanAfterEvolutionText } = require('../src/services/conversation-mode');
+  const { pool, engine } = await setup();
+  try {
+    await engine.exec(`
+      ALTER TABLE conversations ADD COLUMN agent_mode TEXT DEFAULT 'ai', ADD COLUMN order_draft TEXT;
+      ALTER TABLE messages ADD COLUMN sent_by TEXT, ADD COLUMN status TEXT;
+      UPDATE messages SET sent_by = 'ai' WHERE id = 101;
+    `);
+    const combo = await store.createDraft(pool, 1, 10, {
+      ...fields, offer_price: 16500, expires_at: '2099-01-01',
+      scope: { combo_name: 'Combo queso y Jumbo', combo_groups: [
+        { label: 'Huevos', quantity: 1, product_ids: ['51'] },
+        { label: 'Queso', quantity: 1, product_ids: ['71'] },
+      ] },
+    });
+    await store.markSent(pool, 1, combo.id, 101, T0);
+    const db = {
+      getPool: () => pool,
+      setAgentMode: (id, mode) => pool.query('UPDATE conversations SET agent_mode = $2 WHERE id = $1', [id, mode]),
+    };
+    assert.equal(await keepHumanAfterEvolutionText(10, db), false);
+    assert.equal((await pool.query('SELECT agent_mode FROM conversations WHERE id = 10')).rows[0].agent_mode, 'ai');
+    await db.setAgentMode(10, 'human');
+    assert.equal(await keepHumanAfterEvolutionText(10, db), false);
+    assert.equal((await pool.query('SELECT agent_mode FROM conversations WHERE id = 10')).rows[0].agent_mode, 'human');
+    await db.setAgentMode(10, 'ai');
+    await pool.query("UPDATE campaign_offers SET expires_at = NOW() - INTERVAL '1 day' WHERE id = $1", [combo.id]);
+    assert.equal(await keepHumanAfterEvolutionText(10, db), true);
+    assert.equal(await keepHumanAfterEvolutionText(11, db), true);
+  } finally {
+    await engine.close();
+  }
+});

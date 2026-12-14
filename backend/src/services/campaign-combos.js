@@ -95,7 +95,9 @@ function withoutItems(items = [], selected = []) {
 }
 
 function choiceFor(group, products, text) {
-  const options = group.product_ids.map(id => [id, normalize(products.get(id)?.title)]).filter(([, title]) => title);
+  const colors = value => value.replace(/\b(cafes?|blanc[oa]s?|mixt[oa]s?)\b/g, color => color.slice(0, 3));
+  text = colors(text);
+  const options = group.product_ids.map(id => [id, colors(normalize(products.get(id)?.title))]).filter(([, title]) => title);
   const full = options.filter(([, title]) => hasPhrase(text, title));
   if (full.length) return full.length === 1 ? full[0][0] : null;
   if (options.length < 2) return null;
@@ -198,11 +200,13 @@ function turn({ offers, previous, offerMenu, history = [], products, message, af
   const named = offers.filter(offer => hasPhrase(text, comboNameKey(offer)))
     .filter((offer, _, matches) => !matches.some(other => comboNameKey(other) !== comboNameKey(offer)
       && hasPhrase(comboNameKey(other), comboNameKey(offer))));
-  const menuNumber = Number(/^(?:la )?(?:opcion )?(\d+)(?: por favor)?$/.exec(text)?.[1]);
+  const bareNumber = Number(/^(?:la )?(?:opcion |alternativa )?(\d+)(?: por favor)?$/.exec(text)?.[1]);
+  const explicitOfferNumber = Number(/^(?:(?:hola|buenas) )?(?:(?:quiero|prefiero|elijo|llevo) )?(?:la )?(?:opcion|alternativa) ([1-9]\d?)\b/.exec(text)?.[1]);
+  const menuNumber = bareNumber || explicitOfferNumber;
   const pending = previous && offers.find(offer => String(offer.id) === String(previous.id));
   const menu = offerMenu?.length ? offerMenu : campaignMenu(offers, history);
   const latestOutbound = history.findLast(message => message.direction === 'outbound');
-  const choosingOffer = menuNumber && (offerMenu?.length || (!previous && menu.some(id =>
+  const choosingOffer = menuNumber && (offerMenu?.length || ((!previous || explicitOfferNumber && !previous.menu) && menu.some(id =>
     offers.some(offer => String(offer.id) === id && String(offer.message_id) === String(latestOutbound?.id)))));
   const numberedOffer = choosingOffer
     ? offers.find(offer => String(offer.id) === menu[menuNumber - 1]) : null;
@@ -248,7 +252,7 @@ function turn({ offers, previous, offerMenu, history = [], products, message, af
   const addressed = direct ? [direct.offer] : named.length ? named : matches.length ? matches : offers;
   const query = /\b(?:precio|cuanto|valor|incluye|trae|cuales|opciones|que combos?)\b/.test(text)
     && !/\b(?:quiero|llevo|dame|mandame|llevar)\b/.test(text);
-  if (query && (!pending || comboMention || named.length)) return comboMenu(addressed, menu);
+  if (query && !numberedOffer && (!pending || comboMention || named.length)) return comboMenu(addressed, menu);
   if ((choosingOffer && !numberedOffer) || named.length > 1 || matches.length > 1
       || /\b(?:otro combo|cambiar de combo)\b/.test(text)
       || (!pending && !numberedOffer && addressed.length !== 1)) return comboMenu(addressed, menu);
@@ -266,7 +270,7 @@ function turn({ offers, previous, offerMenu, history = [], products, message, af
     if (!groups[index]?.product_ids.includes(id) || !catalog.has(id) || !inStock(catalog.get(id), groups[index].quantity)) delete choices[index];
   }
   const indexBeingAsked = groups.findIndex((_, index) => !choices[index]);
-  const numberedChoice = menuNumber && !numberedOffer && current?.menu?.index === indexBeingAsked
+  const numberedChoice = bareNumber && !numberedOffer && current?.menu?.index === indexBeingAsked
     ? current.menu.options?.[menuNumber - 1] : null;
   const negate = /\b(?:sin|no quiero|no me pongas|quita|quitar)\b/.test(text);
   const correction = /\b(?:cambia|cambiar|mejor|corrige|prefiero|en vez)\b/.test(text);

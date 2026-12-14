@@ -373,12 +373,18 @@ router.post('/:id/messages', async (req, res) => {
       };
     }
 
+    const pauseAfterReply = async () => {
+      const paused = wc.provider === 'evolution' && !wc.assigned_user_id
+        ? await require('../services/conversation-mode').keepHumanAfterEvolutionText(conv.id, db)
+        : (await db.setAgentMode(conv.id, 'human'), true);
+      if (paused) io?.to(`org_${req.orgId}`).emit(`agent_mode_changed_${req.orgId}`, { conversationId: conv.id, mode: 'human' });
+    };
+
     const queued = await require('../services/outbound-message-queue').deferOutsideHours({
       orgId: req.orgId, conversationId: conv.id, text, replyQuote, sentBy: 'human', manualChatReply: true, createdBy: req.userId, sendingProvider: wc.provider || 'meta', io,
     });
     if (queued) {
-      await db.setAgentMode(conv.id, 'human');
-      io?.to(`org_${req.orgId}`).emit(`agent_mode_changed_${req.orgId}`, { conversationId: conv.id, mode: 'human' });
+      await pauseAfterReply();
       const pending = queued.outbound_queue.state !== 'sent';
       if (!pending) await db.attachConversationTrackingLinksToMessage(req.orgId, conv.id, queued.id, extractTrackingTokens(text.trim()));
       return res.status(pending ? 202 : 200).json({ success: true, queued: pending, data: queued });
@@ -416,9 +422,7 @@ router.post('/:id/messages', async (req, res) => {
     }
 
     await db.updateConversationLastMessage(conv.id, text.trim());
-    // Una respuesta escrita desde el CRM significa que una persona tomó el hilo.
-    await db.setAgentMode(conv.id, 'human');
-    io?.to(`org_${req.orgId}`).emit(`agent_mode_changed_${req.orgId}`, { conversationId: conv.id, mode: 'human' });
+    await pauseAfterReply();
     const updated = await db.getConversationById(conv.id);
     io?.to(`org_${req.orgId}`).emit(`new_message_${req.orgId}`, { message, conversation: updated });
 

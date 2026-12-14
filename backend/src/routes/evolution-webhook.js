@@ -152,8 +152,11 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
         direction: 'outbound', content, type: parsed.type, sentBy: 'human',
         mediaId: parsed.type === 'text' ? null : evolution.mediaReference(channel.id, parsed.messageId) });
       if (message) {
-        await require('../services/conversation-mode').keepHumanAfterReply(conversation.id, db);
-        io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'human' });
+        const mode = require('../services/conversation-mode');
+        const paused = parsed.type === 'text'
+          ? await mode.keepHumanAfterEvolutionText(conversation.id, db)
+          : (await mode.keepHumanAfterReply(conversation.id, db), true);
+        if (paused) io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'human' });
         await db.updateConversationLastMessage(conversation.id, content);
         io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message, conversation: await db.getConversationById(conversation.id, org.id) });
       }

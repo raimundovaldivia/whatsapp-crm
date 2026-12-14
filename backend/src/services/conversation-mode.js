@@ -61,6 +61,32 @@ async function keepHumanAfterReply(conversationId, database) {
   }
 }
 
+// An operator can answer a question about a live combo without taking over the chat.
+async function keepHumanAfterEvolutionText(conversationId, database) {
+  const { rows: [conversation] } = await database.getPool().query(
+    `SELECT c.agent_mode, EXISTS (
+         SELECT 1 FROM campaign_offers o
+         WHERE o.organization_id = c.organization_id AND o.conversation_id = c.id
+           AND o.status = 'sent' AND o.expires_at > NOW() AND o.scope ? 'combo_groups'
+           AND (
+             o.id::text = NULLIF(c.order_draft, '')::jsonb #>> '{campaign_combo,id}'
+             OR o.message_id = (
+               SELECT m.id FROM messages m
+               WHERE m.conversation_id = c.id AND m.direction = 'outbound'
+                 AND m.sent_by = 'ai' AND m.status IS DISTINCT FROM 'failed'
+               ORDER BY m.id DESC LIMIT 1
+             )
+           )
+       ) AS active_combo
+       FROM conversations c WHERE c.id = $1`,
+    [conversationId],
+  );
+  if (!conversation || conversation.agent_mode === 'human') return false;
+  if (conversation.agent_mode === 'ai' && conversation.active_combo) return false;
+  await keepHumanAfterReply(conversationId, database);
+  return true;
+}
+
 module.exports = {
   HUMAN_IDLE_MINUTES,
   COORDINATION_IDLE_MINUTES,
@@ -69,4 +95,5 @@ module.exports = {
   resumeDivaOnInbound,
   activateDivaForAutomatedMessage,
   keepHumanAfterReply,
+  keepHumanAfterEvolutionText,
 };

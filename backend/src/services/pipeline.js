@@ -1479,7 +1479,7 @@ REGLAS ABSOLUTAS:
         if (comboTurn.items) {
           const extra = userMessage.match(/(?:^|[,;.]\s*|\b(?:y|también)\s+)(?:además|aparte|extra)\s+(.+)$/iu)?.[1];
           const delivery = resolveExplicitDeliveryDate(userMessage, todayISOChile(nowCl));
-          if (extra || delivery.date || orderInputPolicy.isPickupRequest(userMessage)) {
+          if (extra || delivery.date || nextDraft.delivery_date || orderInputPolicy.isPickupRequest(userMessage)) {
             return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, nextDraft, productosTexto,
               { ...orderCtx, preserveComboItems: !extra });
           }
