@@ -1443,6 +1443,25 @@ REGLAS ABSOLUTAS:
       escalationReason: priorityHandoff.reason };
   }
 
+  if (promotionsEnabled && !isEmpresa && !activeOrder && deliveryEnabled && customerPrices?.trialEligible
+      && personalOfferPaymentMode === 'cod' && !promotionContext?.active
+      && ['exploring', 'interested', 'collecting_order'].includes(currentState)
+      && (await db.getSetting(orgId, 'bot_sales_enabled')) !== 'false') {
+    const trial = await require('./ad-trial-offer').turn(getPool(), {
+      orgId, conversationId, phone: conversation.phone_number, message: userMessage, history, prices: customerPrices,
+    });
+    orderCtx.adTrialOffer = trial.offer;
+    if (trial.offer) {
+      const offer = trial.offer;
+      orderCtx.storeContext += `\n\nOferta de prueba activa por única vez para bandejas ${offer.grade}. Una por $${offer.unit_price}, dos por $${offer.pair_price}, con despacho gratis dentro de cobertura. Si el cliente la toma, conserva calibre y cantidad y pide solo el dato que falte. El total se calcula en el pedido. Más de dos bandejas se cotizan al precio habitual.`;
+    }
+    if (trial.response) {
+      const state = currentState === 'collecting_order' ? currentState : 'interested';
+      await db.updatePipelineState(conversationId, state, orderDraft);
+      return { response: trial.response, promptVersion: trial.promptVersion, agentType: 'sales', newState: state };
+    }
+  }
+
   if (!activeOrder && !['confirmed', 'awaiting_payment', 'opted_out'].includes(currentState)
       && (sentCampaignCombos.length || orderDraft?.campaign_combo)) {
     const previous = orderDraft?.campaign_combo;
@@ -3357,6 +3376,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     ? campaignShipping.apply(priced, promotionContext, updatedDraft.city, orderCtx.deliveryZone)
     : null;
   priced = offerShipping || require('./quantity-pricing').withShipping(priced, orderCtx.shippingRule);
+  if (orderCtx.adTrialOffer && !comboOffer && !promotionApplies) {
+    const phone = require('./customer-identity').normalizePhone(updatedDraft.customer_phone || conversation.phone_number);
+    if (phone === orderCtx.adTrialOffer.phone) {
+      priced = require('./ad-trial-offer').applyQuote(priced, products, orderCtx.adTrialOffer, updatedDraft, orderCtx.deliveryZone);
+    }
+  }
   if (orderCtx.newEggBoxes && !updatedDraft.editing_order_id) {
     const retiredBox = priced.items.find(item => /\bcajas?\b/i.test(item.name || '')
       && eggBoxTransition.sizeOf(item.name) && eggBoxTransition.isLegacyRequest(item.name));
@@ -3604,6 +3629,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           shippingAddress,
           totalPrice:      priced.total,
           note:            orderNote,
+          adTrialOfferPhone: priced.trialOfferPhone || null,
           personalOfferId: updatedDraft.personal_offer_id || null,
           personalOfferDiscountAmount: updatedDraft.personal_offer_discount_amount || null,
           personalOfferTrays: updatedDraft.personal_offer_id ? personalOffers.eggTrayQuantity(priced.items) : null,
@@ -3637,6 +3663,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       } catch (err) {
         if (err.code === 'CUSTOMER_COLLECTION_HOLD') {
           return require('./collection-bot').reply(orgId, userMessage, err.collection);
+        }
+        if (err.code === 'AD_TRIAL_UNAVAILABLE') {
+          delete updatedDraft._reviewed_order;
+          await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+          return { response: 'La oferta de prueba ya fue usada. ¿Quiere que le cotice el pedido al precio vigente?',
+            agentType: 'orders', newState: 'collecting_order' };
         }
         if (err.code === 'ORDER_ALREADY_EXISTS') {
           await db.updatePipelineState(conversationId, 'done', {});

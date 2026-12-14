@@ -2185,13 +2185,20 @@ async function withCollectionPurchase(orgId, phone, write) {
   }
 }
 
-async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, deliveryDate = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, creationGuard = null }) {
+async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, deliveryDate = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, adTrialOfferPhone = null, creationGuard = null }) {
   const insert = async (sql, params) => creationGuard
     ? require('../services/order-creation-policy').persistBotOrder(pool, {
         orgId: organizationId, conversationId, additionalOrderId: creationGuard.additionalOrderId || null,
         beforeInsert: client => assertCanPlaceOrder(client, organizationId, customerPhone),
-        afterInsert: (client, order) => require('../services/campaign-offers-store')
-          .redeemGroups(client, organizationId, conversationId, order.id, items),
+        afterInsert: async (client, order) => {
+          if (adTrialOfferPhone) {
+            if (normalizePhone(customerPhone) !== adTrialOfferPhone) {
+              throw Object.assign(new Error('El teléfono no coincide con la oferta de prueba.'), { code: 'AD_TRIAL_UNAVAILABLE' });
+            }
+            await require('../services/ad-trial-offer').redeem(client, organizationId, adTrialOfferPhone, order.id);
+          }
+          await require('../services/campaign-offers-store').redeemGroups(client, organizationId, conversationId, order.id, items);
+        },
       }, sql, params)
     : withCollectionPurchase(organizationId, customerPhone, async client => (await client.query(sql, params)).rows[0]);
   const order = await insert(

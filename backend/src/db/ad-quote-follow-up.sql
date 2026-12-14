@@ -47,3 +47,16 @@ CREATE TABLE IF NOT EXISTS ad_xl_delivery_follow_ups (
 CREATE INDEX IF NOT EXISTS ad_xl_opening_recent
   ON messages (created_at, id)
   WHERE prompt_version = 'ad_xl_opening:v1' AND direction = 'outbound';
+
+CREATE TABLE IF NOT EXISTS ad_trial_offers (
+  organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  phone TEXT NOT NULL,
+  conversation_id INTEGER NOT NULL,
+  grade TEXT NOT NULL CHECK (grade IN ('M', 'L')),
+  unit_price INTEGER NOT NULL CHECK (unit_price > 0),
+  pair_price INTEGER NOT NULL CHECK (pair_price > 0 AND pair_price <= unit_price * 2),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  redeemed_order_id INTEGER,
+  redeemed_at TIMESTAMPTZ,
+  PRIMARY KEY (organization_id, phone)
+);

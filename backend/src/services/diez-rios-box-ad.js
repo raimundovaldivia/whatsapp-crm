@@ -228,7 +228,7 @@ async function resolve({ pool, orgId, isDiezRios, phone, destination, ad, inboun
   }));
   return {
     messageId: xlOpeningAd && fresh ? String(ad.message_id) : entryMessageId,
-    fresh, xlFirst: xlOpeningAd && fresh, manual, offers, specialPrices,
+    fresh, xlFirst: xlOpeningAd && fresh, trialEligible: xlOpeningAd && matchingAd, manual, offers, specialPrices,
     salesGuidance: 'Responde primero lo que pidió el cliente. Si busca mayor cantidad o pregunta por cajas en general, recomienda la caja XL de 120 cuando figure disponible. Si busca los huevos más grandes o pide Jumbo, ofrece el formato Jumbo disponible. Usa los precios indicados y conserva el formato que el cliente elija.',
     products: products.map(product => {
       const rule = prices.get(product.sku);
