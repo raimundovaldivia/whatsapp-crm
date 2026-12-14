@@ -220,11 +220,13 @@ function parseWebhookMessage(body, { includeOwn = false, ownPhone = null } = {})
     message = nested;
   }
   if (message.reactionMessage) return null;
-  const location = message.locationMessage;
+  const location = message.liveLocationMessage || message.locationMessage;
   const pin = require('./shared-delivery-location').pinText(location?.degreesLatitude, location?.degreesLongitude);
-  const type = message.stickerMessage ? 'sticker' : message.imageMessage ? 'image' : message.audioMessage ? 'audio'
+  const liveLocation = Boolean(message.liveLocationMessage && pin);
+  const type = liveLocation ? 'location' : message.stickerMessage ? 'sticker' : message.imageMessage ? 'image' : message.audioMessage ? 'audio'
     : message.documentMessage ? 'document' : message.videoMessage ? 'video' : 'text';
-  const text = type === 'sticker' ? '[Sticker]' : pin || textFromMessage(message);
+  const text = liveLocation ? pin.replace('Ubicación compartida', 'Ubicación en tiempo real')
+    : type === 'sticker' ? '[Sticker]' : pin || textFromMessage(message);
   const quotedMessageId = message.extendedTextMessage?.contextInfo?.stanzaId;
   const attributionService = require('./whatsapp-attribution');
   const attribution = attributionService.fromEvolution?.(message, data, body) || null;
@@ -242,7 +244,7 @@ function parseWebhookMessage(body, { includeOwn = false, ownPhone = null } = {})
     ...(typeof quotedMessageId === 'string' && quotedMessageId.length <= 256 ? { quotedMessageId } : {}),
     ...(attribution ? { attribution } : {}),
     ...(adReferral ? { adReferral } : {}),
-    ...(type !== 'text' ? {
+    ...(type !== 'text' && type !== 'location' ? {
       mimeType: message[`${type}Message`]?.mimetype || null,
       fileName: message[`${type}Message`]?.fileName || null,
       mediaMessage: { key, message },
