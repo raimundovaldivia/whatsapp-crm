@@ -34,7 +34,7 @@ test('el bot de cobranza toma los saldos del sistema y conserva la revisión del
   assert.doesNotMatch(JSON.stringify(prompts[0]), /#DR-123|Datos revisados de la tienda/);
   await bot.reply(7, 'Puedo pagar el viernes, ¿puedo pedir?', { status: 'proof_under_review', orders });
   assert.match(prompts[1].system, /No vuelvas a pedir el comprobante/);
-  assert.match(prompts[1].system, /las compras se retoman al confirmar los pagos/);
+  assert.match(prompts[1].system, /puede hacer un pedido aunque tenga un pago pendiente o un comprobante en revisión/);
   assert.equal(promises.length, 0);
 });
 
