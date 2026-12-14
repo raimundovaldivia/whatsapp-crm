@@ -2892,12 +2892,17 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       campaignId = created.data.campaign.id;
       if (serverManaged) {
         handedToServer = true;
-        await api.post(`/reengagement/campaigns/${campaignId}/start`, { items, ...(approval ? { approval } : {}) }, { timeout: 45000 });
+        const { data } = await api.post(`/reengagement/campaigns/${campaignId}/start`,
+          { items, ...(approval ? { approval } : {}) }, { timeout: 45000 });
         setReviewPlan(null);
         setHistoryOpen(true);
-        showToast(scheduledFor
-          ? `Campaña programada para ${formatChile(scheduledAt)}. Puedes cerrar el navegador.`
-          : 'Campaña iniciada en el servidor. Puedes cerrar el navegador; continuará enviando.');
+        if (data.excludedQueued > 0) {
+          showToast(`${data.enqueued} en cola. ${data.excludedQueued} omitidos porque ya están en otra campaña.`);
+        } else {
+          showToast(scheduledFor
+            ? `Campaña programada para ${formatChile(scheduledAt)}. Puedes cerrar el navegador.`
+            : 'Campaña iniciada en el servidor. Puedes cerrar el navegador; continuará enviando.');
+        }
         return;
       }
       let sent = 0, failed = 0, skipped = 0, pending = 0, chatsPending = 0;

@@ -2031,7 +2031,9 @@ router.post('/campaigns/:id/start', async (req, res) => {
     if (direct && campaign.pacing_settings?.generationMode !== 'instruction') {
       return res.status(409).json({ error: EVOLUTION_DRAFTS_REQUIRED });
     }
-    if (campaign.server_managed) return res.json({ success: true, campaign });
+    if (campaign.server_managed) {
+      return res.json({ success: true, campaign, ...campaign.pacing_settings?.queueEnrollment });
+    }
     if (!['kapso', 'meta', 'evolution'].includes(campaign.sending_provider) || campaign.status !== 'processing') return res.status(409).json({ error: 'Campaña no disponible para envío en segundo plano' });
     await require('../services/broadcast-sender').resolveSender(req.orgId, campaign.sending_provider, campaign.sending_channel_id);
     const items = req.body.items;
@@ -2045,6 +2047,7 @@ router.post('/campaigns/:id/start', async (req, res) => {
     let offerCatalog = null;
     const repurchaseCampaign = campaign.pacing_settings?.purpose === 'repurchase';
     const prepared = [];
+    const offerConversations = new Map();
     for (const item of items) {
       const phone = db.normalizePhone(item.phone);
       const message = String((direct ? item.message : item.previewText) || '').trim();
@@ -2085,17 +2088,16 @@ router.post('/campaigns/:id/start', async (req, res) => {
         if (offerList.some(offer => !catalog.some(product => product.product_id === String(offer.product_id)))) {
           throw Object.assign(new Error(`La oferta no corresponde al tipo de cliente para ${sourcePhone}`), { status: 400 });
         }
-        const conversation = await db.upsertConversation(req.orgId, phone, item.contactName || 'Cliente', campaign.sending_channel_id);
         for (const entry of offerList) {
           const offer = { ...entry, recipients: [phone] };
           const check = campaignOffers.validateOfferDraft(offer, { catalog });
           if (!check.ok) {
             throw Object.assign(new Error(`Oferta incompleta para ${phone}: ${[...check.missing.map(field => `falta ${field}`), ...check.errors].join('; ')}`), { status: 400 });
           }
-          const draft = await offerStore.createDraft(db.getPool(), req.orgId, conversation.id, offer);
           row.offers.push(entry);
-          row.campaignOfferIds.push(draft.id);
         }
+        const conversation = await db.upsertConversation(req.orgId, phone, item.contactName || 'Cliente', campaign.sending_channel_id);
+        offerConversations.set(phone, conversation.id);
       }
       prepared.push(row);
     }
@@ -2105,23 +2107,63 @@ router.post('/campaigns/:id/start', async (req, res) => {
     client = await getPool().connect();
     await client.query('BEGIN');
     const locked = (await client.query('SELECT * FROM broadcast_campaigns WHERE id = $1 AND organization_id = $2 FOR UPDATE', [campaign.id, req.orgId])).rows[0];
+    if (locked?.server_managed) {
+      await client.query('COMMIT');
+      return res.json({ success: true, campaign: locked, ...locked.pacing_settings?.queueEnrollment });
+    }
     if (!locked || locked.status !== 'processing') throw Object.assign(new Error('Campaña detenida'), { status: 409 });
-    if (!locked.server_managed) {
-      const existing = await client.query('SELECT 1 FROM broadcast_campaign_recipients WHERE campaign_id = $1 LIMIT 1', [campaign.id]);
-      if (existing.rows.length) throw Object.assign(new Error('La campaña ya comenzó; crea una nueva con los pendientes'), { status: 409 });
-      await client.query(`INSERT INTO broadcast_jobs (campaign_id, organization_id, position, item)
-        SELECT $1, $2, ordinality::integer, value FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY`,
-        [campaign.id, req.orgId, JSON.stringify(prepared)]);
-      await client.query('UPDATE broadcast_campaigns SET server_managed = TRUE WHERE id = $1', [campaign.id]);
-      if (campaign.pacing_settings?.generationMode === 'instruction') {
-        await client.query(`UPDATE broadcast_campaigns SET pacing_settings = pacing_settings || $3::jsonb
-          WHERE id = $1 AND organization_id = $2`, [campaign.id, req.orgId, JSON.stringify({
-          approval: { fingerprint: req.body.approval.fingerprint, approvedBy: req.userId, approvedAt: new Date().toISOString() },
-        })]);
+    const existing = await client.query(
+      'SELECT 1 FROM broadcast_campaign_recipients WHERE campaign_id = $1 AND organization_id = $2 LIMIT 1',
+      [campaign.id, req.orgId]);
+    if (existing.rows.length) throw Object.assign(new Error('La campaña ya comenzó; crea una nueva con los pendientes'), { status: 409 });
+
+    const busy = new Set();
+    if (!locked.test_mode) {
+      // Lock before reading, so concurrent launches from two tabs cannot queue the same phone.
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`broadcast-queue:${req.orgId}`]);
+      const { rows } = await client.query(`SELECT DISTINCT j.item->>'phone' AS phone
+        FROM broadcast_jobs j
+        JOIN broadcast_campaigns c ON c.id = j.campaign_id AND c.organization_id = j.organization_id
+        WHERE j.organization_id = $1 AND j.campaign_id <> $2 AND j.state IN ('pending', 'processing')
+          AND c.server_managed AND NOT c.test_mode AND c.status <> 'completed'
+          AND j.item->>'phone' = ANY($3::text[])`, [req.orgId, campaign.id, [...phones]]);
+      for (const row of rows) busy.add(row.phone);
+    }
+    for (const item of prepared) {
+      if (busy.has(item.phone)) continue;
+      for (const offer of item.offers) {
+        const draft = await offerStore.createDraft(client, req.orgId, offerConversations.get(item.phone),
+          { ...offer, recipients: [item.phone] });
+        item.campaignOfferIds.push(draft.id);
       }
     }
+    const reason = 'El teléfono ya está en cola en otra campaña';
+    await client.query(`WITH enrolled AS (
+      INSERT INTO broadcast_jobs (campaign_id, organization_id, position, item, state, result)
+      SELECT $1, $2, ordinality::integer, value,
+        CASE WHEN value->>'phone' = ANY($4::text[]) THEN 'done' ELSE 'pending' END,
+        CASE WHEN value->>'phone' = ANY($4::text[]) THEN jsonb_build_object(
+          'phone', value->>'phone', 'success', false, 'skipped', true, 'error', $5::text) END
+      FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY
+      RETURNING item, state
+    )
+    INSERT INTO broadcast_campaign_recipients
+      (campaign_id, organization_id, destination_phone, original_phone, contact_name, template_name, result_status, error_message)
+    SELECT $1, $2, item->>'phone', item->>'originalPhone', item->>'contactName', item->>'templateName', 'skipped', $5
+    FROM enrolled WHERE state = 'done'`, [campaign.id, req.orgId, JSON.stringify(prepared), [...busy], reason]);
+    const queueEnrollment = { enqueued: prepared.length - busy.size, excludedQueued: busy.size };
+    const pacing = { queueEnrollment };
+    if (locked.pacing_settings?.generationMode === 'instruction') {
+      pacing.approval = { fingerprint: req.body.approval.fingerprint, approvedBy: req.userId, approvedAt: new Date().toISOString() };
+    }
+    const { rows: [updated] } = await client.query(`UPDATE broadcast_campaigns
+      SET server_managed = TRUE, pacing_settings = COALESCE(pacing_settings, '{}'::jsonb) || $3::jsonb,
+        status = CASE WHEN $4::boolean THEN 'completed' ELSE status END,
+        completed_at = CASE WHEN $4::boolean THEN NOW() ELSE completed_at END
+      WHERE id = $1 AND organization_id = $2 RETURNING *`,
+    [campaign.id, req.orgId, JSON.stringify(pacing), queueEnrollment.enqueued === 0]);
     await client.query('COMMIT');
-    res.json({ success: true, campaign: { ...campaign, server_managed: true } });
+    res.json({ success: true, campaign: updated, ...queueEnrollment });
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     res.status(error.status || 500).json({ error: error.message });
