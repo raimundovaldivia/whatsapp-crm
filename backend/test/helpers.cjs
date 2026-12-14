@@ -13,7 +13,6 @@ function load(file, deps = {}, extra = {}) {
         const database = deps[name] || {};
         database.getSetting ||= async () => null;
         database.getCollectionState ||= async () => null;
-        database.withCollectionPurchase ||= async function (_orgId, _phone, write) { return write(this.getPool?.()); };
         return database;
       }
       if (name.endsWith('/inbound-message-policy')) {
@@ -105,7 +104,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === './campaign-offers' || name === '../services/campaign-offers') return require(path.join(root, 'src/services/campaign-offers.js'));
       if (name === './campaign-offers-store' || name === '../services/campaign-offers-store') return {
         latestForConversation: async () => null, activeForConversation: async () => [], createDraft: async () => null, markSent: async () => null,
-        redeem: async () => null, releaseOnCancel: async () => null, expireDue: async () => 0,
+        redeem: async () => null, redeemGroups: async () => null, releaseOnCancel: async () => null, expireDue: async () => 0,
       };
       if (name.endsWith('/instagram-keyword-offers')) return require(path.join(root, 'src/services/instagram-keyword-offers.js'));
       if (name === 'express' || name === 'jsonwebtoken' || name === 'ipaddr.js' || name === 'crypto' || name.startsWith('node:')) return require(name);

@@ -138,7 +138,7 @@ router.post('/', async (req, res) => {
     const orderStatus = warehouseSale ? 'paid' : (status || 'nuevo');
     const method = warehouseSale ? paymentMethod : null;
     const { cash, transfer } = paymentBreakdown(method, total);
-    const { rows } = await db.withCollectionPurchase(req.orgId, customerPhone, client => client.query(
+    const { rows } = await getPool().query(
       `INSERT INTO orders
          (organization_id, customer_name, customer_phone, shipping_address, items, total_price, status,
           warehouse_sale, payment_method, payment_cash_amount, payment_transfer_amount, payment_record_source,
@@ -154,7 +154,7 @@ router.post('/', async (req, res) => {
       [req.orgId, warehouseSale ? submittedName : customerName, customerPhone || null, shippingJson, itemsJson, String(total),
         orderStatus, warehouseSale, method, cash, transfer, warehouseSale ? receiverId : null,
         warehouseSale ? (warehouseNote?.trim() || null) : null]
-    ));
+    );
     if (!rows[0]) return res.status(400).json({ error: 'El despachador seleccionado no está disponible en esta tienda' });
     res.status(201).json({ order: rows[0] });
   } catch (err) {

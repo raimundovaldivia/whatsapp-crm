@@ -346,8 +346,6 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
       };
     }
   }
-  const collection = await db.getCollectionState(orgId, conversation.phone_number);
-  if (collection) return require('./collection-bot').reply(orgId, userMessage, collection);
   const { funnel: salesFunnel, lastPurchase } = await resolveSalesProfile(orgId, conversation);
   L.step('sales_funnel', salesFunnel);
   const requestedNow = options.now ? new Date(options.now) : null;
@@ -3661,9 +3659,6 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           } : {}),
         };
       } catch (err) {
-        if (err.code === 'CUSTOMER_COLLECTION_HOLD') {
-          return require('./collection-bot').reply(orgId, userMessage, err.collection);
-        }
         if (err.code === 'AD_TRIAL_UNAVAILABLE') {
           delete updatedDraft._reviewed_order;
           await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
@@ -3697,9 +3692,6 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
         } : {}),
       };
     } catch (err) {
-      if (err.code === 'CUSTOMER_COLLECTION_HOLD') {
-        return require('./collection-bot').reply(orgId, userMessage, err.collection);
-      }
       const status  = err.response?.status;
       const detail  = err.response?.data ? JSON.stringify(err.response.data) : err.message;
       console.error(`[Pipeline] ❌ Error creando orden en Shopify (HTTP ${status || 'N/A'}):`, detail);
@@ -3856,14 +3848,14 @@ async function createShopifyOrder(orgId, conversationId, draft) {
 
   const { shop: shopDomain, token: shopToken } = shopifyApi.credentialsFrom(ds);
   const orderNote = effectiveOrderNote(draft);
-  const shopifyResult = await db.withCollectionPurchase(orgId, customerPhone, () => shopifyApi.createDraftOrder(
+  const shopifyResult = await shopifyApi.createDraftOrder(
     shopDomain,
     shopToken,
     customer,
     lineItems,
     `${conversation.source_channel === 'instagram' ? 'Instagram' : conversation.source_channel === 'facebook' ? 'Facebook' : 'WhatsApp'} CRM | Dir: ${draft.address}, ${draft.city} | Conv: ${conversationId}${draft.discount_pct ? ` | Desc. ${draft.discount_pct}%` : ''}${orderNote ? ` | Nota despacho: ${orderNote}` : ''}`,
     draft.campaignShippingApplied ? { deliveryFee: draft.delivery_fee } : undefined,
-  ));
+  );
 
   const order = await db.createOrder({
     conversationId,
