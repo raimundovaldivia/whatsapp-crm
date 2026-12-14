@@ -37,10 +37,7 @@ const deliveryTracking = require('../services/delivery-tracking');
 const whatsappProvider = require('../services/whatsapp-provider');
 const outboundMedia = require('../services/outbound-media');
 const push = require('../services/push');
-const productIdentity = require('../services/product-identity');
-const canonicalizeProductItem = typeof productIdentity.canonicalizeProductItem === 'function'
-  ? productIdentity.canonicalizeProductItem
-  : item => item;
+const { normalizeDeliveryItem, deliveryBusinessEggFormats } = require('../services/delivery-egg-formats');
 const { attachAttemptHistory } = require('../services/delivery-attempts');
 const dispatchCoverage = require('../services/dispatch-coverage');
 const { crmOrderLabel, normalizeOrderLabel } = require('../utils/order-reference');
@@ -591,7 +588,7 @@ function normalizeShopifyOrder(row) {
   // shipping_address viene de raw_json JSONB (puede ser objeto o null)
   const addr = jsonObject(row.shipping_address);
   const { address: street, city, address2, addressDescription } = shopifyAddress(row);
-  const items = jsonList(row.items).map(canonicalizeProductItem);
+  const items = jsonList(row.items).map(normalizeDeliveryItem);
   return {
     id: row.id, source: 'shopify',
     ...manualLocationFields(row.manual_delivery_point),
@@ -607,7 +604,7 @@ function normalizeShopifyOrder(row) {
   };
 }
 
-function normalizeBotOrder(row) {
+function normalizeBotOrder(row, normalizeItem = normalizeDeliveryItem) {
   const addr = shippingObject(row.shipping_address);
   // Fallback 1: contacts table (local DB)
   // Fallback 2: shopify_orders shipping address (más completo)
@@ -628,7 +625,7 @@ function normalizeBotOrder(row) {
   const customerName = isGeneric(row.customer_name)
     ? (row.contact_name || row.customer_name || 'Sin nombre')
     : row.customer_name;
-  const items = jsonList(row.items).map(canonicalizeProductItem);
+  const items = jsonList(row.items).map(normalizeItem);
   return {
     id: String(row.id), source: 'bot',
     ...manualLocationFields(row.manual_delivery_point),
@@ -699,7 +696,7 @@ function normalizeReturnTask(row) {
 router.get('/orders', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const pool = getPool();
   try {
-    const [shopifyRes, botRes, returnRes] = await Promise.all([
+    const [shopifyRes, botRes, returnRes, catalogRes] = await Promise.all([
       pool.query(`
         SELECT shopify_order_id      AS id,
                shopify_name          AS order_name,
@@ -795,9 +792,15 @@ router.get('/orders', requireRole('owner', 'admin', 'supervisor', 'coordinador')
            AND (scheduled_date IS NULL OR scheduled_date <= ${chileTodaySql})
          ORDER BY scheduled_date NULLS FIRST, created_at ASC
       `, [req.orgId]),
+      pool.query(`
+        SELECT id, title, description, is_business, egg_size, pack_units
+          FROM products
+         WHERE organization_id = $1
+      `, [req.orgId]),
     ]);
     const shopifyOrders = shopifyRes.rows.map(normalizeShopifyOrder);
-    const botOrders     = botRes.rows.map(normalizeBotOrder);
+    const normalizeBotItem = deliveryBusinessEggFormats(catalogRes.rows);
+    const botOrders     = botRes.rows.map(row => normalizeBotOrder(row, normalizeBotItem));
     const returnTasks   = returnRes.rows.map(normalizeReturnTask);
     const orders        = prioritizeOrders([...returnTasks, ...shopifyOrders, ...botOrders]);
 
