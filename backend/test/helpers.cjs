@@ -13,7 +13,6 @@ function load(file, deps = {}, extra = {}) {
         const database = deps[name] || {};
         database.getSetting ||= async () => null;
         database.getCollectionState ||= async () => null;
-        database.withCollectionPurchase ||= async function (_orgId, _phone, write) { return write(this.getPool?.()); };
         return database;
       }
       if (name.endsWith('/inbound-message-policy')) {
