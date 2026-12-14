@@ -46,6 +46,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const inputText = useConversationDraft(drafts, conversation.id);
   const setInputText = value => drafts.update(conversation.id, value);
   const sending = useConversationDraft(drafts, conversation.id, drafts.isSending);
+  const replyTarget = useConversationDraft(drafts, conversation.id, drafts.readReply);
   const [creatingTrackingLink, setCreatingTrackingLink] = useState(false);
   const [attachment, setAttachment] = useState(null);
   const [stickerPicker, setStickerPicker] = useState(null);
@@ -836,10 +837,20 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     }
   };
 
+  const selectReply = message => {
+    drafts.updateReply(conversation.id, { id: message.id, direction: message.direction, content: message.content });
+    setError(null);
+    inputRef.current?.focus();
+  };
+
   const handleSend = async () => {
     const text = inputText.trim();
     if ((!text && !attachment) || drafts.isSending(conversation.id)) return;
     const pendingAttachment = attachment;
+    if (replyTarget && pendingAttachment) {
+      setError('Quita el archivo o la cita para enviar.');
+      return;
+    }
     drafts.setSending(conversation.id, true);
     setError(null);
     try {
@@ -853,7 +864,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
           stickerId: pendingAttachment.stickerId,
         });
       } else {
-        await onSendMessage(conversation.id, text);
+        await onSendMessage(conversation.id, text, replyTarget?.id);
+        if (replyTarget) drafts.updateReply(conversation.id, current => current === replyTarget ? null : current);
       }
       if (pendingAttachment?.type !== 'sticker') setInputText(current => current === inputText ? '' : current);
       setAttachment(current => current === pendingAttachment ? null : current);
@@ -861,7 +873,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       const is24h = err.response?.data?.error === 'WINDOW_EXPIRED';
       if (is24h) {
         setError('⏰ Ventana de 24h expirada — usa otro WhatsApp conectado o un template aprobado.');
-        if (!pendingAttachment && inputRef.current && drafts.read(conversation.id) === inputText) {
+        if (!replyTarget && !pendingAttachment && inputRef.current && drafts.read(conversation.id) === inputText) {
           await openExpiredWindowAlternative();
         }
       } else {
@@ -1920,7 +1932,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 </div>
               );
             }
-            acc.push(<MessageBubble key={msg.id} message={msg} conversation={conversation} onReact={onReact} />);
+            acc.push(<MessageBubble key={msg.id} message={msg} conversation={conversation} onReact={onReact} onReply={selectReply} />);
             return acc;
           }, [])
         )}
@@ -2919,6 +2931,16 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         backgroundColor: colors.bgPanel,
         borderTop: `1px solid ${colors.border}`,
       }}>
+        {replyTarget && (
+          <div aria-label="Mensaje citado" style={{ display: 'flex', alignItems: 'center', gap: '10px', borderLeft: `3px solid ${colors.green}`, background: colors.bgInput, borderRadius: '7px', padding: '6px 8px', marginBottom: '8px' }}>
+            <div style={{ flex: 1, minWidth: 0, fontSize: '12px' }}>
+              <strong>Respondiendo a {replyTarget.direction === 'outbound' ? 'Equipo' : conversation.contact_name || 'Cliente'}</strong>
+              <div style={{ color: colors.textSecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{replyTarget.content}</div>
+            </div>
+            <button type="button" aria-label="Quitar cita" onClick={() => { drafts.updateReply(conversation.id, null); setError(null); inputRef.current?.focus(); }}
+              style={{ border: 0, background: 'transparent', color: colors.textSecondary, cursor: 'pointer', padding: '5px', display: 'flex' }}><X size={17} /></button>
+          </div>
+        )}
         {stickerPicker && (
           <div aria-label="Stickers guardados" style={{ padding:'8px', marginBottom:'8px', border:`1px solid ${colors.border}`, borderRadius:'9px', backgroundColor:colors.bgInput }}>
             <div style={{ display:'flex', gap:'7px', flexWrap:'wrap', alignItems:'center' }}>
