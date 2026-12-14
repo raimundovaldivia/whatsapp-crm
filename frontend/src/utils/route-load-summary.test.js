@@ -119,3 +119,20 @@ test('excludes delivery fees from saved-route loading and preserves the order to
   }]);
   assert.equal(summarizeRouteLoad(stops).totalAmount, 13500);
 });
+
+test('counts business egg formats in pending and selected orders', () => {
+  const businessOrder = { totalPrice: 140000, items: [
+    { name: 'Huevos XL empresa', catalog_egg_pack_units: 180, quantity: 2 },
+    { name: 'Caja empresa L (180)', quantity: 1 },
+    { name: 'Caja XL de 100', catalog_egg_pack_units: 180, quantity: 1 },
+    { name: 'Huevos Jumbo empresa', quantity: 1 },
+  ] };
+  const homeOrder = { totalPrice: 9000, items: [{ name: 'Huevos XL � Bandeja de 30', quantity: 1 }] };
+
+  assert.deepEqual(summarizeRouteLoad([businessOrder, homeOrder]), {
+    totalAmount: 149000, totalEggs: 670, unknownEggPackages: 1,
+  });
+  assert.deepEqual(summarizeRouteLoad([businessOrder]), {
+    totalAmount: 140000, totalEggs: 640, unknownEggPackages: 1,
+  });
+});

@@ -16,7 +16,8 @@ function loadQuantity(item) {
 function eggPackage(item, name) {
   const text = fold(name);
   const isEgg = item.product_family === 'eggs' || item.pack_unit === 'huevos'
-    || /\bhuevos?\b/.test(text) || /^caja\s+(?:jumbo|xl|l|m|s|extra)\b/.test(text);
+    || item.catalog_egg_pack_units > 0 || /\bhuevos?\b/.test(text)
+    || /^caja\s+(?:(?:empresa|mayorista)\s+)?(?:jumbo|xl|l|m|s|(?:super\s+)?extra)\b/.test(text);
   if (!isEgg) return null;
 
   const size = text.match(/\b(jumbo|xl|l|m|s|extra)\b/)?.[1]
@@ -24,14 +25,16 @@ function eggPackage(item, name) {
   const color = eggColor({ ...item, title: name });
   const pack = text.match(/\b(bandeja|caja|maple)s?\b/)?.[1] || null;
   const contentUnits = Number(item.content_units ?? (item.pack_unit === 'huevos' ? item.pack_size : null));
-  const quantityInName = text.match(/\b(?:bandeja|caja|maple)\s+(?:(?:jumbo|xl|l|m|s|extra)\s+)?(?:de\s+)?([1-9]\d*)\b/)
-    || text.match(/\b([1-9]\d*)\s+(?:huevos?|unidades?)\b/);
-  // Formato histórico anterior a la estandarización del catálogo.
+  const quantityInName = text.match(/\b(?:bandeja|caja|maple)\s+(?:(?:jumbo|xl|l|m|s|(?:super\s+)?extra|empresa|mayorista)\s+)*(?:de\s+)?\(?([1-9]\d{0,3})\b(?![.,]\d)/)
+    || text.match(/(?<![\d.,])([1-9]\d{0,3})\s+(?:huevos?|unidades?)\b/);
+  // Formato hist�rico anterior a la estandarizaci�n del cat�logo.
   const legacyUnits = ['bandeja huevo xl mixta', 'bandeja huevo xl cafe'].includes(text) ? 30 : null;
   // A promotion can contain more than one pack, so a number in its name is ambiguous.
   const composite = /\b(combo|pack|promo|promocion)\b/.test(text);
+  const catalogUnits = Number(item.catalog_egg_pack_units);
+  const catalogFormat = Number.isSafeInteger(catalogUnits) && catalogUnits > 0 ? catalogUnits : null;
   const units = Number.isSafeInteger(contentUnits) && contentUnits > 0 ? contentUnits
-    : (composite ? null : Number(quantityInName?.[1]) || legacyUnits);
+    : (composite ? null : Number(quantityInName?.[1]) || legacyUnits || catalogFormat);
   return {
     size: size === 'jumbo' ? 'Jumbo' : size === 'extra' ? 'Extra' : size?.toUpperCase() || null,
     color,
