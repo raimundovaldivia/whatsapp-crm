@@ -275,7 +275,8 @@ test('los cuatro anuncios comienzan con dos bandejas XL y conservan las ofertas 
   const xlTray = { id: '5', sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', priceMin: 11990 };
   const xlCoffee = { ...xlTray, id: '6', sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30' };
   const mTray = { id: '7', sku: 'DR-EGG-V2-M-30-MIXTO', title: 'Huevos M mixtos · Bandeja de 30', priceMin: 8990 };
-  assert.equal(XL_OPENING_AD_IDS.length, 4);
+  assert.equal(XL_OPENING_AD_IDS.length, 5);
+  assert.ok(XL_OPENING_AD_IDS.includes('120252515537390010'));
   for (const adId of XL_OPENING_AD_IDS) {
     const input = { ...incoming, ad: { ...ad, ad_id: adId }, products: [...products, box, tray, xlTray, xlCoffee, mTray] };
     const offer = await resolve(input);
