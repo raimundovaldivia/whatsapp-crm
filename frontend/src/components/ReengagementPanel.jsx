@@ -1912,7 +1912,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const loadCampaigns = useCallback(() => {
     setCampaignsLoading(true);
     return api.get('/reengagement/campaigns?limit=50')
-      .then(res => setCampaigns(res.data.campaigns || []))
+      .then(res => {
+        const rows = res.data.campaigns || [];
+        setCampaigns(rows);
+        return rows;
+      })
       .catch(() => setCampaigns([]))
       .finally(() => setCampaignsLoading(false));
   }, []);
@@ -2126,11 +2130,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     return () => clearInterval(timer);
   }, [historyOpen, campaigns.some(c => c.server_managed && c.status === 'processing'), loadCampaigns]);
 
-  async function stopServerCampaign(campaign) {
+  async function stopServerCampaign(campaign, edit = false) {
     try {
-      await api.post(`/reengagement/campaigns/${campaign.id}/stop`);
+      const { data } = await api.post(`/reengagement/campaigns/${campaign.id}/stop`);
+      const campaigns = await loadCampaigns();
+      if (edit && data.campaign.status === 'interrupted'
+        && campaigns?.some(row => row.id === campaign.id && Number(row.queue_pending_count) > 0)) setEditingCampaign(campaign.id);
       showToast('Pendientes detenidos. Un mensaje que ya estaba en envío puede terminar.');
-      await loadCampaigns();
     } catch (error) { showToast(error.response?.data?.error || 'No se pudo detener el lote', 'error'); }
   }
 
@@ -3692,6 +3698,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   {campaign.status === 'processing' ? 'Enviando desde el servidor · puedes cerrar el navegador' : campaign.status === 'completed' ? 'Envío finalizado' : 'Envío detenido'}
                   {Number(campaign.queue_unknown_count) > 0 && <div style={{ color: colors.yellow }}>Hay mensajes pendientes de revisión. No los reenvíes sin confirmar su estado.</div>}
                   {campaign.status === 'processing' && <button style={{ marginLeft: 12 }} onClick={() => stopServerCampaign(campaign)}>Detener pendientes</button>}
+                  {campaign.status === 'processing' && campaign.sending_provider === 'evolution'
+                    && campaign.pacing_settings?.generationMode === 'instruction' && Number(campaign.queue_pending_count) > 0 && (
+                    <button type="button" style={{ marginLeft: 8 }} disabled={editingCampaign !== null || resumingCampaign !== null}
+                      onClick={() => stopServerCampaign(campaign, true)}>Detener y editar campaña</button>
+                  )}
                   {campaign.status === 'processing' && campaign.sending_provider === 'evolution' && Number(campaign.queue_pending_count) > 0 && (
                     <ActiveCampaignPacing campaign={campaign} colors={colors} onSaved={pacing => {
                       setCampaigns(current => current.map(row => row.id === campaign.id ? { ...row, pacing_settings: pacing } : row));
@@ -3703,17 +3714,21 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     <div style={{ marginTop: 8, display: 'grid', gap: 6 }}>
                       {campaign.sending_provider === 'evolution' && campaign.pacing_settings?.generationMode === 'instruction' && (
                         String(editingCampaign) === String(campaign.id)
-                          ? <PendingCampaignEditor key={campaign.id} campaignId={campaign.id} colors={colors}
+                          ? Number(campaign.queue_processing_count) > 0
+                            ? <span role="status">Esperando a que termine el mensaje en envío…</span>
+                            : <PendingCampaignEditor key={campaign.id} campaignId={campaign.id} colors={colors}
                               initialInstruction={campaign.pacing_settings?.instruction}
+                              sendingMethods={sendingMethods} onRefreshMethods={loadSendingMethods} methodsLoading={methodsLoading}
                               OfferFields={CampaignOfferFields} products={offerProducts} offersLoading={offerProductsLoading}
                               offersError={offerProductsError} onRetryProducts={loadOfferProducts}
-                              canEditOffers={campaign.pacing_settings?.purpose !== 'repurchase'} onClose={() => { setEditingCampaign(null); loadCampaigns(); }} onSaved={count => {
+                              canEditOffers={campaign.pacing_settings?.purpose !== 'repurchase'} onClose={() => { setEditingCampaign(null); loadCampaigns(); }} onSaved={excluded => {
                                 setEditingCampaign(null);
-                                showToast(`${count} mensajes pendientes actualizados. La campaña sigue detenida.`);
+                                showToast(excluded ? `Cambios guardados. ${excluded} destinatarios omitidos. La campaña sigue detenida.`
+                                  : 'Cambios guardados. La campaña sigue detenida.');
                                 loadCampaigns();
                               }} />
                           : <button type="button" disabled={editingCampaign !== null || resumingCampaign !== null || Number(campaign.queue_processing_count) > 0}
-                              onClick={() => setEditingCampaign(campaign.id)}>Editar pendientes</button>
+                              onClick={() => setEditingCampaign(campaign.id)}>Editar campaña</button>
                       )}
                       <label><input type="checkbox" checked={excludeOrdersOnResume}
                         disabled={resumingCampaign !== null}

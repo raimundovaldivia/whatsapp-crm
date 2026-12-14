@@ -4,7 +4,8 @@ const httpError = (message, status = 409) => Object.assign(new Error(message), {
 
 async function editableCampaign(client, orgId, campaignId, lock = false) {
   const { rows: [campaign] } = await client.query(`
-    SELECT id, test_mode, server_managed, sending_provider, status, pacing_settings
+    SELECT id, test_mode, server_managed, sending_provider, sending_channel_id, status, pacing_settings,
+           template_name, scheduled_for, md5(pacing_settings::text) AS version
     FROM broadcast_campaigns WHERE id = $1 AND organization_id = $2
     ${lock ? 'FOR UPDATE' : ''}`, [campaignId, orgId]);
   if (!campaign) throw httpError('Campaña no encontrada', 404);
@@ -40,7 +41,7 @@ async function excludeRecentCampaigns(pool, orgId, campaignId, detected = null) 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await editableCampaign(client, orgId, campaignId, true);
+    const campaign = await editableCampaign(client, orgId, campaignId, true);
     const { rows } = await client.query(`
       WITH candidates AS (
         SELECT j.id, CASE WHEN $3::jsonb IS NULL
@@ -51,7 +52,8 @@ async function excludeRecentCampaigns(pool, orgId, campaignId, detected = null) 
           AND CASE WHEN $3::jsonb IS NULL THEN EXISTS (
             SELECT 1 FROM broadcast_campaign_recipients r
             JOIN broadcast_campaigns c ON c.id = r.campaign_id AND c.organization_id = r.organization_id
-            LEFT JOIN whatsapp_channels wc ON wc.id = c.sending_channel_id AND wc.organization_id = r.organization_id
+            LEFT JOIN whatsapp_channels wc ON wc.id = COALESCE((r.error_detail->>'channelId')::integer, c.sending_channel_id)
+              AND wc.organization_id = r.organization_id
             WHERE r.organization_id = j.organization_id AND r.destination_phone = j.item->>'phone'
               AND r.result_status IN ('accepted', 'unknown') AND wc.assigned_user_id IS NULL
               AND COALESCE(r.template_name, '') !~* '^(cobro|cobranza|pedido_salio|pedido_en_camino|payment|delivery)'
@@ -78,21 +80,55 @@ async function excludeRecentCampaigns(pool, orgId, campaignId, detected = null) 
     }
     const messages = detected === null ? await listPendingMessages(client, orgId, campaignId) : undefined;
     await client.query('COMMIT');
-    return detected === null ? { messages, excluded: rows.length } : rows.map(row => row.job_id);
+    return detected === null ? { messages, excluded: rows.length, campaign: {
+      channelId: campaign.sending_channel_id, name: campaign.template_name, scheduledFor: campaign.scheduled_for,
+      pacing: campaign.pacing_settings, version: campaign.version,
+    } } : rows.map(row => row.job_id);
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
   } finally { client.release(); }
 }
 
-async function savePendingMessages({ pool, orgId, campaignId, userId, edits, getProducts, getContact }) {
+function validateCampaignChanges(settings, validatePacing) {
+  if (settings === undefined) return { pacing: {} };
+  const { version, channelId, name, scheduledFor, pacing: timings, manualReplies, includeActiveOrders, instruction } = settings || {};
+  if (!/^[a-f\d]{32}$/.test(version || '')
+    || (channelId !== undefined && (!Number.isInteger(channelId) || channelId < 1 || channelId > 2147483647))
+    || (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 200))
+    || (manualReplies !== undefined && typeof manualReplies !== 'boolean')
+    || (includeActiveOrders !== undefined && typeof includeActiveOrders !== 'boolean')
+    || (instruction !== undefined && (typeof instruction !== 'string' || instruction.trim().length < 10 || instruction.length > 6000))) {
+    throw httpError('Revisa los datos de la campaña.', 400);
+  }
+  if (scheduledFor !== undefined && scheduledFor !== null) {
+    const time = typeof scheduledFor === 'string' && /Z$/.test(scheduledFor) ? Date.parse(scheduledFor) : NaN;
+    if (!Number.isFinite(time) || time < Date.now() - 60000 || time > Date.now() + 30 * 86400000) {
+      throw httpError('La fecha programada debe estar dentro de los próximos 30 días.', 400);
+    }
+  }
+  if (timings !== undefined && !['intervalSeconds', 'batchSize', 'batchPauseSeconds'].every(key => Number.isInteger(timings?.[key]))) {
+    throw httpError('Ingresa los tiempos y el tamaño del lote como números enteros.', 400);
+  }
+  const pacing = timings === undefined ? {} : validatePacing(timings);
+  if (manualReplies !== undefined) pacing.manualReplies = manualReplies;
+  if (includeActiveOrders !== undefined) pacing.includeActiveOrders = includeActiveOrders;
+  if (instruction !== undefined) pacing.instruction = instruction.trim();
+  return { version, channelId, name: name?.trim(), scheduledFor, pacing };
+}
+
+async function savePendingMessages({ pool, orgId, campaignId, userId, edits, settings, getProducts, getContact,
+  resolveSender, validatePacing }) {
+  const config = validateCampaignChanges(settings, validatePacing);
   const ids = new Set();
-  if (!Array.isArray(edits) || !edits.length || edits.length > 5000 || edits.some(edit => {
+  if (!Array.isArray(edits) || (!edits.length && settings === undefined) || edits.length > 5000 || edits.some(edit => {
     if (!edit || typeof edit.id !== 'string' || !/^[1-9]\d{0,18}$/.test(edit.id)
       || ids.has(edit.id) || typeof edit.version !== 'string' || !/^[a-f\d]{32}$/.test(edit.version)
-      || (edit.offers !== undefined && (!Array.isArray(edit.offers) || edit.offers.length > 5
-        || edit.offers.some(offer => !offer || typeof offer !== 'object' || Array.isArray(offer))))
-      || typeof edit.message !== 'string' || !edit.message.trim() || edit.message.length > 4096) return true;
+      || (edit.exclude !== undefined && edit.exclude !== true)
+      || (edit.exclude ? edit.message !== undefined || edit.offers !== undefined
+        : typeof edit.message !== 'string' || !edit.message.trim() || edit.message.length > 4096
+          || (edit.offers !== undefined && (!Array.isArray(edit.offers) || edit.offers.length > 5
+            || edit.offers.some(offer => !offer || typeof offer !== 'object' || Array.isArray(offer)))))) return true;
     ids.add(edit.id);
     return false;
   })) throw httpError('Revisa los mensajes pendientes. Cada texto debe tener entre 1 y 4096 caracteres.', 400);
@@ -100,6 +136,21 @@ async function savePendingMessages({ pool, orgId, campaignId, userId, edits, get
   try {
     await client.query('BEGIN');
     const campaign = await editableCampaign(client, orgId, campaignId, true);
+    if (settings !== undefined && config.version !== campaign.version) {
+      throw httpError('La campaña cambió en otra ventana. Cierra y vuelve a abrir la edición.');
+    }
+    const switchingSender = config.channelId !== undefined && config.channelId !== campaign.sending_channel_id;
+    if (switchingSender) {
+      const { rows: [state] } = await client.query(`SELECT
+        COUNT(*) FILTER (WHERE state = 'pending')::int AS pending,
+        COUNT(*) FILTER (WHERE state = 'unknown')::int AS unknown
+        FROM broadcast_jobs WHERE campaign_id = $1 AND organization_id = $2`, [campaignId, orgId]);
+      if (state.unknown) throw httpError('Revisa los envíos sin confirmar antes de cambiar el remitente.');
+      if (!state.pending || state.pending === edits.filter(edit => edit.exclude).length) {
+        throw httpError('Debe quedar al menos un destinatario pendiente para cambiar el remitente.');
+      }
+      await resolveSender(orgId, 'evolution', config.channelId);
+    }
     const { rows } = await client.query(`SELECT id::text AS id, item, md5(item::text) AS version
       FROM broadcast_jobs WHERE campaign_id = $1 AND organization_id = $2
         AND state = 'pending' AND id::text = ANY($3::text[])`, [campaignId, orgId, [...ids]]);
@@ -109,8 +160,13 @@ async function savePendingMessages({ pool, orgId, campaignId, userId, edits, get
     }
 
     const changes = [];
+    const excluded = [];
     let catalog;
-    for (const { id, message, offers } of edits) {
+    for (const { id, message, offers, exclude } of edits) {
+      if (exclude) {
+        excluded.push(id);
+        continue;
+      }
       const item = { ...previous.get(id).item, message: message.trim() };
       if (offers !== undefined) {
         if (campaign.pacing_settings?.purpose === 'repurchase' && offers.length) {
@@ -150,9 +206,45 @@ async function savePendingMessages({ pool, orgId, campaignId, userId, edits, get
       FROM jsonb_to_recordset($3::jsonb) AS e(id text, item jsonb)
       WHERE j.campaign_id = $1 AND j.organization_id = $2 AND j.state = 'pending' AND j.id::text = e.id`,
     [campaignId, orgId, JSON.stringify(changes)]);
-    await client.query(`UPDATE broadcast_campaigns SET pacing_settings = pacing_settings
-      || jsonb_build_object('lastPendingEdit', jsonb_build_object('at', NOW(), 'userId', $3::integer, 'count', $4::integer))
-      WHERE id = $1 AND organization_id = $2`, [campaignId, orgId, userId, changes.length]);
+    if (excluded.length) {
+      await client.query(`WITH omitted AS (
+        UPDATE broadcast_jobs SET state = 'done', result = jsonb_build_object(
+          'phone', item->>'phone', 'success', false, 'skipped', true, 'error', 'Retirado al editar la campaña')
+        WHERE campaign_id = $1 AND organization_id = $2 AND state = 'pending' AND id::text = ANY($3::text[])
+        RETURNING item, result
+      )
+      INSERT INTO broadcast_campaign_recipients
+        (campaign_id, organization_id, destination_phone, original_phone, contact_name, result_status, error_message)
+      SELECT $1, $2, item->>'phone', COALESCE(item->>'originalPhone', item->>'phone'),
+        item->>'contactName', 'skipped', result->>'error' FROM omitted`, [campaignId, orgId, excluded]);
+    }
+    if (switchingSender) {
+      const { rows: pending } = await client.query(`SELECT item FROM broadcast_jobs
+        WHERE campaign_id = $1 AND organization_id = $2 AND state = 'pending' AND item ? 'campaignOfferIds'`,
+      [campaignId, orgId]);
+      if (pending.some(({ item }) => item.campaignOfferIds?.length && !offerRules.offerListFrom(item).length)) {
+        throw httpError('Hay ofertas antiguas sin datos para vincularlas al nuevo remitente. Actualízalas antes de cambiar de línea.');
+      }
+      // Accepted sends keep the original channel for history and recovery.
+      if (campaign.sending_channel_id != null) {
+        await client.query(`UPDATE broadcast_campaign_recipients
+          SET error_detail = COALESCE(error_detail, '{}'::jsonb) || jsonb_build_object('channelId', $3::integer)
+          WHERE campaign_id = $1 AND organization_id = $2 AND result_status = 'accepted'
+            AND error_detail->>'channelId' IS NULL`, [campaignId, orgId, campaign.sending_channel_id]);
+      }
+      // Recreate only unsent offers in the conversation for the new channel.
+      await client.query(`UPDATE broadcast_jobs SET item = item - 'campaignOfferIds'
+        WHERE campaign_id = $1 AND organization_id = $2 AND state = 'pending' AND item ? 'campaignOfferIds'`, [campaignId, orgId]);
+    }
+    await client.query(`UPDATE broadcast_campaigns
+      SET pacing_settings = pacing_settings || $5::jsonb
+          || jsonb_build_object('lastPendingEdit', jsonb_build_object('at', NOW(), 'userId', $3::integer, 'count', $4::integer)),
+        sending_channel_id = COALESCE($6::integer, sending_channel_id),
+        template_name = COALESCE($7::text, template_name),
+        scheduled_for = CASE WHEN $8::boolean THEN $9::timestamptz ELSE scheduled_for END
+      WHERE id = $1 AND organization_id = $2`, [campaignId, orgId, userId, changes.length + excluded.length,
+      JSON.stringify(config.pacing), config.channelId ?? null, config.name ?? null,
+      config.scheduledFor !== undefined, config.scheduledFor ?? null]);
     await client.query('COMMIT');
     return changes.length;
   } catch (error) {

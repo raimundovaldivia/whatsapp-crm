@@ -388,7 +388,7 @@ async function reconcileAcceptedBroadcastMessages(orgId) {
     if (recipient.sending_provider === 'evolution') {
       // Restore only the exact persisted message, to its original channel. Never resend.
       const content = recipient.error_detail?.savedContent;
-      const channelId = recipient.sending_channel_id;
+      const channelId = recipient.error_detail?.channelId ?? recipient.sending_channel_id;
       if (typeof content !== 'string' || !content.trim() || !channelId) continue;
       const conversation = await db.upsertConversation(orgId, phone, recipient.contact_name, channelId);
       const message = await db.saveMessage({ conversationId: conversation.id,
@@ -2194,8 +2194,10 @@ router.post('/campaigns/:id/pending-messages/regenerate', async (req, res) => {
 router.patch('/campaigns/:id/pending-messages', async (req, res) => {
   try {
     const { savePendingMessages } = require('../services/broadcast-pending-edit');
+    const { resolveSender, pacingSettings } = require('../services/broadcast-sender');
     const updated = await savePendingMessages({
       pool: getPool(), orgId: req.orgId, campaignId: req.params.id, userId: req.userId, edits: req.body?.edits,
+      settings: req.body?.settings, resolveSender, validatePacing: pacingSettings,
       getProducts: db.getProducts, getContact: db.getContact,
     });
     res.json({ updated });
