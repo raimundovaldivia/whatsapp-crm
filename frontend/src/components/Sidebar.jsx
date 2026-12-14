@@ -25,34 +25,46 @@ class ConversationList extends Component {
   listRef = createRef();
 
   getSnapshotBeforeUpdate(previousProps) {
-    const { draftOrder } = this.props;
+    const { draftOrder, viewKey } = this.props;
     const list = this.listRef.current;
-    if (previousProps.draftOrder === draftOrder || list.scrollTop <= 0) return null;
+    if (previousProps.viewKey !== viewKey || list.scrollTop <= 0) return null;
 
     const viewport = list.getBoundingClientRect();
-    for (const row of list.children) {
+    const rows = list.children;
+    let first = 0;
+    let end = rows.length;
+    while (first < end) {
+      const middle = Math.floor((first + end) / 2);
+      if (rows[middle].getBoundingClientRect().bottom <= viewport.top) first = middle + 1;
+      else end = middle;
+    }
+
+    // Keep a neighboring row in view when a draft or a new message moves a chat.
+    const anchors = [];
+    for (let index = first; index < rows.length; index += 1) {
+      const row = rows[index];
+      const bounds = row.getBoundingClientRect();
+      if (bounds.top >= viewport.bottom) break;
       const id = row.dataset.conversationId;
       if (!id || previousProps.draftOrder.get(id) !== draftOrder.get(id)) continue;
 
-      const bounds = row.getBoundingClientRect();
-      if (bounds.top >= viewport.bottom) break;
-      if (bounds.bottom > viewport.top) {
-        return { row, offset: bounds.top - viewport.top };
-      }
+      anchors.push({ row, offset: bounds.top - viewport.top, activity: row.dataset.conversationActivity });
     }
-    return null;
+    return anchors;
   }
 
-  componentDidUpdate(_previousProps, _previousState, snapshot) {
+  componentDidUpdate(_previousProps, _previousState, anchors) {
+    const anchor = anchors?.find(({ row, activity }) =>
+      row.parentElement === this.listRef.current && row.dataset.conversationActivity === activity
+    );
+    if (!anchor) return;
     const list = this.listRef.current;
-    if (!snapshot || !list.contains(snapshot.row)) return;
-
-    const offset = snapshot.row.getBoundingClientRect().top - list.getBoundingClientRect().top;
-    list.scrollTop += offset - snapshot.offset;
+    const offset = anchor.row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (offset !== anchor.offset) list.scrollTop += offset - anchor.offset;
   }
 
   render() {
-    return <div ref={this.listRef} style={{ flex: 1, overflowY: 'auto' }}>{this.props.children}</div>;
+    return <div ref={this.listRef} style={{ flex: 1, overflowY: 'auto', overflowAnchor: 'none' }}>{this.props.children}</div>;
   }
 }
 
@@ -873,8 +885,8 @@ export default function Sidebar({
       </div>
 
       {/* Lista */}
-      <ConversationList draftOrder={draftOrder}>
-        {loading || rangeLoading ? (
+      <ConversationList draftOrder={draftOrder} viewKey={JSON.stringify([providerFilter, lineFilter, activeTab, search, inboundRange?.from, inboundRange?.to])}>
+        {(loading && conversations.length === 0) || rangeLoading ? (
           <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary, fontSize: '14px' }}>Cargando...</div>
         ) : filtered.length === 0 && visibleMessageResults.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>
