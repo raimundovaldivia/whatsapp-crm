@@ -15,13 +15,14 @@ async function setup() {
   await engine.exec(`
     CREATE TABLE organizations (id INTEGER PRIMARY KEY, name TEXT);
     CREATE TABLE conversations (id INTEGER PRIMARY KEY, organization_id INTEGER);
-    CREATE TABLE messages (id INTEGER PRIMARY KEY, conversation_id INTEGER);
+    CREATE TABLE messages (id INTEGER PRIMARY KEY, conversation_id INTEGER, direction TEXT, content TEXT);
     CREATE TABLE orders (id INTEGER PRIMARY KEY, organization_id INTEGER);
     CREATE TABLE products (id INTEGER PRIMARY KEY, title TEXT, organization_id INTEGER DEFAULT 1);
     INSERT INTO products (id, title) VALUES (51,'Huevos Jumbo cafés · Bandeja de 20');
     INSERT INTO organizations VALUES (1,'A');
     INSERT INTO conversations VALUES (10,1),(11,1);
-    INSERT INTO messages VALUES (100,10),(101,10),(102,10);
+    INSERT INTO messages (id, conversation_id, direction, content) VALUES
+      (100,10,'outbound','Mensaje original de campaña'),(101,10,'outbound','Otra oferta'),(102,10,'outbound','Oferta posterior');
     INSERT INTO orders VALUES (500,1),(501,1);
   `);
   await engine.exec(fs.readFileSync(path.join(__dirname, '../src/db/campaign-offers.sql'), 'utf8'));
@@ -209,6 +210,8 @@ test('el combo convive con una oferta individual y se canjea completo una sola v
     await store.markSent(pool, 1, combo.id, 101, LATER);
     const current = await store.activeForConversation(pool, 1, 10);
     assert.equal(current.length, 2);
+    assert.equal(current.find(offer => offer.id === combo.id).campaign_message_content, 'Otra oferta');
+    assert.equal(current.find(offer => offer.id === solo.id).campaign_message_content, null);
     assert.equal(current.find(offer => offer.id === solo.id).status, 'sent');
     assert.deepEqual(current.find(offer => offer.id === combo.id).scope.combo_groups[1].product_ids, ['61', '62']);
     const lines = ['51', '62', '71'].map((product_id, campaign_combo_group) => ({
