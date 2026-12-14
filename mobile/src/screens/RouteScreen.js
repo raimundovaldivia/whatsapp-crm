@@ -216,10 +216,12 @@ export default function RouteScreen({ route: navRoute, navigation }) {
       return;
     }
     const notes = route?.stop_notes && typeof route.stop_notes === 'object' ? route.stop_notes : {};
+    const stopKey = stopKeyOf(stop);
     navigation.navigate('Stop', {
-      stop: { ...stop, note: notes[stopKeyOf(stop)] || '' },
+      stop: { ...stop, note: notes[stopKey] || '' },
       routeId,
-      stopKey:    stopKeyOf(stop),
+      stopKey,
+      isFirstPurchase: route?.firstPurchaseStopKeys?.includes(stopKey) === true,
       stopNumber: stop.stopNumber,
       stopLabel:  stopLabel(stop.stopNumber, labelMode),
       totalStops: stops.length,
