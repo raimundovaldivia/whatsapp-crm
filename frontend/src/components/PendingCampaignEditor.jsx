@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../utils/api.js';
+import { fromChileInput, toChileInput } from '../utils/social-schedule.mjs';
 import { MAX_OFFERS_PER_RECIPIENT, excludedOfferProductIds } from '../utils/broadcast-drafts.mjs';
 
 export default function PendingCampaignEditor({ campaignId, colors, onClose, onSaved, OfferFields, products,
-  offersLoading, offersError, onRetryProducts, canEditOffers, initialInstruction }) {
+  offersLoading, offersError, onRetryProducts, canEditOffers, initialInstruction, sendingMethods, onRefreshMethods, methodsLoading }) {
   const [messages, setMessages] = useState(null);
   const [recentExclusions, setRecentExclusions] = useState(0);
+  const [campaign, setCampaign] = useState(null);
+  const [settings, setSettings] = useState({});
   const [index, setIndex] = useState(0);
   const [edits, setEdits] = useState({});
   const [saving, setSaving] = useState(false);
@@ -17,6 +20,7 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
   const busy = saving || progress !== null;
   const [findText, setFindText] = useState('');
   const [replacement, setReplacement] = useState('');
+  const [phonesToRemove, setPhonesToRemove] = useState('');
   const [error, setError] = useState('');
   const url = `/reengagement/campaigns/${campaignId}/pending-messages`;
 
@@ -26,6 +30,8 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
       .then(({ data }) => {
         setMessages(data.messages);
         setRecentExclusions(data.excluded);
+        setCampaign(data.campaign);
+        if (data.campaign) setInstruction(data.campaign.pacing?.instruction || '');
       })
       .catch(error => {
         if (!controller.signal.aborted) {
@@ -41,16 +47,31 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
   const changed = (messages || []).flatMap(({ id, message, version, offers }) => {
     const edit = edits[id];
     if (!edit) return [];
+    if (edit.exclude) return [{ id, version, exclude: true }];
     const nextMessage = (edit.message ?? message).trim();
     const offerChanged = edit.offers !== undefined && JSON.stringify(edit.offers) !== JSON.stringify(offers);
     return nextMessage !== message || offerChanged
       ? [{ id, version, message: nextMessage, ...(offerChanged ? { offers: edit.offers } : {}) }]
       : [];
   });
-  const invalid = changed.some(({ message }) => !message || message.length > 4096);
+  const invalid = changed.some(({ message, exclude }) => !exclude && (!message || message.length > 4096));
+  const excluded = changed.filter(edit => edit.exclude).length;
+  const activeMessages = (messages || []).filter(row => !edits[row.id]?.exclude);
+  const updateSetting = (name, value) => setSettings(current => ({ ...current, [name]: value }));
+  const pacing = campaign?.pacing || {};
+  const instructionChanged = campaign && instruction !== (pacing.instruction || '');
+  const hasSettings = Object.keys(settings).length > 0 || instructionChanged;
+  const currentChannel = String(campaign?.channelId ?? '');
+  const channels = sendingMethods.filter(method => method.provider === 'evolution');
+  const selectedChannel = settings.channelId ?? currentChannel;
+  const asPhone = value => (value || '').replace(/\D/g, '').replace(/^56(?=9\d{8}$)/, '');
+  const removals = new Set(phonesToRemove.split(/[\n,;]+/).map(asPhone).filter(phone => phone.length >= 8));
+  const matchedRemovals = activeMessages.filter(row => removals.has(asPhone(row.phone)));
+  const senderUnavailable = selectedChannel !== currentChannel
+    && !channels.some(method => String(method.channelId) === selectedChannel && method.available);
   const replacements = findText ? (messages || []).filter(row => (edits[row.id]?.message ?? row.message).includes(findText)) : [];
 
-  const unresolved = Object.keys(generationNotes).length;
+  const unresolved = Object.keys(generationNotes).filter(id => !edits[id]?.exclude).length;
   const canGenerate = instruction.trim().length >= 10 && !busy;
 
   function resolveGeneration(id) {
@@ -127,23 +148,79 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
   }
 
   async function save() {
-    if (busy || !changed.length || invalid || unresolved) return;
+    if (busy || (!changed.length && !hasSettings) || invalid || unresolved || senderUnavailable) return;
     setSaving(true);
     setError('');
     try {
-      const { data } = await api.patch(url, { edits: changed });
-      onSaved(data.updated);
+      const { name, channelId, scheduledFor, manualReplies, includeActiveOrders, ...timingEdits } = settings;
+      const timing = (key, fallback) => key in timingEdits ? Number(timingEdits[key] || NaN) : pacing[key] ?? fallback;
+      const payload = hasSettings ? {
+        version: campaign.version,
+        ...(name !== undefined ? { name } : {}),
+        ...(channelId !== undefined && channelId !== currentChannel ? { channelId: Number(channelId) } : {}),
+        ...(scheduledFor !== undefined ? { scheduledFor: scheduledFor ? fromChileInput(scheduledFor) : null } : {}),
+        ...(manualReplies !== undefined ? { manualReplies } : {}),
+        ...(includeActiveOrders !== undefined ? { includeActiveOrders } : {}),
+        ...(instructionChanged ? { instruction } : {}),
+        ...(Object.keys(timingEdits).length ? { pacing: {
+          intervalSeconds: timing('intervalSeconds', 60),
+          batchSize: timing('batchSize', 10),
+          batchPauseSeconds: timing('batchPauseSeconds', 300),
+        } } : {}),
+      } : undefined;
+      await api.patch(url, { edits: changed, settings: payload });
+      onSaved(excluded);
     } catch (error) {
-      setError(error.response?.data?.error || 'No se pudieron guardar los cambios.');
+      setError(error.response?.data?.error || (error.response ? 'No se pudieron guardar los cambios.' : error.message));
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <section aria-label="Editar mensajes pendientes" style={{ padding: 10, display: 'grid', gap: 8,
+    <section aria-label="Editar campaña" style={{ padding: 10, display: 'grid', gap: 8,
       border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: colors.bgPanel }}>
-      <strong>Editar mensajes pendientes</strong>
+      <strong>Editar campaña</strong>
+      {campaign && messages.length > 0 && <fieldset style={{ display: 'grid', gap: 8, border: 'none', padding: 0, margin: 0 }} disabled={busy}>
+        <legend>Ajustes de la campaña</legend>
+        <label>Nombre de la campaña
+          <input value={settings.name ?? campaign.name ?? ''} maxLength={200} style={fieldStyle}
+            onChange={event => updateSetting('name', event.target.value)} />
+        </label>
+        <label>Remitente de los pendientes
+          <select value={selectedChannel} disabled={methodsLoading} style={fieldStyle}
+            onChange={event => updateSetting('channelId', event.target.value)}>
+            {!channels.some(method => String(method.channelId) === currentChannel) &&
+              <option value={currentChannel}>Remitente actual</option>}
+            {channels.map(method => (
+              <option key={method.channelId} value={String(method.channelId)}
+                disabled={!method.available && String(method.channelId) !== currentChannel}>
+                {method.label}{method.phoneEnding ? ' · WhatsApp ' + method.phoneEnding : ''}
+                {!method.available ? ' · No disponible' : ''}{String(method.channelId) === currentChannel ? ' · Actual' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="button" onClick={() => onRefreshMethods()} disabled={methodsLoading}>Actualizar conexiones</button>
+        <label>Inicio programado (hora de Chile)
+          <input type="datetime-local" value={settings.scheduledFor ?? toChileInput(campaign.scheduledFor)}
+            onChange={event => updateSetting('scheduledFor', event.target.value)} style={fieldStyle} />
+        </label>
+        {[
+          ['intervalSeconds', 'Espera máxima entre mensajes (segundos)', 60, 1, 86400],
+          ['batchSize', 'Máximo de mensajes por lote', 10, 1, 5000],
+          ['batchPauseSeconds', 'Espera máxima entre lotes (segundos)', 300, 0, 86400],
+        ].map(([key, label, fallback, min, max]) => (
+          <label key={key}>{label}
+            <input type="number" min={min} max={max} step={1} style={fieldStyle} value={settings[key] ?? pacing[key] ?? fallback}
+              onChange={event => updateSetting(key, event.target.value)} />
+          </label>
+        ))}
+        <label><input type="checkbox" checked={settings.manualReplies ?? (pacing.manualReplies === true)}
+          onChange={event => updateSetting('manualReplies', event.target.checked)} /> Dejar los chats en modo manual antes de enviar</label>
+        <label><input type="checkbox" checked={settings.includeActiveOrders ?? (pacing.includeActiveOrders !== false)}
+          onChange={event => updateSetting('includeActiveOrders', event.target.checked)} /> Incluir clientes con pedidos vigentes</label>
+      </fieldset>}
       {recentExclusions > 0 && <span role="status">Se omitieron {recentExclusions} destinatarios que ya recibieron una campaña reciente.</span>}
       {messages === null && <span role="status">Cargando mensajes…</span>}
       {messages?.length === 0 && !error && <span>Ya no quedan mensajes pendientes.</span>}
@@ -154,9 +231,9 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
             style={{ ...fieldStyle, marginTop: 4, resize: 'vertical' }} />
         </label>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" disabled={!canGenerate} onClick={() => regenerate([selected])}>Regenerar este borrador</button>
-          {messages.length > 1 && <button type="button" disabled={!canGenerate}
-            onClick={() => regenerate(messages)}>Regenerar los {messages.length} pendientes</button>}
+          <button type="button" disabled={!canGenerate || edits[selected.id]?.exclude} onClick={() => regenerate([selected])}>Regenerar este borrador</button>
+          {activeMessages.length > 1 && <button type="button" disabled={!canGenerate}
+            onClick={() => regenerate(activeMessages)}>Regenerar los {activeMessages.length} pendientes</button>}
         </div>
         {progress && <span role="status">{progress.done} de {progress.total} revisados por la IA…</span>}
         {generationResult && !progress && <span role="status">
@@ -166,12 +243,27 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
         <select aria-label="Destinatario pendiente" value={index} disabled={busy} style={fieldStyle}
           onChange={event => setIndex(Number(event.target.value))}>
           {messages.map(({ id, name, phone }, position) => (
-            <option key={id} value={position}>{position + 1}. {name ? `${name} · ${phone}` : phone}{generationNotes[id] ? ' · Revisar' : ''}</option>
+            <option key={id} value={position}>{position + 1}. {name ? `${name} · ${phone}` : phone}{edits[id]?.exclude ? ' · Retirar' : generationNotes[id] ? ' · Revisar' : ''}</option>
           ))}
         </select>
+        <label><input type="checkbox" checked={edits[selected.id]?.exclude === true} disabled={busy}
+          onChange={event => editSelected({ exclude: event.target.checked })} /> Retirar a este destinatario de la campaña</label>
+        <details>
+          <summary>Retirar destinatarios por teléfono</summary>
+          <label>Un teléfono por línea
+            <textarea value={phonesToRemove} rows={3} style={fieldStyle} disabled={busy}
+              onChange={event => setPhonesToRemove(event.target.value)} />
+          </label>
+          <button type="button" disabled={busy || !matchedRemovals.length} onClick={() => {
+            setEdits(current => ({ ...current, ...Object.fromEntries(matchedRemovals.map(({ id }) =>
+              [id, { ...current[id], exclude: true }])) }));
+            setPhonesToRemove('');
+          }}>Marcar {matchedRemovals.length} para retirar</button>
+        </details>
+        {excluded > 0 && <span role="status">{excluded} destinatarios se omitirán al guardar.</span>}
         <textarea aria-label="Mensaje pendiente" value={edits[selected.id]?.message ?? selected.message}
           onChange={event => editSelected({ message: event.target.value })}
-          rows={6} maxLength={4096} disabled={busy} style={{ ...fieldStyle, resize: 'vertical' }} />
+          rows={6} maxLength={4096} disabled={busy || edits[selected.id]?.exclude} style={{ ...fieldStyle, resize: 'vertical' }} />
         {generationNotes[selected.id] && <div role="alert" style={{ color: colors.yellow }}>
           {generationNotes[selected.id]}{' '}
           <button type="button" disabled={busy} onClick={() => resolveGeneration(selected.id)}>Conservar este texto</button>
@@ -224,7 +316,7 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
       {error && <div role="alert" style={{ color: colors.red }}>{error}</div>}
       {invalid && <div role="alert" style={{ color: colors.red }}>Completa el texto de cada mensaje editado.</div>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        <button type="button" onClick={save} disabled={busy || invalid || unresolved > 0 || !changed.length}>
+        <button type="button" onClick={save} disabled={busy || invalid || senderUnavailable || unresolved > 0 || (!changed.length && !hasSettings)}>
           {saving ? 'Guardando…' : changed.length ? `Guardar cambios (${changed.length})` : 'Guardar cambios'}
         </button>
         <button type="button" onClick={onClose} disabled={busy}>Cerrar edición</button>

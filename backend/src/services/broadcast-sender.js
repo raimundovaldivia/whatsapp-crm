@@ -23,6 +23,7 @@ async function sendingMethods(orgId) {
     { provider: config?.provider === 'meta' ? 'meta' : 'kapso', channelId: null, label: config?.provider === 'meta' ? 'Meta · API oficial directa' : 'Kapso · API oficial', available: ['kapso', 'meta'].includes(config?.provider) },
     ...channels.filter(c => c.provider === 'evolution').map(c => ({
       provider: 'evolution', channelId: c.id, label: `Directo · ${c.name || c.phone_number || 'Evolution'}`,
+      phoneEnding: String(c.phone_number || '').replace(/\D/g, '').slice(-4),
       available: c.status === 'connected' && !c.connection_warning, connectionStatus: c.status,
       warning: c.connection_warning || null, checkedAt: c.checked_at, intervalSeconds: DIRECT_INTERVAL_SECONDS,
       batchSize: DIRECT_BATCH_SIZE, batchPauseSeconds: DIRECT_BATCH_PAUSE_SECONDS,
