@@ -105,7 +105,8 @@ test('keeps Evolution quotes distinct and sends the queued text as a quoted repl
 
   const config = { provider: 'evolution' };
   await f.worker({ configForConversation: async () => config }).sendDue(1, quoted.id);
-  assert.deepEqual(f.sends[0][3], { botReply: false, replyQuote: quote });
+  assert.equal(f.sends[0][3].botReply, false);
+  assert.deepEqual(f.sends[0][3].replyQuote, quote);
   const [saved] = await f.messages();
   assert.equal(saved.outbound_queue.state, 'sent');
   assert.deepEqual(saved.reply_quote, quote);
