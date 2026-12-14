@@ -2659,14 +2659,21 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       showToast('Agrega las ofertas y define un costo válido y un mínimo de 2 bandejas para despacho gratis.', 'error');
       return;
     }
-    const offersForDrafts = offerShipping ? campaignOffers.map(offer => Array.isArray(offer.scope?.combo_groups) ? offer : ({
-      ...offer,
-      scope: {
-        ...(typeof offer.scope === 'object' ? offer.scope : {}),
-        shipping: { city: 'La Serena y Coquimbo', fee, free_from_units: freeFrom,
-          ...(maxTrays == null ? {} : { max_units: maxTrays }) },
-      },
-    })) : campaignOffers;
+    const offersForDrafts = offerShipping ? campaignOffers.map(offer => {
+      const combo = Array.isArray(offer.scope?.combo_groups);
+      const trayIds = combo ? offerProductIds(offer).filter(id => campaignOfferProducts.some(product =>
+        String(product.id) === id && /\bbandeja\b/i.test(product.title))) : [];
+      if (combo && !trayIds.length) return offer;
+      return {
+        ...offer,
+        scope: {
+          ...(typeof offer.scope === 'object' ? offer.scope : {}),
+          shipping: { city: 'La Serena y Coquimbo', fee, free_from_units: freeFrom,
+            ...(maxTrays == null ? {} : { max_units: maxTrays }),
+            ...(combo ? { tray_product_ids: trayIds } : {}) },
+        },
+      };
+    }) : campaignOffers;
     if (campaignOffers.length && (offerProductsLoading || campaignOffers.some(offer =>
       !offer.product_id || !offerProductIds(offer).every(id => campaignOfferProducts.some(product => String(product.id) === id))))) {
       showToast('Revisa que cada oferta tenga un producto disponible para el público seleccionado.', 'error');
@@ -3566,7 +3573,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 <div key={index} className="campaign-offer-card">
                   <CampaignOfferFields offer={offer} number={index + 1} products={campaignOfferProducts}
                     disabled={offerProductsLoading}
-                    excludedProducts={excludedOfferProductIds(offer, campaignOffers.filter((_, k) => k !== index))}
+                    excludedProducts={excludedOfferProductIds(offer, campaignOffers.filter((_, k) => k !== index),
+                      campaignShippingEnabled && Boolean(campaignMaxTrays))}
                     onChange={updateOffer} />
                   <div className="campaign-offer-footer">
                     {productsInOffer.some(product => product.unit_cost == null || product.min_margin_pct == null) && (

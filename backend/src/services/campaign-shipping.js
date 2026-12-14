@@ -9,7 +9,8 @@ function parse(value) {
     || !Number.isSafeInteger(value.free_from_units) || value.free_from_units < 2
     || (value.max_units != null && (!Number.isSafeInteger(value.max_units) || value.max_units < value.free_from_units))) return null;
   return { city: value.city, fee: value.fee, free_from_units: value.free_from_units,
-    ...(value.max_units == null ? {} : { max_units: value.max_units }) };
+    ...(value.max_units == null ? {} : { max_units: value.max_units }),
+    ...(Array.isArray(value.tray_product_ids) ? { tray_product_ids: value.tray_product_ids } : {}) };
 }
 
 function terms(rule) {
@@ -33,6 +34,7 @@ function apply(quote, promotion, city, zone) {
     if (!configuredPlaces(offer.rule.city).includes(commune)) continue;
     const units = quote.items.reduce((total, item) => (
       String(item.campaign_group_id) === String(offer.offerId) && !item.free_gift
+        && (!offer.rule.tray_product_ids || offer.rule.tray_product_ids.includes(String(item.product_id)))
         ? total + Number(item.quantity) : total
     ), 0);
     if (!units) continue;

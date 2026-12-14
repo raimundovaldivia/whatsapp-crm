@@ -151,8 +151,18 @@ export function editReviewedEntry(plan, index, message) {
   } : entry) };
 }
 
-export function excludedOfferProductIds(offer, otherOffers) {
-  return otherOffers.filter(other => !isComboOffer(offer) || !isComboOffer(other)).flatMap(offerProductIds);
+function shareCampaignLimit(offer, other) {
+  const left = offer.scope?.shipping;
+  const right = other.scope?.shipping;
+  return isComboOffer(offer) !== isComboOffer(other) && left?.max_units != null
+    && ['max_units', 'city', 'fee', 'free_from_units'].every(key => left[key] === right?.[key]);
+}
+
+export function excludedOfferProductIds(offer, otherOffers, sharingConfigured = false) {
+  return otherOffers.filter(other => {
+    if (isComboOffer(offer) && isComboOffer(other)) return false;
+    return !(shareCampaignLimit(offer, other) || (sharingConfigured && isComboOffer(offer) !== isComboOffer(other)));
+  }).flatMap(offerProductIds);
 }
 
 export function offersConflict(offer, other) {
@@ -160,6 +170,7 @@ export function offersConflict(offer, other) {
     const name = comboNameKey(offer);
     return name !== '' && name === comboNameKey(other);
   }
+  if (shareCampaignLimit(offer, other)) return false;
   const ids = offerProductIds(other);
   return offerProductIds(offer).some(id => ids.includes(id));
 }
