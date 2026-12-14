@@ -218,6 +218,23 @@ function turn({ offers, previous, offerMenu, history = [], products, message, af
   };
   const catalog = new Map(products.filter(product => !product.deprecated_at && product.active !== false && product.available !== false)
     .map(product => [String(product.id ?? product.product_id), product]));
+  // Una consulta sobre el queso del combo no elige una opción ni modifica el pedido.
+  const asksAboutCheese = /^(?:hola )?(?:que quesos?(?: es| son| incluye| trae| viene| tienen)?|(?:de )?que tipo de queso(?: es| incluye| trae| viene)?|(?:el )?queso (?:de que es|es de (?:cabra|vaca|oveja))|(?:es )?de (?:cabra|vaca|oveja))(?: por favor)?$/.test(text);
+  const recentCampaign = menu.some(id => offers.some(offer => String(offer.id) === id
+    && String(offer.message_id) === String(latestOutbound?.id)));
+  if (asksAboutCheese && (pending || offerMenu?.length || recentCampaign || campaignReply)) {
+    const relevant = pending ? [pending] : menu.length
+      ? offers.filter(offer => menu.includes(String(offer.id))) : offers;
+    const cheeses = [...new Set(relevant.flatMap(offer => groupsOf(offer).flatMap(group =>
+      group.product_ids.map(id => catalog.get(id)?.title).filter(title => /\bquesos?\b/.test(normalize(title))))))];
+    if (cheeses.length) {
+      return {
+        ...(!pending && menu.length && { offerMenu: menu }),
+        response: 'El queso del combo es: ' + cheeses.join(' o ') + '.'
+          + (!pending && menu.length > 1 ? ' ¿Cuál de las opciones de la oferta prefieres?' : ''),
+      };
+    }
+  }
   const exact = !named.length && !menuNumber ? eggBundleMatches(offers, catalog, text) : [];
   if (exact.length > 1) return comboMenu(exact.map(match => match.offer), menu);
   const direct = exact[0];
