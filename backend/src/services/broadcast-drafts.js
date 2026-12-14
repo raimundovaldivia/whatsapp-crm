@@ -38,7 +38,7 @@ function validateRequest(body) {
       || campaignOffers.some(offer => !offer || typeof offer !== 'object' || Array.isArray(offer))) {
     throw fail('Configura hasta cinco ofertas.');
   }
-  if (hasOfferConflicts(campaignOffers)) throw fail('Usa nombres distintos para los combos y evita repetir productos en ofertas individuales.');
+  if (hasOfferConflicts(campaignOffers)) throw fail('Usa nombres distintos para los combos. Para ofertas individuales, configura una por producto.');
   if (body.contextSource && campaignOffers.length) throw fail('Las ofertas configuradas se usan en campañas de redacción individual.');
   return { instruction: body.instruction.trim(), phones, audienceType: body.audienceType || 'all', campaignOffers, contextSource: body.contextSource };
 }
