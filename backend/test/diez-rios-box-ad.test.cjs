@@ -268,7 +268,7 @@ test('la caja L de 180 se cotiza a $42.000 solo con la promoción y stock dispon
   assert.equal(noStock.specialPrices[box.id], undefined);
 });
 
-test('los cuatro anuncios comienzan con dos bandejas XL y conservan las ofertas anteriores', async () => {
+test('los anuncios de Meta comienzan con dos bandejas XL y conservan las ofertas anteriores', async () => {
   const { XL_OPENING_AD_IDS, openingReply, directPriceReply } = require('../src/services/diez-rios-box-ad');
   const box = { id: '3', sku: 'DR-EGG-BOX-XL-120', title: 'Caja de 120 huevos XL', priceMin: 39060 };
   const tray = { id: '4', sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', priceMin: 9990 };
