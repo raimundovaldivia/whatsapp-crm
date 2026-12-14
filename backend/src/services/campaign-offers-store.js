@@ -28,7 +28,7 @@ async function latestForConversation(pool, orgId, conversationId) {
 async function activeForConversation(pool, orgId, conversationId) {
   const { rows } = await pool.query(
     `SELECT DISTINCT ON (offer_key, member.product_id) po.*, member.product_id AS eligible_product_id,
-            pr.title AS product_title,
+            pr.title AS product_title, sent_message.content AS campaign_message_content,
             CASE WHEN po.scope ? 'combo_groups' THEN 'combo:' || lower(trim(po.scope->>'combo_name')) ELSE 'product' END AS offer_key
        FROM campaign_offers po
        CROSS JOIN LATERAL jsonb_array_elements_text(
@@ -36,6 +36,8 @@ async function activeForConversation(pool, orgId, conversationId) {
               ELSE COALESCE(po.scope->'product_ids', jsonb_build_array(po.product_id)) END
        ) member(product_id)
        LEFT JOIN products pr ON pr.id::text = member.product_id AND pr.organization_id = po.organization_id
+       LEFT JOIN messages sent_message ON po.scope ? 'combo_groups' AND sent_message.id = po.message_id
+         AND sent_message.conversation_id = po.conversation_id AND sent_message.direction = 'outbound'
       WHERE po.organization_id = $1 AND po.conversation_id = $2
         AND po.status IN ('sent', 'redeemed', 'expired', 'superseded')
       ORDER BY offer_key, member.product_id, COALESCE(po.sent_at, po.created_at) DESC, po.id DESC`,
