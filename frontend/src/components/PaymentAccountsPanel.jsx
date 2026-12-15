@@ -90,6 +90,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const batchDialogRef = useRef(null);
   const paymentRequestRef = useRef(false);
   const accountsRequestRef = useRef(0);
+  const loadedMonthRef = useRef(null);
   const [onlyDebtors, setOnlyDebtors] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
   const [transferFilter, setTransferFilter] = useState('all');
@@ -159,22 +160,42 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [voucher, closeVoucher]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ preserveList = false } = {}) => {
     const requestId = ++accountsRequestRef.current;
-    setLoading(true); setError('');
+    if (!preserveList) setLoading(true);
+    setError('');
     try {
       const accounts = await paymentProofsAPI.getAccounts(month);
-      if (requestId === accountsRequestRef.current) setData(accounts);
+      if (requestId !== accountsRequestRef.current) return;
+      loadedMonthRef.current = month;
+      setData(previous => {
+        if (!preserveList || !previous) return accounts;
+
+        // El saldo puede cambiar el orden del servidor mientras el chat está abierto.
+        const remaining = new Map(accounts.accounts.map(account => [account.key, account]));
+        const ordered = [];
+        for (const { key } of previous.accounts) {
+          if (!remaining.has(key)) continue;
+          ordered.push(remaining.get(key));
+          remaining.delete(key);
+        }
+        return { ...accounts, accounts: ordered.concat([...remaining.values()]) };
+      });
     } catch (err) {
       if (requestId === accountsRequestRef.current) {
-        setData(null);
+        if (!preserveList) {
+          loadedMonthRef.current = null;
+          setData(null);
+        }
         setError(err.response?.data?.error || err.message);
       }
     } finally {
       if (requestId === accountsRequestRef.current) setLoading(false);
     }
   }, [month]);
-  useEffect(() => { load(); }, [load, refreshKey]);
+  useEffect(() => {
+    load({ preserveList: loadedMonthRef.current === month });
+  }, [load, month, refreshKey]);
 
   const markPaid = async selected => {
     if (paymentRequestRef.current || loading || selected.length === 0) return;
@@ -461,7 +482,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           <h1><WalletCards size={21} aria-hidden="true" /> Cuenta corriente</h1>
           <div className="payment-accounts__period">
             <input aria-label="Mes de la cuenta corriente" type="month" min="2026-09" max={todayMonth()} value={month} disabled={busy} onChange={e => { if (e.target.value && e.target.value !== month) { setSelectedKeys(new Set()); setReminderResults(null); setLoading(true); setMonth(e.target.value); } }} />
-            <button type="button" aria-label="Actualizar cuentas" title="Actualizar cuentas" onClick={load} disabled={busy || loading}>
+            <button type="button" aria-label="Actualizar cuentas" title="Actualizar cuentas" onClick={() => load()} disabled={busy || loading}>
               <RefreshCw size={17} aria-hidden="true" />
             </button>
           </div>
