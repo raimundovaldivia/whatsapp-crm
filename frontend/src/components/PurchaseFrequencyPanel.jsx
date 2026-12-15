@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCw, Search, MessageSquare, Send } from 'lucide-react';
+import { RefreshCw, Search, MessageSquare, Send, Pencil } from 'lucide-react';
 import api, { conversationsAPI } from '../utils/api';
 import { useTheme } from '../theme.js';
 import { cadenceLabels, statusLabels, loyaltyLabels, customerLoyalty, filterFrequencyCustomers, latestConversationId, selectableFrequencyCustomers, toggleFrequencySelection } from '../utils/purchase-frequency.mjs';
@@ -7,6 +7,97 @@ import { cadenceLabels, statusLabels, loyaltyLabels, customerLoyalty, filterFreq
 const BroadcastPanel = lazy(() => import('./ReengagementPanel.jsx').then(module => ({ default: module.BroadcastPanel })));
 
 const PAGE_SIZE = 50;
+
+function CustomerEditDialog({ customer, colors, control, onClose, onSaved }) {
+  const dialog = useRef(null);
+  const [initial, setInitial] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.get('/contacts/by-phone', { params: { phone: customer.phone }, signal: controller.signal })
+      .then(({ data }) => {
+        if (controller.signal.aborted) return;
+        const contact = data.contact;
+        const values = {
+          name: contact?.name || customer.name,
+          address: contact?.address1 || contact?.address || '',
+          city: contact?.city || '',
+        };
+        setInitial(values);
+        setDraft(values);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setError('No se pudo cargar la ficha del cliente.');
+      });
+    return () => controller.abort();
+  }, [customer, attempt]);
+
+  async function save(event) {
+    event.preventDefault();
+    if (saving || !draft.name.trim()) return;
+    const changes = Object.fromEntries(Object.entries(draft)
+      .map(([field, value]) => [field, value.trim()])
+      .filter(([field, value]) => value !== initial[field].trim()));
+    if (!Object.keys(changes).length) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      const { data } = await api.patch(`/contacts/${encodeURIComponent(customer.phone)}`, changes);
+      if (!data.success) throw new Error('No se pudo guardar.');
+      onSaved(customer.phone, changes.name ? data.data?.name || changes.name : customer.name);
+    } catch {
+      setError('No se pudieron guardar los cambios. Intenta nuevamente.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog ref={dialog} aria-labelledby="frequency-edit-title"
+      onCancel={event => { event.preventDefault(); if (!saving) onClose(); }}
+      style={{ ...control, width: 'min(420px, calc(100% - 32px))', padding: 24, boxSizing: 'border-box' }}>
+      <h2 id="frequency-edit-title" style={{ fontSize: 18, margin: '0 0 6px' }}>Editar cliente</h2>
+      <p style={{ color: colors.textSecondary, margin: '0 0 16px' }}>{customer.phone}</p>
+      {error && <p role="alert">{error}</p>}
+      {draft ? (
+        <form onSubmit={save} style={{ display: 'grid', gap: 12 }}>
+          {[['name', 'Nombre'], ['address', 'Dirección'], ['city', 'Comuna']].map(([field, label]) => (
+            <label key={field} style={{ display: 'grid', gap: 5 }}>
+              {label}
+              <input style={control} value={draft[field]} required={field === 'name'} disabled={saving}
+                onChange={event => setDraft({ ...draft, [field]: event.target.value })} />
+            </label>
+          ))}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" style={control} disabled={saving} onClick={onClose}>Cancelar</button>
+            <button type="submit" style={control} disabled={saving || !draft.name.trim()}>
+              {saving ? 'Guardando…' : 'Guardar cambios'}
+            </button>
+          </div>
+        </form>
+      ) : <>
+        {!error && <p role="status">Cargando ficha…</p>}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button type="button" style={control} onClick={onClose}>Cancelar</button>
+          {error && <button type="button" style={control} onClick={() => { setError(''); setAttempt(value => value + 1); }}>Reintentar</button>}
+        </div>
+      </>}
+    </dialog>
+  );
+}
 
 export default function PurchaseFrequencyPanel({ onOpenConversation, canSendFollowup = false }) {
   const { colors } = useTheme();
@@ -22,10 +113,21 @@ export default function PurchaseFrequencyPanel({ onOpenConversation, canSendFoll
   const [page, setPage] = useState(1);
   const [openingChat, setOpeningChat] = useState(false);
   const [chatNotice, setChatNotice] = useState('');
+  const [editingCustomer, setEditingCustomer] = useState(null);
+  const [editNotice, setEditNotice] = useState('');
   const [selected, setSelected] = useState(new Set());
   const [followupPhones, setFollowupPhones] = useState(null);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  function applyCustomerEdit(phone, name) {
+    setData(current => ({
+      ...current,
+      customers: current.customers.map(customer => customer.phone === phone ? { ...customer, name } : customer),
+    }));
+    setEditingCustomer(null);
+    setEditNotice('Cliente actualizado.');
+  }
 
   async function openChat(customer) {
     setOpeningChat(true);
@@ -143,6 +245,7 @@ export default function PurchaseFrequencyPanel({ onOpenConversation, canSendFoll
       </div>
       <p style={{ ...muted, lineHeight: 1.6 }}>Para seguimiento incluye fechas estimadas vencidas o dentro de los próximos 3 días y excluye a quienes tienen un pedido pendiente de entrega o se dieron de baja. Frecuencia = intervalo mediano entre los últimos 12 días distintos de compra, usando pedidos pagados o entregados del historial del CRM. Excluye borradores, cancelaciones y reembolsos totales. La fecha es orientativa; una sola fecha de compra no permite estimarla.</p>
       {chatNotice && <p role="status">{chatNotice}</p>}
+      {editNotice && <p role="status">{editNotice}</p>}
       {canSendFollowup && <div aria-label="Selección para seguimiento" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '12px 0' }}>
         <strong aria-live="polite">{chosen.length} seleccionados</strong>
         <button style={control} disabled={!eligible.length || eligible.length > 5000} onClick={() => setSelected(new Set(eligible.map(customer => customer.phone)))}>Seleccionar los {eligible.length} del filtro</button>
@@ -173,7 +276,16 @@ export default function PurchaseFrequencyPanel({ onOpenConversation, canSendFoll
               </td>
               <td style={cell}>{customer.nextPurchase || 'Sin estimación'}{customer.daysUntilNext != null && <div style={muted}>{customer.daysUntilNext < 0 ? `Hace ${-customer.daysUntilNext} días` : customer.daysUntilNext === 0 ? 'Hoy' : `En ${customer.daysUntilNext} días`}</div>}</td>
               <td style={cell}><span style={{ color: customer.status === 'overdue' ? colors.warning : colors.textSecondary }}>{statusLabels[customer.status]}</span></td>
-              <td style={cell}>{onOpenConversation && <button aria-label={`Abrir chat de ${customer.name}`} title="Abrir chat" disabled={openingChat} style={{ ...control, cursor: 'pointer' }} onClick={() => openChat(customer)}><MessageSquare size={16} /></button>}</td>
+              <td style={cell}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+                  <button type="button" aria-label={`Editar a ${customer.name}`}
+                    style={{ ...control, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}
+                    onClick={() => { setEditNotice(''); setEditingCustomer(customer); }}>
+                    <Pencil size={14} aria-hidden="true" /> Editar
+                  </button>
+                  {onOpenConversation && <button aria-label={`Abrir chat de ${customer.name}`} title="Abrir chat" disabled={openingChat} style={{ ...control, cursor: 'pointer' }} onClick={() => openChat(customer)}><MessageSquare size={16} /></button>}
+                </div>
+              </td>
             </tr>; })}</tbody>
           </table>
         </div>
@@ -184,5 +296,7 @@ export default function PurchaseFrequencyPanel({ onOpenConversation, canSendFoll
         </div>
       </>}
     </>}
+    {editingCustomer && <CustomerEditDialog customer={editingCustomer} colors={colors} control={control}
+      onClose={() => setEditingCustomer(null)} onSaved={applyCustomerEdit} />}
   </section>;
 }
