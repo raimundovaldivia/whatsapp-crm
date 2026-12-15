@@ -117,9 +117,13 @@ function isPickupRequest(value = '') {
   return /\b(?:ir (?:yo )?a (?:buscarl[oa]s?|recogerl[oa]s?|retirarl[oa]s?|buscar|recoger|retirar)|pas(?:o|ar|are) (?:yo )?(?:a|por) (?:buscarl[oa]s?|recogerl[oa]s?|retirarl[oa]s?|buscar|recoger|retirar|el pedido)|(?:puedo|quiero|prefiero|donde|como|cuando) (?:pasar a )?(?:retirar|recoger)|retiro (?:en tienda|en local|en persona))\b/.test(text);
 }
 
+function isStandaloneDeliveryPreference(value) {
+  return /^(?:para )?(?:hoy|manana)(?: (?:en la |por la )?(?:manana|tarde|noche))?(?: (?:tipo|a las|como a las) (?:[01]?\d|2[0-3])(?::[0-5]\d)?(?:\s*(?:am|pm|h|horas))?)?[.!]?$/u.test(normalize(value));
+}
+
 function isCheckoutPriceQuestion(value = '') {
   const text = normalize(value).replace(/[¿?¡!.,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return /^(?:(?:y )?(?:el )?(?:precio?|total) (?:varia|cambia)(?: si (?:son|llevo|compro) (?:\d+|una|dos|tres|cuatro)(?: bandejas?)?)?|(?:y )?cuanto (?:sale[n]?|cuesta[n]?) (?:las |los )?(?:\d+|una|dos|tres|cuatro)(?: bandejas?)?|(?:y )?(?:hay|hacen|tiene) descuento por (?:llevar )?(?:\d+|una|dos|tres|cuatro)(?: bandejas?)?)$/u.test(text);
+  return /^(?:(?:y )?(?:en )?cuanto (?:saldria|sale|cuesta|queda|seria)(?: (?:en )?total)?|(?:y )?(?:el )?(?:precio?|total) (?:varia|cambia)(?: si (?:son|llevo|compro) (?:\d+|una|dos|tres|cuatro)(?: bandejas?)?)?|(?:y )?cuanto (?:sale[n]?|cuesta[n]?) (?:las |los )?(?:\d+|una|dos|tres|cuatro)(?: bandejas?)?|(?:y )?(?:hay|hacen|tiene) descuento por (?:llevar )?(?:\d+|una|dos|tres|cuatro)(?: bandejas?)?)$/u.test(text);
 }
 
 function isRepeatedSummaryComplaint(value = '') {
@@ -189,8 +193,10 @@ module.exports = {
   isPickupRequest,
   requestsDispatchInstead,
   isCheckoutPriceQuestion,
+  isStandaloneDeliveryPreference,
   isRepeatedSummaryComplaint,
   unexpectedItemsFromBareAffirmative,
   isWholesaleInquiry,
   _sameItem: sameItem,
 };
+
