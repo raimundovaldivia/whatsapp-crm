@@ -76,6 +76,7 @@ const ROUTE_TODAY_PATTERNS = [
 ];
 
 const DELIVERY_AVAILABILITY_PATTERNS = [
+  /\bcu[aá]ndo\b.{0,25}\b(?:hacen|hay|tienen)\s+(?:el\s+)?(?:reparto|despacho|entregas?)\b/iu,
   /\b(reparten?|despachan?|entregan?|env[ií]an?)\b.{0,35}\b(hoy|ma[ñn]ana|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/iu,
   /\b(hoy|ma[ñn]ana|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b.{0,35}\b(reparten?|despachan?|entregan?|env[ií]an?)\b/iu,
   /\b(hasta\s+qu[eé]\s+hora|horario\s+de\s+(?:reparto|entrega|despacho))\b/iu,
@@ -1446,6 +1447,21 @@ REGLAS ABSOLUTAS:
   if (!activeOrder && !['confirmed', 'awaiting_payment', 'opted_out'].includes(currentState)
       && (sentCampaignCombos.length || orderDraft?.campaign_combo || orderDraft?.campaign_combo_menu?.length)) {
     const previous = orderDraft?.campaign_combo;
+    const pendingCombo = previous && sentCampaignCombos.some(offer => String(offer.id) === String(previous.id));
+    if (pendingCombo && !previous.complete && DELIVERY_AVAILABILITY_PATTERNS.some(pattern => pattern.test(userMessage))
+        && /^\s*¿?\s*(?:cu[aá]ndo|qu[eé] horario|hasta qu[eé] hora|(?:reparten|despachan|entregan))\b/iu.test(userMessage)) {
+      return {
+        response: deliverySchedule ? `El horario habitual de reparto es ${deliverySchedule}. ¿Para qué sector necesitas la entrega?`
+          : '¿En qué sector necesitas la entrega? Así puedo ayudarte a revisar cuándo hay reparto.',
+        agentType: 'orders', newState: currentState,
+      };
+    }
+    const comboDeliveryPreference = pendingCombo && previous.complete
+      && orderInputPolicy.isStandaloneDeliveryPreference(userMessage);
+    if (comboDeliveryPreference) {
+      return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto,
+        { ...orderCtx, preserveComboItems: true, comboDeliveryPreference: userMessage.trim() });
+    }
     const comboTurn = campaignCombos.turn({
       offers: sentCampaignCombos, previous, products, message: userMessage,
       offerMenu: orderDraft?.campaign_combo_menu, history,
@@ -3144,7 +3160,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     && ordersAgent.hasRequiredData(orderDraft) && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
       || orderInputPolicy.isApprovalFragment(userMessage) || orderInputPolicy.isCheckoutPaymentQuestion(userMessage));
   const updatedDraft = checkout.normalizeDraft(preserveFreshnessPreference(
-    (preservesReviewedDraft || asksPrice) ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, [catalogReference, orderCtx.locationGuidance].filter(Boolean).join('\n\n')),
+    (preservesReviewedDraft || asksPrice || orderCtx.comboDeliveryPreference) ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, [catalogReference, orderCtx.locationGuidance].filter(Boolean).join('\n\n')),
     userMessage
   ));
   delete updatedDraft.campaign_combo;
@@ -3233,6 +3249,10 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   // semana aislado no reemplaza una fecha ya acordada en turnos anteriores.
   if (explicitDelivery.date && (!updatedDraft.delivery_date || explicitDelivery.source !== 'weekday')) {
     updatedDraft.delivery_date = explicitDelivery.date;
+    if (orderCtx.comboDeliveryPreference) {
+      const notes = String(updatedDraft.notes || '').split('\n').filter(note => !note.startsWith('Horario solicitado para el despacho: '));
+      updatedDraft.notes = [...notes.filter(Boolean), `Horario solicitado para el despacho: ${orderCtx.comboDeliveryPreference}`].join('\n');
+    }
   }
   const todayForOrder = todayISOChile(orderNow);
   const requestedDeliveryDate = toISODate(updatedDraft.delivery_date);
@@ -3333,7 +3353,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
     const lastOutbound = [...history].reverse().find(message => message.direction === 'outbound');
     const clarification = `Me falta saber qué color prefieres. ${colorQuestion}`;
-    if (lastOutbound?.content === clarification) return handoffCheckout();
+    if (!asksPrice && lastOutbound?.content === clarification) return handoffCheckout();
     const response = lastOutbound?.content === colorQuestion ? clarification : colorQuestion;
     return { response, agentType: 'orders', newState: 'collecting_order' };
   }
@@ -3491,10 +3511,17 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const pricingText   = promoPricing + pricing.pricingContext(priced);
   const ready = ordersAgent.hasRequiredData(updatedDraft);
   const acceptedReview = checkout.matchesReview(orderDraft, updatedDraft, priced, history);
-  if (asksPrice && (acceptedReview || (!ready && !campaignApplies))) {
+  if (asksPrice && (acceptedReview || !ready)) {
     const nextStep = acceptedReview ? '¿Confirmas el pedido del resumen anterior?' : '';
     return { response: [checkout.priceReply(priced, products), nextStep].filter(Boolean).join('\n\n'),
       agentType: 'orders', newState: 'collecting_order' };
+  }
+  if (orderCtx.comboDeliveryPreference && !ready && explicitDelivery.date) {
+    const missing = ordersAgent.missingFields(updatedDraft);
+    return {
+      response: `Anoté tu preferencia de entrega para el ${formatDateEs(explicitDelivery.date)} («${orderCtx.comboDeliveryPreference}»). El horario queda pendiente de confirmación. Para completar el pedido me falta ${joinNatural(missing)}.`,
+      agentType: 'orders', newState: 'collecting_order',
+    };
   }
   if (ready && !(acceptedReview && ordersAgent.isOrderConfirmed('', userMessage, updatedDraft))) {
     if (acceptedReview) {
@@ -3930,3 +3957,4 @@ module.exports = {
   _customerNoteContext: customerNoteContext,
   _effectiveOrderNote: effectiveOrderNote,
 };
+

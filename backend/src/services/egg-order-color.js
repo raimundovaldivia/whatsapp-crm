@@ -32,6 +32,10 @@ function itemFormat(item, formats) {
   return matches.length === 1 ? matches[0][0] : null;
 }
 
+function splitJoinedColor(text) {
+  return text.replace(/\b(las?|los)(cafes?|mixt[oa]s?|blanc[oa]s?)\b/g, '$1 $2');
+}
+
 function requestedColors(text) {
   const positive = text.replace(/\b(?:no(?: quiero| prefiero)?|sin)\s+(?:(?:las?|los|solo)\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/g, '');
   if (positive !== text) return requestedColors(positive);
@@ -51,7 +55,7 @@ function requestedColors(text) {
 function chooseColors({ products, previous, draft, message, affirmative }) {
   const formats = variants(products);
   if (!formats.size) return null;
-  const text = normalize(message);
+  const text = splitJoinedColor(normalize(message));
   const pending = previous._egg_color_pending;
   const isColorReply = /^\s*(?:(?:en|las?|los|ambas|todos|solo|las dos|una|1|dos|2)\s+)*(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/.test(text)
     || /\b(?:bandejas?|huevos?|prefiero|quiero|dejame|anotame|de cada)\b/.test(text)
@@ -137,4 +141,5 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
   return null;
 }
 
-module.exports = { chooseColors };
+module.exports = { chooseColors, splitJoinedColor };
+

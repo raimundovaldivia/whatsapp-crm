@@ -1,5 +1,7 @@
 'use strict';
 
+const { splitJoinedColor } = require('./egg-order-color');
+
 const normalize = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const groupsOf = offer => Array.isArray(offer?.scope?.combo_groups) ? offer.scope.combo_groups : null;
@@ -96,7 +98,7 @@ function withoutItems(items = [], selected = []) {
 
 function choiceFor(group, products, text) {
   const colors = value => value.replace(/\b(cafes?|blanc[oa]s?|mixt[oa]s?)\b/g, color => color.slice(0, 3));
-  text = colors(text);
+  text = colors(splitJoinedColor(text));
   const options = group.product_ids.map(id => [id, colors(normalize(products.get(id)?.title))]).filter(([, title]) => title);
   const full = options.filter(([, title]) => hasPhrase(text, title));
   if (full.length) return full.length === 1 ? full[0][0] : null;
@@ -372,3 +374,4 @@ function matchesRedemption(offer, lines) {
 }
 
 module.exports = { groupsOf, comboNameKey, productIds, validate, turn, allocate, matchesRedemption, withoutItems };
+
