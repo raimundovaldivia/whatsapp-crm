@@ -86,20 +86,24 @@ function calculate(input, catalog, context, promotionPrices = {}, manualPromotio
     lineSaving += line.item_discount;
   }
   number(baseTotal, 'El total de los productos es demasiado alto.');
-  const total = present(input.manualTotal) ? number(input.manualTotal, 'Ingresa un total válido en pesos.')
+  const productsTotal = present(input.manualTotal) ? number(input.manualTotal, 'Ingresa un total válido en pesos.')
     : subtotal - reduction(subtotal, input.discount, input.discountType);
+  const deliveryFee = present(input.deliveryFee)
+    ? number(input.deliveryFee, 'Ingresa un cargo de despacho válido en pesos.') : 0;
+  const total = number(productsTotal + deliveryFee, 'El total del pedido es demasiado alto.');
   // Allocate the order adjustment in whole pesos. Legacy consumers multiply price by quantity.
   const weightTotal = subtotal || lines.reduce((sum, line) => sum + line.quantity, 0);
   let weight = 0, assigned = 0;
   for (const line of lines) {
     weight += subtotal ? line.before_order_discount : line.quantity;
-    const running = weight === weightTotal ? total : Math.round(total * (weight / weightTotal));
+    const running = weight === weightTotal ? productsTotal : Math.round(productsTotal * (weight / weightTotal));
     line.line_total = running - assigned;
     line.order_adjustment = line.line_total - line.before_order_discount;
     line.price = line.line_total / line.quantity;
     assigned = running;
   }
-  const quote = { items: lines, baseTotal, volumeSaving, lineSaving, subtotal, orderAdjustment: total - subtotal, total, saving: baseTotal - total };
+  const quote = { items: lines, baseTotal, volumeSaving, lineSaving, subtotal, orderAdjustment: productsTotal - subtotal, total, saving: baseTotal - productsTotal,
+    ...(deliveryFee > 0 ? { deliveryFee, productsTotal } : {}) };
   quote.signature = createHash('sha256').update(JSON.stringify(quote)).digest('hex');
   return quote;
 }
@@ -168,6 +172,9 @@ function summary(quote) {
   if (quote.saving > 0) {
     const percent = (100 * quote.saving / quote.baseTotal).toLocaleString('es-CL', { maximumFractionDigits: 2 });
     lines.push('Ahorro total: ' + money(quote.saving) + ' (' + percent + '%)');
+  }
+  if (quote.deliveryFee > 0) {
+    lines.push('Subtotal productos: ' + money(quote.productsTotal), 'Despacho: ' + money(quote.deliveryFee));
   }
   lines.push('Total: ' + money(quote.total));
   return lines.join('\n');

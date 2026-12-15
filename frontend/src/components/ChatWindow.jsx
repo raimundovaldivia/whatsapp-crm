@@ -427,7 +427,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [newProdEmpresas, setNewProdEmpresas] = useState([]); // lista de empresa contacts
   const [newProdSelEmpresas, setNewProdSelEmpresas] = useState(new Set()); // seleccionadas
   const [newProdForEmpresas, setNewProdForEmpresas] = useState(false); // toggle "solo ciertas empresas"
-  const [lineDiscounts, setLineDiscounts] = useState({});
+  const [lineAdjustments, setLineAdjustments] = useState({});
 
 
   // Merge modal state
@@ -1055,7 +1055,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     setOrderCity('');
     setOrderDetails(addressDetails());
     setOrderNote(customerNote || '');
-    setLineDiscounts({});
+    setLineAdjustments({});
     pricing.reset();
     setOrderError('');
     setProductsLoading(true);
@@ -1097,7 +1097,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       }
       if (draft.items.length) {
         setOrderItems(items);
-        setLineDiscounts({});
+        setLineAdjustments({});
       }
       if (draft.address) {
         setOrderAddress(draft.address);
@@ -1140,7 +1140,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     if (Object.keys(orderItems).length && !window.confirm(`¿Reemplazar los productos de la nueva orden con los de ${label}?`)) return;
 
     setOrderItems(items);
-    setLineDiscounts({});
+    setLineAdjustments({});
     pricing.reset();
     setOrderError('');
     setOrderProductSearch('');
@@ -1166,7 +1166,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
 
   const setQty = (id, delta) => {
     if ((orderItems[id] || 0) + delta <= 0) {
-      setLineDiscounts(previous => { const next = { ...previous }; delete next[id]; return next; });
+      setLineAdjustments(previous => { const next = { ...previous }; delete next[id]; return next; });
     }
     setOrderItems(prev => {
       const cur = prev[id] || 0;
@@ -1195,7 +1195,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       setOrderDeliveryDate('');
       setOrderDetails(addressDetails());
       setOrderNote('');
-      setLineDiscounts({});
+      setLineAdjustments({});
     } catch (err) {
       if (err.response?.status === 409) pricing.refresh();
       setOrderError(err.response?.data?.error || err.message);
@@ -1235,15 +1235,15 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   };
 
   const selectedLines = Object.entries(orderItems).map(([id, quantity]) => ({
-    productId: id, quantity, name: products.find(p => String(p.id) === id)?.title || '', ...lineDiscounts[id],
+    productId: id, quantity, name: products.find(p => String(p.id) === id)?.title || '', ...lineAdjustments[id],
   }));
   const pricing = useManualOrderPricing(conversation?.phone_number, selectedLines, showOrderModal);
   const todayForDelivery = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date());
   const orderBlocked = creatingOrder || preparingOrder || productsLoading || !pricing.quote ||
     Boolean(orderDeliveryDate && orderDeliveryDate < todayForDelivery) || (orderReview?.needsReview && !reviewAccepted);
-  const changeLineDiscount = (index, changes) => {
+  const changeLineAdjustment = (index, changes) => {
     const id = selectedLines[index].productId;
-    setLineDiscounts(previous => ({ ...previous, [id]: { ...previous[id], ...changes } }));
+    setLineAdjustments(previous => ({ ...previous, [id]: { ...previous[id], ...changes } }));
   };
   const productSearchTerm = normalizeProductSearch(orderProductSearch);
   const filteredOrderProducts = productSearchTerm
@@ -2667,7 +2667,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 />
                 <div className="new-order-message">Solo visible para el equipo de despacho.</div>
               </div>
-              <ManualOrderPricing colors={colors} pricing={pricing} items={selectedLines} onLineChange={changeLineDiscount} />
+              <ManualOrderPricing colors={colors} pricing={pricing} items={selectedLines} onLineChange={changeLineAdjustment} editUnitPrice />
 
               {orderReview?.needsReview && <label className="new-order-check new-order-field-warning">
                 <input type="checkbox" checked={reviewAccepted} onChange={e => setReviewAccepted(e.target.checked)} />

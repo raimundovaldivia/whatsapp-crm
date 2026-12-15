@@ -66,4 +66,13 @@ function readLegacyDriverAddress(body) {
     ...(parts[3] !== undefined && { addressDescription: parts[3] }) };
 }
 
-module.exports = { addressDetails, shippingObject, shopifyAddress, legacyDriverResponse, readLegacyDriverAddress };
+function orderDeliveryFee(raw) {
+  const fee = Number(shippingObject(raw).delivery_fee);
+  return Number.isSafeInteger(fee) && fee > 0 ? fee : 0;
+}
+
+function withOrderDeliveryFee(raw, fee, total) {
+  return { ...shippingObject(raw), delivery_fee: fee, products_total: total - fee };
+}
+
+module.exports = { orderDeliveryFee, withOrderDeliveryFee, addressDetails, shippingObject, shopifyAddress, legacyDriverResponse, readLegacyDriverAddress };
