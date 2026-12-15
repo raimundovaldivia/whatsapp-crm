@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
-const { getContext, updateFromChat } = require('../src/services/chat-payment-proofs');
+const { getContext, updateFromChat, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
 
 test('chat vouchers apply once, support installments and keep existing paid orders intact', async t => {
   const db = new PGlite();
@@ -58,6 +58,27 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   assert.equal(evidence.verification_method, 'chat_evidence');
   assert.deepEqual((await db.query('SELECT * FROM orders WHERE id=2')).rows[0], orderBefore);
   assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM order_installments')).rows[0].count, 1);
+
+  await db.exec(
+    "INSERT INTO orders (id,organization_id,conversation_id,status,total_price,payment_method,customer_phone) VALUES " +
+    "(5,1,1,'entregado',14900,'transferencia','911111111'),(6,1,1,'entregado',14900,'transferencia','56911111111');" +
+    "INSERT INTO payment_proofs (id,organization_id,conversation_id,order_id,customer_phone,status) VALUES " +
+    "(101,1,1,NULL,'+56 9 1111 1111','pre_verified'),(102,1,1,6,'56911111111','pending')," +
+    "(103,2,3,NULL,'56911111111','pending'),(104,1,1,NULL,'56911111111','pending');"
+  );
+  const verifyAccount = (proofId, orderId, amount, reference) =>
+    verifyFromAccounts(pool, 1, 7, proofId, { orderId, amount, reference });
+  await assert.rejects(verifyAccount(101, 3, 14900, 'OP-1122'), { status: 404 });
+  await assert.rejects(verifyAccount(101, 5, 15000, 'OP-1122'), { status: 409 });
+  await assert.rejects(verifyAccount(102, 5, 14900, 'OP-1122'), { status: 409 });
+  await assert.rejects(verifyAccount(103, 5, 14900, 'OP-1122'), { status: 404 });
+  assert.equal((await db.query('SELECT order_id FROM payment_proofs WHERE id=101')).rows[0].order_id, null);
+  assert.equal((await verifyAccount(101, 5, 5000, 'OP-1122')).verification_method, 'chat_installment');
+  await verifyAccount(101, 5, 5000, 'OP-1122');
+  await assert.rejects(verifyAccount(104, 5, 5000, 'op1122'), { status: 409 });
+  assert.equal((await verifyAccount(104, 5, 9900, 'OP-3344')).verification_method, 'chat_payment');
+  assert.equal((await db.query('SELECT status FROM orders WHERE id=5')).rows[0].status, 'paid');
+  assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM order_installments WHERE order_id='5'")).rows[0].count, 1);
 
   async function rejectDuplicate() {
     await apply(2, 1, 'link');
