@@ -391,8 +391,8 @@ test('transfer credit stays on the customer account across months and does not m
   t.after(() => engine.close());
   await engine.exec(`
     INSERT INTO organizations(id,name,slug) VALUES(1,'A','a'), (2,'B','b');
-    INSERT INTO orders(id,organization_id,customer_phone,customer_name,total_price,status,payment_method,created_at,delivered_at)
-      VALUES (21,1,'9 1234 5678','Cliente A',12000,'entregado','transferencia','2026-12-08','2026-12-09');
+    INSERT INTO orders(id,organization_id,customer_phone,customer_name,items,total_price,status,payment_method,created_at,delivered_at)
+      VALUES (21,1,'9 1234 5678','Cliente A','[]',12000,'entregado','transferencia','2026-12-08','2026-12-09');
     INSERT INTO payment_account_credits (proof_id,organization_id,order_id,customer_phone,customer_name,amount,created_at)
       VALUES (100,1,20,'+56 9 1234 5678','Cliente A',5100,'2026-12-10T12:00:00Z'),
              (101,2,30,'+56 9 1234 5678','Cliente B',9000,'2026-12-10T12:00:00Z'),
