@@ -120,3 +120,42 @@ test('existing databases can reserve Evolution recipients after startup without 
     await engine.close();
   }
 });
+
+test('existing production databases can read payment accounts after creating the credits table', async t => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const { load } = require('./helpers.cjs');
+  const engine = new PGlite();
+  t.after(() => engine.close());
+  const query = (sql, params) => params?.length ? engine.query(sql, params) : engine.exec(sql).then(results => results.at(-1));
+  class Pool {
+    query(...args) { return query(...args); }
+    async connect() { return { query, release() {} }; }
+    async end() {}
+  }
+
+  const { setupDatabase, ensurePaymentAccountCredits } = load('src/db/setup.js', { pg: { Pool } });
+  await setupDatabase();
+  await engine.exec(`
+    DROP TABLE payment_account_credits;
+    INSERT INTO organizations(id,name,slug) VALUES (1,'Tienda','tienda');
+    INSERT INTO orders(id,organization_id,customer_name,customer_phone,items,total_price,status,payment_method,created_at,delivered_at)
+      VALUES (21,1,'Cliente','56912345678','[]',14900,'entregado','transferencia','2026-12-08','2026-12-09');
+  `);
+  const pool = new Pool();
+  const { getAccounts } = load('src/services/payment-accounts.js', {
+    '../db/database': load('src/db/database.js', { pg: { Pool } }),
+  });
+  const readAccounts = () => getAccounts(1, '2026-12');
+  await assert.rejects(readAccounts, /relation "payment_account_credits" does not exist/);
+
+  const start = () => prepareDatabase(() => assert.fail('Must skip full setup'), { SKIP_DATABASE_SETUP: '1' },
+    () => ensurePaymentAccountCredits(pool));
+  await start();
+  assert.equal((await readAccounts()).summary.receivable, 14900);
+  await engine.exec(`
+    INSERT INTO payment_account_credits (proof_id,organization_id,order_id,customer_phone,amount,created_at)
+      VALUES (1,1,21,'56912345678',100,'2026-12-09T12:00:00Z');
+  `);
+  await start();
+  assert.equal((await readAccounts()).accounts[0].credit_balance, 100);
+});
