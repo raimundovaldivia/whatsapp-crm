@@ -76,6 +76,16 @@ router.patch('/chat/:messageId', canReviewProofs, async (req, res) => {
   }
 });
 
+router.patch('/:id/account-verification', canReviewProofs, async (req, res) => {
+  try {
+    const proof = await chatProofs.verifyFromAccounts(db.getPool(), req.orgId, req.userId, Number(req.params.id), req.body);
+    res.json({ proof });
+  } catch (err) {
+    if (!err.status) console.error('[Payments/account-proof]', err.message);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo verificar el comprobante.' });
+  }
+});
+
 // ── GET /api/payment-proofs/:id/image ───────────────────────────────
 // Descarga y retransmite la imagen desde WhatsApp/Kapso. Los comprobantes
 // nuevos guardan la URL directa firmada que llega en el webhook; los antiguos
