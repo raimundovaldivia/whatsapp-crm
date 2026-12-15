@@ -110,6 +110,10 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [voucherLoading, setVoucherLoading] = useState(false);
   const [voucherError, setVoucherError] = useState('');
   const voucherRequestRef = useRef(0);
+  const voucherSaveRef = useRef(false);
+  const [voucherAmount, setVoucherAmount] = useState('');
+  const [voucherReference, setVoucherReference] = useState('');
+  const [voucherSaveError, setVoucherSaveError] = useState('');
   const [sendingReminders, setSendingReminders] = useState(false);
   const [reminderResults, setReminderResults] = useState(null);
   const reminderDialogRef = useRef(null);
@@ -119,6 +123,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const busy = savingPayment !== null || sendingReminders;
 
   const closeVoucher = useCallback(() => {
+    if (voucherSaveRef.current) return;
     voucherRequestRef.current += 1;
     setVoucher(null);
     setVoucherImageUrl(null);
@@ -126,9 +131,14 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     setVoucherError('');
   }, []);
 
-  const openVoucher = useCallback(async ({ id, customerMatch = false }) => {
+  const openVoucher = useCallback(async details => {
+    if (voucherSaveRef.current) return;
+    const { id } = details;
     const requestId = ++voucherRequestRef.current;
-    setVoucher({ id, customerMatch });
+    setVoucher(details);
+    setVoucherAmount('');
+    setVoucherReference('');
+    setVoucherSaveError('');
     setVoucherImageUrl(null);
     setVoucherError('');
     setVoucherLoading(true);
@@ -196,6 +206,40 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   useEffect(() => {
     load({ preserveList: loadedMonthRef.current === month });
   }, [load, month, refreshKey]);
+
+  const verifyVoucher = async event => {
+    event.preventDefault();
+    if (paymentRequestRef.current || loading || sendingReminders || voucherLoading || !voucherImageUrl || !voucher?.order) return;
+    const { id, order } = voucher;
+    const sessionToken = authSession.token;
+    voucherSaveRef.current = true;
+    paymentRequestRef.current = true;
+    setSavingPayment(new Set([orderKey(order)]));
+    setVoucherSaveError('');
+    setPaymentNotice('');
+    let verified = false;
+    try {
+      const { data: { proof } } = await api.patch(`/payment-proofs/${id}/account-verification`, {
+        orderId: Number(order.id),
+        amount: Number(voucherAmount),
+        reference: voucherReference.trim(),
+      });
+      if (authSession.isCurrent(sessionToken)) {
+        setPaymentNotice(proof.verification_method === 'chat_installment'
+          ? `Abono verificado en el pedido ${order.label}.`
+          : `Comprobante verificado en el pedido ${order.label}.`);
+        await load({ preserveList:true });
+        verified = true;
+      }
+    } catch (err) {
+      setVoucherSaveError(err.response?.data?.error || 'No se pudo verificar el comprobante.');
+    } finally {
+      voucherSaveRef.current = false;
+      paymentRequestRef.current = false;
+      setSavingPayment(null);
+      if (verified) closeVoucher();
+    }
+  };
 
   const markPaid = async selected => {
     if (paymentRequestRef.current || loading || selected.length === 0) return;
@@ -372,10 +416,14 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     const linkedId = order.evidence?.voucher_id;
     const customerId = order.customer_reviewable_proof_id;
     const style = { ...inputStyle, cursor:'pointer', whiteSpace:'nowrap' };
+    const canVerify = order.source === 'bot' && paymentStatus(order) !== 'closed'
+      && (order.paid || Number(order.transfer_amount) > 0);
+    const linkedReviewable = ['pending', 'pre_verified'].includes(order.evidence?.voucher_status);
     return <>
-      {linkedId && <button type="button" style={style} onClick={() => openVoucher({ id: linkedId })}>Ver voucher</button>}
+      {linkedId && <button type="button" style={style}
+        onClick={() => openVoucher({ id: linkedId, order: canVerify && linkedReviewable ? order : null })}>Ver voucher</button>}
       {customerId && String(customerId) !== String(linkedId) && (
-        <button type="button" style={style} onClick={() => openVoucher({ id: customerId, customerMatch: true })}>
+        <button type="button" style={style} onClick={() => openVoucher({ id: customerId, customerMatch: true, order: canVerify ? order : null })}>
           Ver voucher del cliente
         </button>
       )}
@@ -765,7 +813,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                 Revisa el monto y la fecha para confirmar a qué pedido corresponde.
               </div>}
             </div>
-            <button aria-label="Cerrar comprobante" onClick={closeVoucher} style={{ border:'none', background:'none', color:colors.textSecondary, cursor:'pointer', display:'flex', padding:5 }}><X size={18} /></button>
+            <button type="button" aria-label="Cerrar comprobante" disabled={voucherSaveRef.current} onClick={closeVoucher} style={{ border:'none', background:'none', color:colors.textSecondary, cursor:'pointer', display:'flex', padding:5 }}><X size={18} /></button>
           </div>
           <div style={{ minHeight:260, padding:16, display:'flex', alignItems:'center', justifyContent:'center' }}>
             {voucherLoading ? <div style={{ color:colors.textMuted }}>Cargando comprobante…</div>
@@ -773,6 +821,36 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
               : voucherImageUrl ? <img src={voucherImageUrl} alt="Comprobante de pago" style={{ display:'block', maxWidth:'100%', maxHeight:'72vh', objectFit:'contain', borderRadius:8 }} />
               : null}
           </div>
+          {voucher.order && (
+            <form onSubmit={verifyVoucher} style={{ position:'sticky', bottom:0, backgroundColor:colors.bgPanel,
+              borderTop:`1px solid ${colors.border}`, padding:'12px 16px', display:'grid', gap:8 }}>
+              <div style={{ color:colors.textPrimary }}>
+                <strong>Pedido {voucher.order.label}</strong> · {fmtDate(voucher.order.charge_date)} · {voucher.order.paid
+                  ? `Pagado ${CLP(voucher.order.amount)}` : `Saldo pendiente ${CLP(voucher.order.balance)}`}
+              </div>
+              {!voucher.order.paid && <div style={{ color:colors.textSecondary }}>
+                Si el monto es menor al saldo, se registrará como abono.
+              </div>}
+              <div style={{ display:'flex', flexWrap:'wrap', alignItems:'flex-end', gap:8 }}>
+                <label style={{ display:'grid', gap:4, flex:'1 1 135px' }}>
+                  Monto transferido
+                  <input style={{ ...inputStyle, width:'100%' }} type="number" min="1" step="1"
+                    max={voucher.order.paid ? 2147483647 : voucher.order.balance}
+                    value={voucherAmount} onChange={event => setVoucherAmount(event.target.value)} disabled={busy} required />
+                </label>
+                <label style={{ display:'grid', gap:4, flex:'1 1 160px' }}>
+                  Número de operación
+                  <input style={{ ...inputStyle, width:'100%' }} minLength={4} maxLength={120}
+                    value={voucherReference} onChange={event => setVoucherReference(event.target.value)} disabled={busy} required />
+                </label>
+                <button type="submit" disabled={busy || loading || voucherLoading || !voucherImageUrl}
+                  style={{ ...inputStyle, color:colors.green, borderColor:colors.green }}>
+                  {voucherSaveRef.current ? 'Verificando…' : 'Verificar comprobante'}
+                </button>
+              </div>
+              {voucherSaveError && <div role="alert" style={{ color:colors.dangerSoft }}>{voucherSaveError}</div>}
+            </form>
+          )}
         </div>
       </div>}
     </div>
