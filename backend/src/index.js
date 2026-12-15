@@ -190,7 +190,7 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001;
 let eggRepurchaseTimer;
 
-const { setupDatabase, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema } = require('./db/setup');
+const { setupDatabase, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema } = require('./db/setup');
 
 require('./services/database-startup').prepareDatabase(setupDatabase, process.env, () =>
   ensureDispatchAddressColumns(require('./db/database').getPool())
@@ -202,6 +202,8 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureOrderNoticeLanes(pool);
   await ensureCollectionHoldColumns(pool);
   await ensureOrderInstallments(pool);
+  await ensurePaymentAccountCredits(pool);
+  console.log('[DB] Esquema de saldos a favor listo.');
   await ensureRepurchaseIntervalColumn(pool);
   await ensureBroadcastEvolutionClaims(pool);
   await ensureCustomerStatisticsSchema(pool);
