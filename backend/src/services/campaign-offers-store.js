@@ -126,7 +126,7 @@ async function campaignLimitIssue(client, orgId, conversationId, offers, items, 
     const { rows: [usage] } = await client.query(`SELECT COALESCE(SUM((line.value->>'quantity')::integer), 0)::int AS units
       FROM campaign_offers a
       JOIN orders o ON o.id = a.redeemed_order_id AND o.organization_id = a.organization_id
-      CROSS JOIN LATERAL jsonb_array_elements(o.items) AS line(value)
+      CROSS JOIN LATERAL jsonb_array_elements(o.items::jsonb) AS line(value)
       WHERE a.organization_id = $1 AND a.conversation_id = $2 AND a.message_id = $3
         AND (line.value->>'campaign_group_id') = a.id::text AND (line.value->>'quantity') ~ '^[0-9]{1,6}$'
         AND o.id IS DISTINCT FROM $4::bigint AND line.value->>'product_id' = ANY($5::text[])
@@ -202,3 +202,4 @@ async function expireDue(pool, orgId, now = new Date()) {
 }
 
 module.exports = { activeForConversation, latestForConversation, createDraft, markSent, redeem, redeemGroups, campaignLimitIssue, releaseOnCancel, expireDue };
+

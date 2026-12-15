@@ -262,3 +262,21 @@ test('una aclaración de Evolution conserva a Diva en un combo vigente y respeta
     await engine.close();
   }
 });
+
+test('el máximo de campaña suma bandejas de pedidos anteriores con items guardados como texto', async () => {
+  const { engine, pool } = await setup();
+  try {
+    await engine.exec("ALTER TABLE orders ADD COLUMN items TEXT, ADD COLUMN status TEXT");
+    const shipping = { city: 'La Serena', fee: 1500, free_from_units: 2, max_units: 3, tray_product_ids: ['51'] };
+    const offer = await store.createDraft(pool, 1, 10, { ...fields, expires_at: '2099-01-01', scope: { shipping } });
+    await store.markSent(pool, 1, offer.id, 100, T0);
+    const active = await store.activeForConversation(pool, 1, 10);
+    const line = { product_id: '51', quantity: 2, price: 8000, campaign_group_id: offer.id };
+    assert.equal(await store.campaignLimitIssue(pool, 1, 10, active, [line]), null);
+    await store.redeemGroups(pool, 1, 10, 500, [line]);
+    await pool.query("UPDATE orders SET items = $1, status = 'pending' WHERE id = 500", [JSON.stringify([line])]);
+    assert.match(await store.campaignLimitIssue(pool, 1, 10, active, [line]), /Te quedan 1 bandeja/);
+    assert.equal(await store.campaignLimitIssue(pool, 1, 10, active, [{ ...line, quantity: 1 }]), null);
+  } finally { await engine.close(); }
+});
+
