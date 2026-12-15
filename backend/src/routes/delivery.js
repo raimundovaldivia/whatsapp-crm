@@ -956,19 +956,33 @@ function buildOptimizedRoute(ordered, directions, warehouse) {
 
 /** Optimiza una ruta, sin permitir que Maps deje un reintento tras pedidos nuevos. */
 async function optimizeOneRoute(stops, warehouse, apiKey) {
-  const first = await fetchDirections(stops, warehouse, apiKey, true);
-  const googleOrder = first.waypoint_order?.length ? first.waypoint_order : stops.map((_, index) => index);
-  const googleOptimized = googleOrder.map(index => stops[index]);
+  // Directions omite los waypoints vacíos. Sus índices se deben leer sobre
+  // exactamente la misma lista que recibió, nunca sobre el manifiesto completo.
+  const destinations = stops.filter(stop => routeDestination(stop)?.trim());
+  const candidates = destinations.slice(0, 25);
+  if (!candidates.length) throw new Error('La ruta no tiene ubicaciones para calcular el recorrido');
+
+  const first = await fetchDirections(candidates, warehouse, apiKey, true);
+  const googleOrder = first.waypoint_order?.length ? first.waypoint_order : candidates.map((_, index) => index);
+  const googleOptimized = googleOrder.map(index => candidates[index]);
+  if (googleOptimized.some(stop => !stop) || new Set(googleOrder).size !== googleOrder.length) {
+    throw new Error('Google Maps devolvió un orden de paradas inválido');
+  }
   const prioritized = prioritizeOrders(googleOptimized);
   const changed = prioritized.some((stop, index) => orderKey(stop) !== orderKey(googleOptimized[index]));
+  const directions = changed ? await fetchDirections(prioritized, warehouse, apiKey, false) : first;
+  const route = buildOptimizedRoute(prioritized, directions, warehouse);
 
-  // Si Google mezcló pedidos nuevos delante de reintentos, recalcular la ruta
-  // en el orden prioritario exacto para que tiempos, tramos y mapa sean reales.
-  if (changed) {
-    const exact = await fetchDirections(prioritized, warehouse, apiKey, false);
-    return buildOptimizedRoute(prioritized, exact, warehouse);
-  }
-  return buildOptimizedRoute(prioritized, first, warehouse);
+  const routedKeys = new Set(route.stops.map(orderKey));
+  const pendingDirections = stops.filter(stop => !routedKeys.has(orderKey(stop)));
+  if (!pendingDirections.length) return route;
+
+  return {
+    ...route,
+    stops: prioritizeOrders([...route.stops, ...pendingDirections])
+      .map((stop, index) => ({ ...stop, stopNumber: index + 1 })),
+    warning: `El recorrido y los tiempos de Google Maps cubren ${route.stops.length} de ${stops.length} paradas. Revisa las que quedaron sin recorrido: ${pendingDirections.map(o => o.orderName || orderKey(o)).join(', ')}.`,
+  };
 }
 
 // ─── ADMIN: Optimizar ruta(s) con Google Maps ────────────────────────────────
@@ -1066,7 +1080,7 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
     }
 
     const failedRoutes = routes.filter(route => route.error).length;
-    const warnings = [];
+    const warnings = routes.map(route => route.warning).filter(Boolean);
     if (skipped.length) {
       warnings.push(`${skipped.length} pedido${skipped.length === 1 ? '' : 's'} antiguo${skipped.length === 1 ? '' : 's'} o no disponible${skipped.length === 1 ? '' : 's'} se omitieron.`);
     }
@@ -1074,7 +1088,7 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
       warnings.push(`${failedRoutes} ruta(s) conservaron todas sus paradas, pero Google no pudo optimizar su orden.`);
     }
     res.json({
-      success: true, optimized: failedRoutes === 0, warehouse, vehicles: routes.length, routes, skipped,
+      success: true, optimized: failedRoutes === 0 && !routes.some(route => route.warning), warehouse, vehicles: routes.length, routes, skipped,
       route: routes[0]?.stops || [],   // compat con clientes viejos
       warning: warnings.join(' ') || null,
     });
@@ -2463,6 +2477,7 @@ router.post('/routes/:id/test-clone', requireRole('owner', 'admin', 'supervisor'
         totalDuration = result.totalDuration;
         mapsUrl = result.mapsUrl;
         path = result.path || [];
+        optimizationWarning = result.warning || null;
       } catch (error) {
         optimizationWarning = `La prueba conserva todas las paradas, pero Google no pudo reordenarlas: ${error.message}`;
       }
