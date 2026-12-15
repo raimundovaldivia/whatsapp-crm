@@ -43,7 +43,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
-  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes, installmentsResult] = await Promise.all([
+  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes, installmentsResult, creditsResult] = await Promise.all([
     pool.query(
       `WITH account_orders AS (
        SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
@@ -160,6 +160,11 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       `SELECT id, source, order_id, amount, method, created_at
            FROM order_installments WHERE organization_id=$1 ORDER BY created_at, id`, [orgId]
     ),
+    pool.query(
+      `SELECT proof_id, order_id, customer_phone, customer_name, amount, created_at
+         FROM payment_account_credits WHERE organization_id=$1 AND created_at < $2 ORDER BY created_at DESC, proof_id DESC`,
+      [orgId, bounds.end.toISOString()]
+    ),
   ]);
   const collectionStates = new Map(collectionOrders.map(order => [
     `${order.source}:${order.id}`,
@@ -185,6 +190,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
   }
 
   const accounts = new Map();
+  const accountByOrder = new Map();
   for (const row of ordersResult.rows) {
     const chargeDate = asDate(row.charge_date);
     if (!chargeDate || chargeDate < baseline || chargeDate >= bounds.end) continue;
@@ -221,6 +227,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       key, customer_name: row.customer_name || 'Cliente', customer_phone: row.phone || null,
       client_type: row.client_type === 'empresa' ? 'empresa' : 'personal', orders: [],
     });
+    if (row.source === 'bot') accountByOrder.set(String(row.id), key);
     const route = routes?.get(`${row.source}_${row.id}`);
     accounts.get(key).orders.push({
       source: row.source, id: row.id, label: row.label, amount, status: row.status,
@@ -245,8 +252,25 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
     });
   }
 
+  const creditsByAccount = new Map();
+  for (const credit of creditsResult.rows) {
+    const phoneKey = digits(credit.customer_phone);
+    const key = phoneKey || accountByOrder.get(String(credit.order_id)) || `order:bot:${credit.order_id}`;
+    if (!accounts.has(key)) accounts.set(key, {
+      key, customer_name: credit.customer_name || 'Cliente', customer_phone: credit.customer_phone || null,
+      client_type: 'personal', orders: [],
+    });
+    if (!creditsByAccount.has(key)) creditsByAccount.set(key, []);
+    creditsByAccount.get(key).push({
+      id: credit.proof_id, order_label: `#DR-${credit.order_id}`,
+      amount: Number(credit.amount), date: asDate(credit.created_at).toISOString(),
+    });
+  }
+
   const result = [];
   for (const account of accounts.values()) {
+    const credits = creditsByAccount.get(account.key) || [];
+    const creditBalance = credits.reduce((sum, credit) => sum + credit.amount, 0);
     let opening = 0, charges = 0, payments = 0, cashPayments = 0, transferPayments = 0;
     const entries = [];
     for (const order of account.orders) {
@@ -267,10 +291,11 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       }
     }
     const closing = opening + charges - payments;
-    if (!entries.length && closing === 0) continue;
+    if (!entries.length && closing === 0 && creditBalance === 0) continue;
     result.push({
       ...account, opening_balance: opening, charges, payments,
       cash_payments: cashPayments, transfer_payments: transferPayments, closing_balance: closing,
+      credit_balance: creditBalance, credits,
       entries: entries.sort((a, b) => a.date - b.date).map(e => ({ ...e, date: e.date.toISOString() })),
       orders: account.orders.map(o => ({
         ...o,

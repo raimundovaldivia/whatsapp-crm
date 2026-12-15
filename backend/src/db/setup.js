@@ -960,6 +960,19 @@ async function setupDatabase() {
       CREATE INDEX IF NOT EXISTS idx_payment_proofs_org    ON payment_proofs(organization_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_payment_proofs_status ON payment_proofs(organization_id, status);
 
+      -- El crédito de la cuenta se conserva aunque se elimine el chat o el pedido de origen.
+      CREATE TABLE IF NOT EXISTS payment_account_credits (
+        proof_id        INTEGER PRIMARY KEY,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        order_id        INTEGER NOT NULL,
+        customer_phone  TEXT,
+        customer_name   TEXT,
+        amount          INTEGER NOT NULL CHECK (amount > 0),
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_payment_account_credits_org_date
+        ON payment_account_credits(organization_id, created_at);
+
       -- Migración: columnas de análisis IA en comprobantes
       ALTER TABLE payment_proofs ADD COLUMN IF NOT EXISTS extracted_amount    DECIMAL(12,2);
       ALTER TABLE payment_proofs ADD COLUMN IF NOT EXISTS extracted_date      TEXT;

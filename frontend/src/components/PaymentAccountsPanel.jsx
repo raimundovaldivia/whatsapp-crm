@@ -143,12 +143,19 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     setVoucherError('');
     setVoucherLoading(true);
     try {
-      const blob = await fetchPaymentProofImage(id);
+      const [blob, proof] = await Promise.all([
+        fetchPaymentProofImage(id),
+        details.order
+          ? api.get(`/payment-proofs/${id}/account-verification`).then(({ data }) => data.proof).catch(() => null)
+          : null,
+      ]);
       const url = URL.createObjectURL(blob);
       if (requestId !== voucherRequestRef.current) {
         URL.revokeObjectURL(url);
         return;
       }
+      setVoucherAmount(proof?.extracted_amount || '');
+      setVoucherReference(proof?.extracted_reference || '');
       setVoucherImageUrl(url);
     } catch (err) {
       if (requestId === voucherRequestRef.current) {
@@ -225,9 +232,10 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         reference: voucherReference.trim(),
       });
       if (authSession.isCurrent(sessionToken)) {
-        setPaymentNotice(proof.verification_method === 'chat_installment'
+        const notice = proof.verification_method === 'chat_installment'
           ? `Abono verificado en el pedido ${order.label}.`
-          : `Comprobante verificado en el pedido ${order.label}.`);
+          : `Comprobante verificado en el pedido ${order.label}.`;
+        setPaymentNotice(proof.credit_amount > 0 ? `${notice} Saldo a favor de ${CLP(proof.credit_amount)}.` : notice);
         await load({ preserveList:true });
         verified = true;
       }
@@ -712,10 +720,19 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
               <div className="payment-account__metric"><small style={{ color:colors.textMuted }}>Saldo anterior</small><div style={{ color:colors.textSecondary, fontWeight:700 }}>{CLP(account.opening_balance)}</div></div>
               <div className="payment-account__metric"><small style={{ color:colors.textMuted }}>Cargos</small><div style={{ color:colors.textPrimary, fontWeight:700 }}>{CLP(account.charges)}</div></div>
               <div className="payment-account__metric"><small style={{ color:colors.textMuted }}>Pagos</small><div style={{ color:colors.success, fontWeight:700 }}>−{CLP(account.payments)}</div></div>
-              <div className="payment-account__metric"><small style={{ color:colors.textMuted }}>Saldo final</small><div style={{ color:owing ? colors.amber : colors.success, fontSize:'15px', fontWeight:900 }}>{CLP(account.closing_balance)}</div></div>
+              <div className="payment-account__metric"><small style={{ color:colors.textMuted }}>Saldo final</small><div style={{ color:owing ? colors.amber : colors.success, fontSize:'15px', fontWeight:900 }}>{CLP(account.closing_balance)}</div>
+                {account.credit_balance > 0 && <small style={{ color:colors.success }}>Saldo a favor {CLP(account.credit_balance)}</small>}
+              </div>
               <ChevronDown size={15} color={colors.textMuted} />
             </summary>
             <div style={{ borderTop:`1px solid ${colors.border}` }}>
+              {account.credits?.map(credit => (
+                <div className="payment-account__order" key={credit.id} style={{ borderBottom:`1px solid ${colors.border}` }}>
+                  <CircleDollarSign size={16} color={colors.success} />
+                  <span>Saldo a favor por transferencia del pedido {credit.order_label} · {fmtDate(credit.date)}</span>
+                  <strong style={{ color:colors.success }}>{CLP(credit.amount)}</strong>
+                </div>
+              ))}
               {account.orders.map(order => {
                 const ev = evidenceLabel(order);
                 return <div className="payment-account__order" key={orderKey(order)} style={{ borderBottom:`1px solid ${colors.border}` }}>
@@ -829,19 +846,21 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                   ? `Pagado ${CLP(voucher.order.amount)}` : `Saldo pendiente ${CLP(voucher.order.balance)}`}
               </div>
               {!voucher.order.paid && <div style={{ color:colors.textSecondary }}>
-                Si el monto es menor al saldo, se registrará como abono.
+                {Number(voucherAmount) > voucher.order.balance
+                  ? `El excedente de ${CLP(Number(voucherAmount) - voucher.order.balance)} quedará como saldo a favor del cliente.`
+                  : 'Si el monto es menor al saldo, se registrará como abono.'}
               </div>}
               <div style={{ display:'flex', flexWrap:'wrap', alignItems:'flex-end', gap:8 }}>
                 <label style={{ display:'grid', gap:4, flex:'1 1 135px' }}>
                   Monto transferido
                   <input style={{ ...inputStyle, width:'100%' }} type="number" min="1" step="1"
-                    max={voucher.order.paid ? 2147483647 : voucher.order.balance}
-                    value={voucherAmount} onChange={event => setVoucherAmount(event.target.value)} disabled={busy} required />
+                    max={2147483647}
+                    value={voucherAmount} onChange={event => setVoucherAmount(event.target.value)} disabled={busy || voucherLoading} required />
                 </label>
                 <label style={{ display:'grid', gap:4, flex:'1 1 160px' }}>
                   Número de operación
                   <input style={{ ...inputStyle, width:'100%' }} minLength={4} maxLength={120}
-                    value={voucherReference} onChange={event => setVoucherReference(event.target.value)} disabled={busy} required />
+                    value={voucherReference} onChange={event => setVoucherReference(event.target.value)} disabled={busy || voucherLoading} required />
                 </label>
                 <button type="submit" disabled={busy || loading || voucherLoading || !voucherImageUrl}
                   style={{ ...inputStyle, color:colors.green, borderColor:colors.green }}>

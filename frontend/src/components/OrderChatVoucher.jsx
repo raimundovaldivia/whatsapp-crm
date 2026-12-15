@@ -76,6 +76,7 @@ export default function OrderChatVoucher({ messageId, onUpdated }) {
             : verified ? 'Voucher verificado' : locked ? 'Rechazado' : 'Por verificar'}
         </span>
       )}
+      {proof?.credit_amount > 0 && <span>Saldo a favor del cliente: {pesos.format(proof.credit_amount)}</span>}
       {context && !locked && (
         <form onSubmit={event => { event.preventDefault(); save(linked ? 'verify' : 'link'); }}
           style={{ display: 'grid', gap: 6 }}>
@@ -106,7 +107,7 @@ export default function OrderChatVoucher({ messageId, onUpdated }) {
               <label>
                 Monto de la transferencia
                 <input type="number" value={amount} onChange={e => setAmount(e.target.value)} min="1" step="1"
-                  max={selected.paid ? 2147483647 : selected.balance} disabled={busy} required style={{ width: '100%' }} />
+                  max={2147483647} disabled={busy} required style={{ width: '100%' }} />
               </label>
               <label>
                 Número de operación
@@ -114,6 +115,9 @@ export default function OrderChatVoucher({ messageId, onUpdated }) {
                   disabled={busy} required style={{ width: '100%' }} />
               </label>
             </>
+          )}
+          {linked && !selected.paid && Number(amount) > selected.balance && (
+            <span>El excedente de {pesos.format(Number(amount) - selected.balance)} quedará como saldo a favor del cliente.</span>
           )}
           <button type="submit" disabled={busy || !selected}>
             {linked ? (selected.paid ? 'Verificar respaldo' : 'Verificar pago') : 'Vincular a pedido'}

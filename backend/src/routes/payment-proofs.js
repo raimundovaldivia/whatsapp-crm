@@ -76,6 +76,16 @@ router.patch('/chat/:messageId', canReviewProofs, async (req, res) => {
   }
 });
 
+router.get('/:id/account-verification', canReviewProofs, async (req, res) => {
+  try {
+    const proof = await chatProofs.getAccountProofDetails(db.getPool(), req.orgId, Number(req.params.id));
+    res.set('Cache-Control', 'no-store');
+    res.json({ proof });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudieron leer los datos del comprobante.' });
+  }
+});
+
 router.patch('/:id/account-verification', canReviewProofs, async (req, res) => {
   try {
     const proof = await chatProofs.verifyFromAccounts(db.getPool(), req.orgId, req.userId, Number(req.params.id), req.body);

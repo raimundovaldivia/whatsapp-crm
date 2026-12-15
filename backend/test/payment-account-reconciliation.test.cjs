@@ -385,3 +385,29 @@ test('manual installments reduce the monthly balance and collection, and the las
   assert.equal((await reconciliation.confirm(1, 33, selected, null)).ok, true);
   assert.equal((await collection.getPendingCharges(1)).length, 0);
 });
+
+test('transfer credit stays on the customer account across months and does not mark other orders paid', async t => {
+  const { engine, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','a'), (2,'B','b');
+    INSERT INTO orders(id,organization_id,customer_phone,customer_name,items,total_price,status,payment_method,created_at,delivered_at)
+      VALUES (21,1,'9 1234 5678','Cliente A','[]',12000,'entregado','transferencia','2026-12-08','2026-12-09');
+    INSERT INTO payment_account_credits (proof_id,organization_id,order_id,customer_phone,customer_name,amount,created_at)
+      VALUES (100,1,20,'+56 9 1234 5678','Cliente A',5100,'2026-12-10T12:00:00Z'),
+             (101,2,30,'+56 9 1234 5678','Cliente B',9000,'2026-12-10T12:00:00Z'),
+             (102,1,22,'+56 9 1234 5679','Cliente C',300,'2026-12-10T12:00:00Z');
+  `);
+  const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
+  assert.equal((await getAccounts(1, '2026-11')).accounts.length, 0);
+  for (const month of ['2026-12','2027-01']) {
+    const { accounts, summary } = await getAccounts(1, month);
+    const account = accounts.find(row => row.customer_name === 'Cliente A');
+    assert.equal(account.credit_balance, 5100);
+    assert.equal(account.credits[0].order_label, '#DR-20');
+    assert.equal(account.orders[0].balance, 12000);
+    assert.equal(account.closing_balance, 12000);
+    assert.equal(summary.receivable, 12000);
+    assert.equal(accounts.find(row => row.customer_name === 'Cliente C').credit_balance, 300);
+  }
+});
