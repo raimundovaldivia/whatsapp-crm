@@ -784,6 +784,7 @@ router.get('/:id/orders', async (req, res) => {
  * Body: { items: [{productId, title, price, quantity}], sendSummary: boolean }
  */
 const manualPricing = require('../services/manual-order-pricing');
+const { withOrderDeliveryFee } = require('../utils/address-details');
 const campaignOffers = require('../services/campaign-offers');
 const campaignOffersStore = require('../services/campaign-offers-store');
 const { getOrderProductCatalog } = require('../services/order-product-catalog');
@@ -876,7 +877,9 @@ router.post('/:id/orders', async (req, res) => {
       items,
       customerName,
       customerPhone:   conv.phone_number,
-      shippingAddress: finalAddress,
+      shippingAddress: quote?.deliveryFee > 0
+        ? withOrderDeliveryFee(finalAddress, quote.deliveryFee, quote.total)
+        : finalAddress,
       totalPrice,
       note: note.trim() || null,
       deliveryDate,

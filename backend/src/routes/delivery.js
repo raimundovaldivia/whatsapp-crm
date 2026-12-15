@@ -1,4 +1,4 @@
-const { addressDetails, shippingObject, shopifyAddress, legacyDriverResponse, readLegacyDriverAddress } = require('../utils/address-details');
+const { addressDetails, shippingObject, shopifyAddress, orderDeliveryFee, withOrderDeliveryFee, legacyDriverResponse, readLegacyDriverAddress } = require('../utils/address-details');
 /**
  * delivery.js — API de repartos
  *
@@ -3109,7 +3109,8 @@ async function createPartialRemainder(client, { orgId, routeId, stopKey, source,
   }
 
   const shippingAddress = source === 'bot'
-    ? order.shipping_address
+    ? (split.pendingDeliveryFee == null ? order.shipping_address
+      : JSON.stringify(withOrderDeliveryFee(order.shipping_address, split.pendingDeliveryFee, split.pendingTotal)))
     : JSON.stringify(shopifyAddress(order));
   const prepaid = orderIsPaid(source, order);
   const parentLabel = source === 'bot'
@@ -3381,6 +3382,12 @@ async function applyStopUpdate(req, res, id, stopKey) {
     let remainderOrderId = null;
     if (status === 'partial') {
       partial = splitPartialItems(parseStoredItems(orderRow.items), deliveredQuantities, orderRow.total_price);
+      const deliveryFee = kind === 'bot' ? orderDeliveryFee(orderRow.shipping_address) : 0;
+      if (deliveryFee) {
+        const deliveredRatio = partial.deliveredTotal / Number(orderRow.total_price);
+        partial.deliveredDeliveryFee = Math.round(deliveryFee * deliveredRatio);
+        partial.pendingDeliveryFee = deliveryFee - partial.deliveredDeliveryFee;
+      }
       remainderOrderId = await createPartialRemainder(pool, {
         orgId: req.orgId, routeId: id, stopKey, source: kind, sourceId: orderKey,
         order: orderRow, split: partial, deliverDate,
@@ -3396,9 +3403,11 @@ async function applyStopUpdate(req, res, id, stopKey) {
       } else {
         await pool.query(
           `UPDATE orders
-              SET items = $1, total_price = $2, delivery_modified = TRUE, updated_at = NOW()
+              SET items = $1, total_price = $2, delivery_modified = TRUE, updated_at = NOW(),
+                  shipping_address = COALESCE($5, shipping_address)
             WHERE id = $3 AND organization_id = $4`,
-          [deliveredJson, String(partial.deliveredTotal), Number(orderKey), req.orgId]
+          [deliveredJson, String(partial.deliveredTotal), Number(orderKey), req.orgId,
+            deliveryFee ? JSON.stringify(withOrderDeliveryFee(orderRow.shipping_address, partial.deliveredDeliveryFee, partial.deliveredTotal)) : null]
         );
       }
     }

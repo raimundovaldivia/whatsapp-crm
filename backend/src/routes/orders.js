@@ -1,4 +1,4 @@
-const { addressDetails, shippingObject, shopifyAddress } = require('../utils/address-details');
+const { addressDetails, shippingObject, shopifyAddress, orderDeliveryFee, withOrderDeliveryFee } = require('../utils/address-details');
 /**
  * orders.js — Rutas para gestionar pedidos del CRM
  *
@@ -103,12 +103,14 @@ router.post('/', async (req, res) => {
     if (!warehouseSale && !submittedName) return res.status(400).json({ error: 'El nombre del cliente es requerido' });
     if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Agrega al menos un producto' });
 
-    let lines, total;
+    let lines, total, deliveryFee;
     if (req.body.manualPricing) {
       const quote = await manualPricing.quoteOrder(db, req.orgId, customerPhone, req.body);
       manualPricing.verify(quote, req.body.quoteSignature);
       lines = quote.items;
       total = quote.total;
+      deliveryFee = quote.deliveryFee;
+      if (warehouseSale && deliveryFee) return res.status(400).json({ error: 'La venta en bodega no lleva cargo por despacho' });
     } else {
       lines = [];
       for (const item of items) {
@@ -132,9 +134,12 @@ router.post('/', async (req, res) => {
     }
     const itemsJson = JSON.stringify(lines);
 
-    const shippingJson = !warehouseSale && address
-      ? JSON.stringify({ address1: address, city: city || '', ...addressDetails(req.body) })
+    const shippingAddress = !warehouseSale && address
+      ? { address1: address, city: city || '', ...addressDetails(req.body) }
       : null;
+    const shippingJson = deliveryFee
+      ? JSON.stringify(withOrderDeliveryFee(shippingAddress, deliveryFee, total))
+      : shippingAddress && JSON.stringify(shippingAddress);
     const orderStatus = warehouseSale ? 'paid' : (status || 'nuevo');
     const method = warehouseSale ? paymentMethod : null;
     const { cash, transfer } = paymentBreakdown(method, total);
@@ -546,7 +551,8 @@ router.patch('/:id/items', async (req, res) => {
       throw Object.assign(new Error('El estado del pedido cambió. Actualiza la ficha antes de editar.'), { status: 409 });
     }
 
-    let total = itemsTotal;
+    const deliveryFee = orderDeliveryFee(before.shipping_address);
+    let total = itemsTotal + deliveryFee;
     let cash = before.payment_cash_amount;
     let correctCash = false;
     if (isPaid) {
@@ -559,7 +565,7 @@ router.patch('/:id/items', async (req, res) => {
       const previousItemsTotal = previousItems.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0);
       const previousTotal = Number(before.total_price);
       // Conserva los ajustes aplicados al total, como descuentos o despacho.
-      total += previousTotal - previousItemsTotal;
+      total = itemsTotal + previousTotal - previousItemsTotal;
       if (!Number.isSafeInteger(total) || total <= 0 || total > 2147483647) {
         throw Object.assign(new Error('El total debe ser un monto válido en pesos.'), { status: 400 });
       }
@@ -580,9 +586,10 @@ router.patch('/:id/items', async (req, res) => {
     const { rows: [updated] } = await client.query(
       `UPDATE orders SET items = $1, total_price = $2,
          payment_cash_amount = CASE WHEN $6::boolean THEN $5 ELSE payment_cash_amount END,
-         updated_at = NOW()
+         shipping_address = COALESCE($7, shipping_address), updated_at = NOW()
         WHERE id = $3 AND organization_id = $4 RETURNING *`,
-      [JSON.stringify(clean), String(total), orderId, req.orgId, cash, correctCash]
+      [JSON.stringify(clean), String(total), orderId, req.orgId, cash, correctCash,
+        deliveryFee ? JSON.stringify(withOrderDeliveryFee(before.shipping_address, deliveryFee, total)) : null]
     );
 
     if (correctCash) {
@@ -1199,7 +1206,7 @@ router.patch('/set-items', async (req, res) => {
         ...(i.extra ? { _deliveryExtra: true } : {}),
       }))
       .filter(i => i.name && i.quantity > 0);
-    const total = clean.reduce((s, i) => s + i.price * i.quantity, 0);
+    const itemsTotal = clean.reduce((s, i) => s + i.price * i.quantity, 0);
     const itemsJson = JSON.stringify(clean);
     client = await getPool().connect();
     await client.query('BEGIN');
@@ -1214,6 +1221,8 @@ router.patch('/set-items', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, error: 'Pedido no encontrado' });
     }
+    const deliveryFee = source === 'bot' ? orderDeliveryFee(before.shipping_address) : 0;
+    const total = itemsTotal + deliveryFee;
     const result = source === 'shopify'
       ? await client.query(
           `UPDATE shopify_orders SET items = $1::jsonb, total_price = $2, delivery_modified = TRUE
@@ -1221,9 +1230,11 @@ router.patch('/set-items', async (req, res) => {
           [itemsJson, total, String(id), req.orgId]
         )
       : await client.query(
-          `UPDATE orders SET items = $1, total_price = $2, delivery_modified = TRUE, updated_at = NOW()
+          `UPDATE orders SET items = $1, total_price = $2, delivery_modified = TRUE, updated_at = NOW(),
+             shipping_address = COALESCE($5, shipping_address)
             WHERE id = $3 AND organization_id = $4 RETURNING *`,
-          [itemsJson, String(total), parseInt(id), req.orgId]
+          [itemsJson, String(total), parseInt(id), req.orgId,
+            deliveryFee ? JSON.stringify(withOrderDeliveryFee(before.shipping_address, deliveryFee, total)) : null]
         );
     const after = result.rows[0];
     const syncedRoutes = await syncOrderIntoUnstartedRoutes(client, req.orgId, source, id, clean, total);
@@ -1263,7 +1274,7 @@ router.patch('/history-edit', async (req, res) => {
   const client = await getPool().connect();
   try {
     await client.query('BEGIN');
-    const total = clean.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    const itemsTotal = clean.reduce((sum, item) => sum + item.price * item.quantity, 0);
     let order;
     const table = source === 'shopify' ? 'shopify_orders' : 'orders';
     const idColumn = source === 'shopify' ? 'shopify_order_id' : 'id';
@@ -1276,6 +1287,8 @@ router.patch('/history-edit', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, error: 'Pedido no encontrado' });
     }
+    const deliveryFee = source === 'bot' ? orderDeliveryFee(before.shipping_address) : 0;
+    const total = itemsTotal + deliveryFee;
     if (source === 'shopify') {
       const { rows } = await client.query(
         `UPDATE shopify_orders
@@ -1306,7 +1319,10 @@ router.patch('/history-edit', async (req, res) => {
                 updated_at = NOW()
           WHERE id = $5 AND organization_id = $6
           RETURNING *`,
-        [JSON.stringify(clean), String(total), JSON.stringify({ ...shippingObject(before.shipping_address), address: address.trim(), city: String(city || '').trim(), ...details }), note.trim() || null, parseInt(id), req.orgId,
+        [JSON.stringify(clean), String(total), JSON.stringify({
+          ...(deliveryFee ? withOrderDeliveryFee(before.shipping_address, deliveryFee, total) : shippingObject(before.shipping_address)),
+          address: address.trim(), city: String(city || '').trim(), ...details,
+        }), note.trim() || null, parseInt(id), req.orgId,
           (shippingObject(before.shipping_address).address || shippingObject(before.shipping_address).address1) === address.trim() && (shippingObject(before.shipping_address).city || '') === String(city || '').trim()]
       );
       order = rows[0];

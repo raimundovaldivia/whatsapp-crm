@@ -1644,6 +1644,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
   const status = getBotStatusStyle(order.status, colors);
   const items  = Array.isArray(order.items) ? order.items : [];
   const addr   = order.shipping_address || {};
+  const deliveryFee = Number(addr.delivery_fee) || 0;
   const isPaid = ['paid', 'payment_received'].includes(order.status);
   const customerName = order.customer_name?.trim() || order.contact_name?.trim();
   const warehouseWithoutName = order.warehouse_sale && !customerName;
@@ -1739,7 +1740,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
     } finally { setSaving(false); }
   };
 
-  const editTotal = editItems.reduce((s, i) => s + (Number(i.price) * Number(i.quantity)), 0) + (paidEdit?.adjustment ?? 0);
+  const editTotal = editItems.reduce((s, i) => s + (Number(i.price) * Number(i.quantity)), 0) + (paidEdit?.adjustment ?? deliveryFee);
   const paidAmount = paidEdit?.cash ?? paidEdit?.total;
   const balance = paidEdit ? editTotal - Number(paidAmount) : 0;
   const canSave = !paidEdit || (editTotal > 0 && paidAmount !== '' && balance === 0);
@@ -1909,6 +1910,9 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                   </div>
                 )) : <div style={{ color: colors.textSecondary, fontSize: '13px' }}>Sin detalle</div>
               )}
+              {deliveryFee > 0 && <div style={{ color: colors.textSecondary, fontSize: '13px', paddingTop: '6px' }}>
+                Despacho · ${deliveryFee.toLocaleString('es-CL')}
+              </div>}
             </div>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
@@ -2426,7 +2430,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
     discount: item.discount, discountType: item.discountType,
   }));
   const ready = items.every(item => item.name.trim() && String(item.price).trim() !== '' && Number(item.quantity) > 0);
-  const pricing = useManualOrderPricing(pricingPhone, pricingItems, ready && (!warehouseSale || warehousePhoneValid));
+  const pricing = useManualOrderPricing(pricingPhone, pricingItems, ready && (!warehouseSale || warehousePhoneValid), !warehouseSale);
 
   const handleSave = async () => {
     if (saving) return;
@@ -2605,7 +2609,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
           </div>
 
           {items.some(item => item.name.trim()) && !ready && <span style={{ color: colors.textSecondary, fontSize: 12 }}>Completa el nombre, la cantidad y el precio de cada producto para calcular el total.</span>}
-          <ManualOrderPricing colors={colors} pricing={pricing} items={pricingItems} onLineChange={updateItem} />
+          <ManualOrderPricing colors={colors} pricing={pricing} items={pricingItems} onLineChange={updateItem} allowDeliveryFee={!warehouseSale} />
           {/* Total */}
           <div style={{ textAlign: 'right', fontSize: '15px', fontWeight: 700, color: colors.green }}>
             Total: {pricing.quote ? '$' + pricing.quote.total.toLocaleString('es-CL') : '—'}
