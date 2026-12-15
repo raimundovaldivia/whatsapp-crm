@@ -61,6 +61,23 @@ async function ensureOrderInstallments(client) {
   `);
 }
 
+// El crédito se conserva si se elimina el chat o el pedido de origen.
+async function ensurePaymentAccountCredits(client) {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS payment_account_credits (
+      proof_id        INTEGER PRIMARY KEY,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      order_id        INTEGER NOT NULL,
+      customer_phone  TEXT,
+      customer_name   TEXT,
+      amount          INTEGER NOT NULL CHECK (amount > 0),
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_payment_account_credits_org_date
+      ON payment_account_credits(organization_id, created_at);
+  `);
+}
+
 async function ensureCollectionHoldColumns(client) {
   await client.query(`
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS collection_phone TEXT;
@@ -959,19 +976,6 @@ async function setupDatabase() {
       );
       CREATE INDEX IF NOT EXISTS idx_payment_proofs_org    ON payment_proofs(organization_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_payment_proofs_status ON payment_proofs(organization_id, status);
-
-      -- El crédito de la cuenta se conserva aunque se elimine el chat o el pedido de origen.
-      CREATE TABLE IF NOT EXISTS payment_account_credits (
-        proof_id        INTEGER PRIMARY KEY,
-        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        order_id        INTEGER NOT NULL,
-        customer_phone  TEXT,
-        customer_name   TEXT,
-        amount          INTEGER NOT NULL CHECK (amount > 0),
-        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      );
-      CREATE INDEX IF NOT EXISTS idx_payment_account_credits_org_date
-        ON payment_account_credits(organization_id, created_at);
 
       -- Migración: columnas de análisis IA en comprobantes
       ALTER TABLE payment_proofs ADD COLUMN IF NOT EXISTS extracted_amount    DECIMAL(12,2);
@@ -2145,6 +2149,7 @@ async function setupDatabase() {
     await ensureOrderNoticeLanes(client);
     await ensureCollectionHoldColumns(client);
     await ensureOrderInstallments(client);
+    await ensurePaymentAccountCredits(client);
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);
     await ensureCustomerStatisticsSchema(client);
@@ -2156,4 +2161,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
+module.exports = { setupDatabase, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
