@@ -208,6 +208,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const drawerRequestRef = useRef(0);
   const [accountsRefresh, setAccountsRefresh] = useState(0);
   const drawerEndRef = useRef(null);
+  const drawerReplyRef = useRef(null);
 
   const closeConvDrawer = useCallback(() => {
     drawerRequestRef.current += 1;
@@ -234,14 +235,14 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     }
   }, [paymentsMode]);
 
-  const openConvDrawer = useCallback((convId, name, phone, orderLabel) => {
+  const openConvDrawer = useCallback((convId, name, phone, orderLabel, voucherRequest) => {
     if (!convId) return;
-    setConvDrawer({ convId, name, phone, orderLabel });
+    setConvDrawer({ convId, name, phone, orderLabel, voucherRequest, accountsRefresh });
     setDrawerDrafts({});
     setDrawerChannels([]);
     setDrawerChannelsStatus('');
     loadDrawerMessages(convId);
-  }, [loadDrawerMessages]);
+  }, [accountsRefresh, loadDrawerMessages]);
 
   useEffect(() => {
     const phone = comparablePhone(convDrawer?.phone);
@@ -285,6 +286,24 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const drawerDraft = drawerDrafts[drawerConversationId] || '';
   const drawerCanReply = Boolean(onSendChatReply && drawerConversationId && !drawerLoading && !drawerError);
   const drawerSendDisabled = !drawerCanReply || drawerSending || !drawerDraft.trim();
+  const drawerVoucherRequest = convDrawer?.accountsRefresh === accountsRefresh ? convDrawer.voucherRequest : '';
+
+  const insertVoucherRequest = () => {
+    setDrawerDrafts(drafts => drafts[drawerConversationId]?.trim() ? drafts : {
+      ...drafts,
+      [drawerConversationId]: drawerVoucherRequest,
+    });
+    drawerReplyRef.current?.focus();
+  };
+
+  const refreshDrawerAccounts = () => {
+    if (drawerVoucherRequest) {
+      setDrawerDrafts(drafts => Object.fromEntries(
+        Object.entries(drafts).filter(([, text]) => text !== drawerVoucherRequest),
+      ));
+    }
+    setAccountsRefresh(value => value + 1);
+  };
   const sendDrawerReply = async event => {
     event.preventDefault();
     const text = drawerDraft.trim();
@@ -1567,7 +1586,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                     <div style={{ color: colors.textPrimary, fontSize: '13px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                       {msg.type === 'image' ? <OrderChatImage key={msg.media_id} message={msg} /> : msg.content}
                       {paymentsMode && !isOut && msg.type === 'image' && msg.id && msg.media_id && (
-                        <OrderChatVoucher messageId={msg.id} onUpdated={() => setAccountsRefresh(value => value + 1)} />
+                        <OrderChatVoucher messageId={msg.id} onUpdated={refreshDrawerAccounts} />
                       )}
                     </div>
                     <div style={{ color: colors.textSecondary, fontSize: '10px', marginTop: '4px', textAlign: isOut ? 'right' : 'left' }}>
@@ -1585,8 +1604,16 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
           {paymentsMode && onSendChatReply && (
             <form onSubmit={sendDrawerReply} style={{ flexShrink: 0, padding: '12px 16px', backgroundColor: colors.bgPanel, borderTop: `1px solid ${colors.border}` }}>
               {drawerSendError && <div role="alert" style={{ color: colors.red, fontSize: '12px', marginBottom: '8px' }}>{drawerSendError}</div>}
+              {drawerVoucherRequest && (
+                <button type="button" onClick={insertVoucherRequest}
+                  disabled={!drawerCanReply || drawerSending || Boolean(drawerDraft.trim())}
+                  style={ui.btn(colors, 'secondary', { marginBottom: '8px' })}>
+                  Pedir comprobante
+                </button>
+              )}
               <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px' }}>
                 <textarea
+                  ref={drawerReplyRef}
                   aria-label="Respuesta al cliente"
                   placeholder="Escribe una respuesta..."
                   value={drawerDraft}

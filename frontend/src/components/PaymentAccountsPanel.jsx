@@ -385,7 +385,14 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const chatButton = (order, name, phone) => order.conversation_id && onOpenConversation && (
     <button type="button" style={{ ...inputStyle, cursor:'pointer', whiteSpace:'nowrap' }}
       aria-label={`Ver chat del pedido ${order.label}`}
-      onClick={() => onOpenConversation(order.conversation_id, name, phone, order.label)}>Ver chat</button>
+      onClick={() => {
+        const customerName = name?.trim();
+        const greeting = customerName ? `Hola, ${customerName}.` : 'Hola.';
+        const voucherRequest = order.label && canSendReminder(order)
+          ? `${greeting} Tenemos un saldo pendiente de ${CLP(order.balance)} por el pedido ${order.label}. Si ya hiciste la transferencia, ¿nos puedes enviar el comprobante por este chat para verificar el pago? ¡Gracias!`
+          : '';
+        onOpenConversation(order.conversation_id, name, phone, order.label, voucherRequest);
+      }}>Ver chat</button>
   );
 
   const openInstallment = order => {
