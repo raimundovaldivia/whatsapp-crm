@@ -1,5 +1,6 @@
 const { installmentTotal, recordInstallmentInTransaction, transferAmount } = require('./order-installments');
 const { randomUUID } = require('node:crypto');
+const { normalizePhone } = require('./customer-identity');
 
 function failure(status, message) {
   return Object.assign(new Error(message), { status });
@@ -29,7 +30,7 @@ async function getProof(client, orgId, image, lock = false) {
 
 async function getOrders(client, orgId, image, orderId = null) {
   const sql = [
-    "SELECT o.*, EXISTS (SELECT 1 FROM bank_movements b WHERE b.organization_id=o.organization_id",
+    "SELECT o.*, oc.phone_number AS conversation_phone, EXISTS (SELECT 1 FROM bank_movements b WHERE b.organization_id=o.organization_id",
     "AND b.status='matched' AND (",
     "b.matched_orders @> jsonb_build_array(jsonb_build_object('source','bot','id',o.id)) OR",
     "b.matched_orders @> jsonb_build_array(jsonb_build_object('source','bot','id',o.id::text)))) AS bank_paid,",
@@ -38,14 +39,15 @@ async function getOrders(client, orgId, image, orderId = null) {
     "(SELECT COALESCE(SUM(i.amount),0) FROM order_installments i WHERE i.organization_id=o.organization_id",
     "AND i.source='bot' AND i.order_id=o.id::text) AS installments",
     "FROM orders o LEFT JOIN conversations oc ON oc.id=o.conversation_id AND oc.organization_id=o.organization_id",
-    "WHERE o.organization_id=$1 AND (o.conversation_id=$2 OR (length($3::text)>=8",
+    "WHERE o.organization_id=$1 AND ($5::boolean OR o.conversation_id=$2 OR (length($3::text)>=8",
     "AND regexp_replace(COALESCE(NULLIF(o.customer_phone,''),oc.phone_number,''),'[^0-9]','','g')=$3))",
     "AND ($4::integer IS NULL OR o.id=$4) AND o.status NOT IN ('draft','cancelado','cancelled','refunded')",
     "AND (o.status='paid' OR COALESCE(o.payment_method,'transferencia') IN ('transferencia','mixto'))",
     "ORDER BY o.created_at DESC",
   ].join(' ');
   return (await client.query(sql + (orderId ? ' FOR UPDATE OF o' : ''), [
-    orgId, image.conversation_id, String(image.phone_number || '').split(/[@:]/)[0].replace(/\D/g, ''), orderId,
+    orgId, image?.conversation_id, String(image?.phone_number || '').split(/[@:]/)[0].replace(/\D/g, ''), orderId,
+    !image && orderId != null,
   ])).rows;
 }
 
@@ -69,8 +71,8 @@ async function getContext(pool, orgId, messageId) {
   };
 }
 
-async function verify(client, orgId, userId, order, proof, input) {
-  if (proof.order_id !== order.id) throw failure(409, 'Vincula el comprobante a este pedido antes de verificarlo.');
+async function verify(client, orgId, userId, order, proof, input, { allowUnlinked = false } = {}) {
+  if (proof.order_id !== order.id && !(allowUnlinked && proof.order_id == null)) throw failure(409, 'Vincula el comprobante a este pedido antes de verificarlo.');
   const reference = typeof input.reference === 'string' ? input.reference.trim() : '';
   const normalized = reference.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const amount = input.amount;
@@ -113,9 +115,9 @@ async function verify(client, orgId, userId, order, proof, input) {
     }
   }
   return (await client.query(
-    "UPDATE payment_proofs SET status='verified', verification_method=$3, extracted_amount=$4, extracted_reference=$5 " +
+    "UPDATE payment_proofs SET status='verified', verification_method=$3, extracted_amount=$4, extracted_reference=$5, order_id=$6 " +
     "WHERE organization_id=$1 AND id=$2 RETURNING id, order_id, status, verification_method, extracted_amount, extracted_reference",
-    [orgId, proof.id, method, amount, reference]
+    [orgId, proof.id, method, amount, reference, order.id]
   )).rows[0];
 }
 
@@ -124,10 +126,7 @@ async function updateFromChat(pool, orgId, userId, messageId, input) {
   if (!Number.isInteger(orderId) || orderId < 1 || orderId > 2147483647 || !['link', 'verify', 'reject'].includes(action)) {
     throw failure(400, 'Selecciona un pedido válido.');
   }
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query("SELECT pg_advisory_xact_lock(hashtext('chat-payment-proofs'), $1::integer)", [orgId]);
+  return withProofTransaction(pool, orgId, async client => {
     const image = await getImage(client, orgId, messageId);
     const [order] = await getOrders(client, orgId, image, orderId);
     if (!order) throw failure(404, 'Pedido del cliente no encontrado.');
@@ -161,6 +160,16 @@ async function updateFromChat(pool, orgId, userId, messageId, input) {
         [orgId, image.conversation_id, order.id, image.media_id, image.phone_number, image.contact_name]
       )).rows[0];
     }
+    return proof;
+  });
+}
+
+async function withProofTransaction(pool, orgId, update) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('chat-payment-proofs'), $1::integer)", [orgId]);
+    const proof = await update(client);
     await client.query('COMMIT');
     return proof;
   } catch (error) {
@@ -171,4 +180,42 @@ async function updateFromChat(pool, orgId, userId, messageId, input) {
   }
 }
 
-module.exports = { getContext, updateFromChat };
+async function verifyFromAccounts(pool, orgId, userId, proofId, input) {
+  const orderId = input?.orderId;
+  const validId = id => Number.isInteger(id) && id > 0 && id <= 2147483647;
+  if (!validId(proofId) || !validId(orderId)) throw failure(400, 'El comprobante o el pedido no es válido.');
+
+  return withProofTransaction(pool, orgId, async client => {
+    const [order] = await getOrders(client, orgId, null, orderId);
+    if (!order) throw failure(404, 'Pedido no encontrado o no habilitado para verificar transferencias.');
+    const { rows: [proof] } = await client.query(
+      `SELECT p.id, p.order_id, p.status, p.bank_movement_id, p.verification_method,
+              p.customer_phone, c.phone_number AS conversation_phone
+         FROM payment_proofs p
+         LEFT JOIN conversations c ON c.id=p.conversation_id AND c.organization_id=p.organization_id
+        WHERE p.organization_id=$1 AND p.id=$2
+        FOR UPDATE OF p`,
+      [orgId, proofId]
+    );
+    if (!proof) throw failure(404, 'Comprobante no encontrado.');
+    if (proof.order_id != null && proof.order_id !== order.id) {
+      throw failure(409, 'El comprobante está vinculado a otro pedido.');
+    }
+    if (proof.order_id == null) {
+      const phone = value => normalizePhone(String(value || '').split(/[@:]/)[0]);
+      const orderPhone = phone(order.customer_phone || order.conversation_phone);
+      if (!orderPhone || ![proof.customer_phone, proof.conversation_phone].some(value => phone(value) === orderPhone)) {
+        throw failure(404, 'El comprobante no corresponde al cliente del pedido.');
+      }
+    }
+    if (proof.status === 'verified' && proof.order_id === order.id) {
+      return { id: proof.id, order_id: order.id, status: proof.status, verification_method: proof.verification_method };
+    }
+    if (proof.bank_movement_id || !['pending', 'pre_verified'].includes(proof.status)) {
+      throw failure(409, 'El comprobante ya fue revisado.');
+    }
+    return verify(client, orgId, userId, order, proof, input, { allowUnlinked: true });
+  });
+}
+
+module.exports = { getContext, updateFromChat, verifyFromAccounts };
