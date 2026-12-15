@@ -6,6 +6,10 @@ function failure(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
+const validId = id => Number.isInteger(id) && id > 0 && id <= 2147483647;
+const creditForProof = "COALESCE((SELECT amount FROM payment_account_credits c " +
+  "WHERE c.organization_id=p.organization_id AND c.proof_id=p.id), 0) AS credit_amount";
+
 async function getImage(client, orgId, messageId) {
   const { rows: [image] } = await client.query(
     "SELECT m.media_id, m.conversation_id, c.phone_number, c.contact_name FROM messages m " +
@@ -19,8 +23,8 @@ async function getImage(client, orgId, messageId) {
 
 async function getProof(client, orgId, image, lock = false) {
   const { rows } = await client.query(
-    "SELECT id, order_id, status, extracted_amount, extracted_reference, verification_method, bank_movement_id " +
-    "FROM payment_proofs WHERE organization_id=$1 AND conversation_id=$2 AND media_id=$3 " +
+    "SELECT id, order_id, status, extracted_amount, extracted_reference, verification_method, bank_movement_id, " +
+    creditForProof + " FROM payment_proofs p WHERE organization_id=$1 AND conversation_id=$2 AND media_id=$3 " +
     "ORDER BY (status='verified' OR bank_movement_id IS NOT NULL) DESC, id LIMIT 2 " + (lock ? 'FOR UPDATE' : ''),
     [orgId, image.conversation_id, image.media_id]
   );
@@ -90,9 +94,10 @@ async function verify(client, orgId, userId, order, proof, input, { allowUnlinke
   );
   if (duplicate) throw failure(409, 'Esta transferencia ya figura verificada o conciliada.');
   let method = 'chat_evidence';
+  let credit = 0;
   if (!paid(order)) {
     const remaining = transferAmount(order) - await installmentTotal(client, orgId, 'bot', order.id);
-    if (remaining <= 0 || amount > remaining) throw failure(409, 'El monto supera el saldo pendiente del pedido.');
+    if (remaining <= 0) throw failure(409, 'El pedido ya no tiene saldo pendiente de transferencia.');
     const { rows: [settled] } = await client.query(
       "SELECT 1 FROM payment_proofs WHERE organization_id=$1 AND order_id=$2 AND id<>$3 AND status='verified' " +
       "AND verification_method IS DISTINCT FROM 'chat_installment' LIMIT 1",
@@ -112,13 +117,22 @@ async function verify(client, orgId, userId, order, proof, input, { allowUnlinke
         [orgId, order.id, userId ?? null]
       );
       method = 'chat_payment';
+      credit = amount - remaining;
+      if (credit > 0) {
+        await client.query(
+          `INSERT INTO payment_account_credits (proof_id, organization_id, order_id, customer_phone, customer_name, amount)
+           VALUES ($1,$2,$3,$4,$5,$6)`,
+          [proof.id, orgId, order.id, order.customer_phone || order.conversation_phone, order.customer_name, credit]
+        );
+      }
     }
   }
-  return (await client.query(
+  const { rows: [verified] } = await client.query(
     "UPDATE payment_proofs SET status='verified', verification_method=$3, extracted_amount=$4, extracted_reference=$5, order_id=$6 " +
     "WHERE organization_id=$1 AND id=$2 RETURNING id, order_id, status, verification_method, extracted_amount, extracted_reference",
     [orgId, proof.id, method, amount, reference, order.id]
-  )).rows[0];
+  );
+  return { ...verified, credit_amount: credit };
 }
 
 async function updateFromChat(pool, orgId, userId, messageId, input) {
@@ -180,9 +194,18 @@ async function withProofTransaction(pool, orgId, update) {
   }
 }
 
+async function getAccountProofDetails(pool, orgId, proofId) {
+  if (!validId(proofId)) throw failure(400, 'Comprobante inválido.');
+  const { rows: [proof] } = await pool.query(
+    "SELECT extracted_amount, extracted_reference FROM payment_proofs WHERE organization_id=$1 AND id=$2",
+    [orgId, proofId]
+  );
+  if (!proof) throw failure(404, 'Comprobante no encontrado.');
+  return proof;
+}
+
 async function verifyFromAccounts(pool, orgId, userId, proofId, input) {
   const orderId = input?.orderId;
-  const validId = id => Number.isInteger(id) && id > 0 && id <= 2147483647;
   if (!validId(proofId) || !validId(orderId)) throw failure(400, 'El comprobante o el pedido no es válido.');
 
   return withProofTransaction(pool, orgId, async client => {
@@ -190,7 +213,7 @@ async function verifyFromAccounts(pool, orgId, userId, proofId, input) {
     if (!order) throw failure(404, 'Pedido no encontrado o no habilitado para verificar transferencias.');
     const { rows: [proof] } = await client.query(
       `SELECT p.id, p.order_id, p.status, p.bank_movement_id, p.verification_method,
-              p.customer_phone, c.phone_number AS conversation_phone
+              p.customer_phone, c.phone_number AS conversation_phone, ${creditForProof}
          FROM payment_proofs p
          LEFT JOIN conversations c ON c.id=p.conversation_id AND c.organization_id=p.organization_id
         WHERE p.organization_id=$1 AND p.id=$2
@@ -209,7 +232,8 @@ async function verifyFromAccounts(pool, orgId, userId, proofId, input) {
       }
     }
     if (proof.status === 'verified' && proof.order_id === order.id) {
-      return { id: proof.id, order_id: order.id, status: proof.status, verification_method: proof.verification_method };
+      return { id: proof.id, order_id: order.id, status: proof.status,
+        verification_method: proof.verification_method, credit_amount: proof.credit_amount };
     }
     if (proof.bank_movement_id || !['pending', 'pre_verified'].includes(proof.status)) {
       throw failure(409, 'El comprobante ya fue revisado.');
@@ -218,4 +242,4 @@ async function verifyFromAccounts(pool, orgId, userId, proofId, input) {
   });
 }
 
-module.exports = { getContext, updateFromChat, verifyFromAccounts };
+module.exports = { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts };
