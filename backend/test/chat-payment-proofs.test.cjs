@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
-const { getContext, updateFromChat, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
+const { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
 
 test('chat vouchers apply once, support installments and keep existing paid orders intact', async t => {
   const db = new PGlite();
@@ -14,13 +14,15 @@ test('chat vouchers apply once, support installments and keep existing paid orde
     "CREATE TABLE conversations (id int PRIMARY KEY, organization_id int, phone_number text, contact_name text);" +
     "CREATE TABLE messages (id int PRIMARY KEY, conversation_id int, direction text, type text, media_id text);" +
     "CREATE TABLE orders (id int PRIMARY KEY, organization_id int, conversation_id int, status text, " +
-    "customer_phone text, total_price numeric, payment_method text, payment_cash_amount numeric, " +
+    "customer_phone text, customer_name text, total_price numeric, payment_method text, payment_cash_amount numeric, " +
     "payment_transfer_amount numeric, payment_marked_at timestamptz, payment_marked_by int, " +
     "payment_record_source text, delivered_at timestamptz, delivery_date date, created_at timestamptz DEFAULT NOW(), updated_at timestamptz);" +
     "CREATE TABLE payment_proofs (id serial PRIMARY KEY, organization_id int, conversation_id int, order_id int, " +
     "media_id text, customer_phone text, customer_name text, status text DEFAULT 'pending', " +
     "extracted_amount numeric, extracted_reference text, verification_method text, amount_matches bool, bank_movement_id int);" +
     "CREATE TABLE order_installments (organization_id int, source text, order_id text, request_id uuid, amount int, method text, created_by int);" +
+    "CREATE TABLE payment_account_credits (proof_id int PRIMARY KEY, organization_id int, order_id int," +
+    "customer_phone text, customer_name text, amount int, created_at timestamptz DEFAULT NOW());" +
     "CREATE TABLE bank_movements (organization_id int, status text, matched_orders jsonb, doc_number text, amount numeric);" +
     "INSERT INTO conversations VALUES (1,1,'56911111111','Prueba'),(2,1,'56922222222','Otro'),(3,2,'56911111111','Otra tienda');" +
     "INSERT INTO messages VALUES (1,1,'inbound','image','one'),(2,1,'inbound','image','two')," +
@@ -47,15 +49,17 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   assert.equal((await getContext(pool, 1, 1)).orders.find(row => row.id === 1).balance, 17500);
   await rejectDuplicate();
   await apply(3, 1, 'link');
-  await assert.rejects(apply(3, 1, 'verify', 18000, 'OP-5678'), { status: 409 });
-  const full = await apply(3, 1, 'verify', 17500, 'OP-5678');
+  const full = await apply(3, 1, 'verify', 18000, 'OP-5678');
   assert.equal(full.verification_method, 'chat_payment');
+  assert.equal(full.credit_amount, 500);
+  assert.equal((await apply(3, 1, 'verify', 18000, 'OP-5678')).credit_amount, 500);
   assert.equal((await getContext(pool, 1, 3)).orders.find(row => row.id === 1).paid, true);
   await assert.rejects(apply(3, 2, 'link'), { status: 409 });
   const orderBefore = (await db.query('SELECT * FROM orders WHERE id=2')).rows[0];
   await apply(4, 2, 'link');
   const evidence = await apply(4, 2, 'verify', 27500, 'OP-9012');
   assert.equal(evidence.verification_method, 'chat_evidence');
+  assert.equal(evidence.credit_amount, 0);
   assert.deepEqual((await db.query('SELECT * FROM orders WHERE id=2')).rows[0], orderBefore);
   assert.equal((await db.query('SELECT COUNT(*)::int AS count FROM order_installments')).rows[0].count, 1);
 
@@ -69,14 +73,22 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   const verifyAccount = (proofId, orderId, amount, reference) =>
     verifyFromAccounts(pool, 1, 7, proofId, { orderId, amount, reference });
   await assert.rejects(verifyAccount(101, 3, 14900, 'OP-1122'), { status: 404 });
-  await assert.rejects(verifyAccount(101, 5, 15000, 'OP-1122'), { status: 409 });
+  await assert.rejects(verifyAccount(101, 5, 0, 'OP-1122'), { status: 400 });
   await assert.rejects(verifyAccount(102, 5, 14900, 'OP-1122'), { status: 409 });
   await assert.rejects(verifyAccount(103, 5, 14900, 'OP-1122'), { status: 404 });
   assert.equal((await db.query('SELECT order_id FROM payment_proofs WHERE id=101')).rows[0].order_id, null);
+  await db.query("UPDATE payment_proofs SET extracted_amount=5000, extracted_reference='OP-1122' WHERE id=101");
+  assert.deepEqual(await getAccountProofDetails(pool, 1, 101), { extracted_amount: '5000', extracted_reference: 'OP-1122' });
+  await assert.rejects(getAccountProofDetails(pool, 2, 101), { status: 404 });
   assert.equal((await verifyAccount(101, 5, 5000, 'OP-1122')).verification_method, 'chat_installment');
   await verifyAccount(101, 5, 5000, 'OP-1122');
   await assert.rejects(verifyAccount(104, 5, 5000, 'op1122'), { status: 409 });
-  assert.equal((await verifyAccount(104, 5, 9900, 'OP-3344')).verification_method, 'chat_payment');
+  const overpaid = await verifyAccount(104, 5, 10000, 'OP-3344');
+  assert.equal(overpaid.verification_method, 'chat_payment');
+  assert.equal(overpaid.credit_amount, 100);
+  assert.equal((await verifyAccount(104, 5, 10000, 'OP-3344')).credit_amount, 100);
+  const credits = (await db.query('SELECT order_id, amount FROM payment_account_credits ORDER BY order_id')).rows;
+  assert.deepEqual(credits, [{ order_id: 1, amount: 500 }, { order_id: 5, amount: 100 }]);
   assert.equal((await db.query('SELECT status FROM orders WHERE id=5')).rows[0].status, 'paid');
   assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM order_installments WHERE order_id='5'")).rows[0].count, 1);
 
