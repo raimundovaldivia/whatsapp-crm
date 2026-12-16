@@ -1,104 +1,13 @@
+import ContactPricesModal from './ContactPricesModal.jsx';
 import PromotionalPricingControl from './PromotionalPricingControl.jsx';
 import { EggPurchaseDetail, EggRepurchaseList, useEggRepurchase } from './EggRepurchase.jsx';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import PurchaseFrequencyPanel from './PurchaseFrequencyPanel.jsx';
 import {
   Users, Search, RefreshCw, MessageSquare, ShoppingBag,
-  TrendingUp, WifiOff, MapPin, ChevronRight, ChevronLeft, Zap, Upload, X, CheckCircle, AlertCircle, ChevronDown, Check,
+  TrendingUp, WifiOff, MapPin, ChevronRight, ChevronLeft, Zap, Upload, X, CheckCircle, AlertCircle,
 } from 'lucide-react';
 
-/**
- * ProductSelect — dropdown estilizado para seleccionar productos
- */
-function ProductSelect({ value, onChange, options, placeholder = '— Seleccionar producto —', colors }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-
-  useEffect(() => {
-    const handler = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, []);
-
-  const selected = options.find(o => String(o.value) === String(value));
-
-  return (
-    <div ref={ref} style={{ position: 'relative', width: '100%' }}>
-      {/* Trigger */}
-      <button
-        type="button"
-        onClick={() => setOpen(o => !o)}
-        style={{
-          width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          padding: '8px 12px', borderRadius: '8px',
-          border: `1px solid ${open ? colors.green : colors.border}`,
-          backgroundColor: colors.bgCard,
-          color: selected ? colors.textPrimary : colors.textSecondary,
-          fontSize: '13px', cursor: 'pointer', textAlign: 'left',
-          transition: 'border-color 0.15s',
-          boxShadow: open ? `0 0 0 2px ${colors.green}22` : 'none',
-        }}>
-        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {selected ? selected.label : placeholder}
-        </span>
-        <ChevronDown size={14} color={colors.textSecondary} style={{ flexShrink: 0, marginLeft: '6px', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
-      </button>
-
-      {/* Dropdown panel */}
-      {open && (
-        <div style={{
-          position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 100,
-          backgroundColor: colors.bgCard,
-          border: `1px solid ${colors.border}`,
-          borderRadius: '10px',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
-          overflow: 'hidden',
-          maxHeight: '220px', overflowY: 'auto',
-        }}>
-          {/* Opción vacía */}
-          <button
-            type="button"
-            onClick={() => { onChange('', ''); setOpen(false); }}
-            style={{
-              width: '100%', display: 'flex', alignItems: 'center', gap: '10px',
-              padding: '9px 14px', background: 'none', border: 'none',
-              cursor: 'pointer', textAlign: 'left', fontSize: '12px',
-              color: colors.textSecondary,
-              borderBottom: `1px solid ${colors.border}`,
-            }}>
-            {placeholder}
-          </button>
-
-          {options.map(o => {
-            const isActive = String(o.value) === String(value);
-            return (
-              <button
-                key={o.value}
-                type="button"
-                onClick={() => { onChange(String(o.value), o.label); setOpen(false); }}
-                style={{
-                  width: '100%', display: 'flex', alignItems: 'center', gap: '10px',
-                  padding: '10px 14px', background: isActive ? `${colors.green}18` : 'none',
-                  border: 'none', borderBottom: `1px solid ${colors.border}`,
-                  cursor: 'pointer', textAlign: 'left', fontSize: '13px',
-                  color: isActive ? colors.green : colors.textPrimary,
-                  fontWeight: isActive ? 600 : 400,
-                  transition: 'background 0.1s',
-                }}
-                onMouseEnter={e => { if (!isActive) e.currentTarget.style.backgroundColor = colors.bgHover; }}
-                onMouseLeave={e => { if (!isActive) e.currentTarget.style.backgroundColor = 'transparent'; }}>
-                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {o.label}
-                </span>
-                {isActive && <Check size={13} color={colors.green} style={{ flexShrink: 0 }} />}
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
 import { api } from '../utils/api.js';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
 import { useTheme } from '../theme.js';
@@ -312,69 +221,7 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
     } finally { setDedupRunning(false); }
   }, [leadsSearch, loadLeads]);
 
-  // ── Precios especiales ──
-  const [priceModal, setPriceModal] = useState(null); // { phone, name }
-  const [priceList, setPriceList]   = useState([]);
-  const [priceLoading, setPriceLoading] = useState(false);
-  const [availableProducts, setAvailableProducts] = useState([]);
-  const [newPriceProductId, setNewPriceProductId]   = useState('');
-  const [newPriceProductTitle, setNewPriceProductTitle] = useState('');
-  const [newPriceValue, setNewPriceValue] = useState('');
-  const [priceSaving, setPriceSaving] = useState(false);
-
-  const openPriceModal = useCallback(async (contact) => {
-    setPriceModal(contact);
-    setPriceList([]);
-    setNewPriceProductId('');
-    setNewPriceProductTitle('');
-    setNewPriceValue('');
-    setPriceLoading(true);
-    try {
-      const [pricesRes, prodsRes] = await Promise.all([
-        api.get(`/contacts/${contact.phone}/prices`),
-        api.get('/products').catch(() => ({ data: { data: [] } })),
-      ]);
-      setPriceList(pricesRes.data.data || []);
-      const prods = prodsRes.data?.data || prodsRes.data?.products || [];
-      setAvailableProducts(prods);
-    } catch (e) {
-      console.error('Error cargando precios:', e);
-    } finally {
-      setPriceLoading(false);
-    }
-  }, []);
-
-  const saveSpecialPrice = useCallback(async () => {
-    if (!priceModal || !newPriceProductId || !newPriceValue) return;
-    setPriceSaving(true);
-    try {
-      await api.put(`/contacts/${priceModal.phone}/prices`, {
-        product_id: newPriceProductId,
-        product_title: newPriceProductTitle,
-        custom_price: parseFloat(String(newPriceValue).replace(/\./g, '').replace(',', '.')),
-      });
-      // Recargar lista
-      const res = await api.get(`/contacts/${priceModal.phone}/prices`);
-      setPriceList(res.data.data || []);
-      setNewPriceProductId('');
-      setNewPriceProductTitle('');
-      setNewPriceValue('');
-    } catch (e) {
-      alert('Error guardando precio: ' + (e.response?.data?.error || e.message));
-    } finally {
-      setPriceSaving(false);
-    }
-  }, [priceModal, newPriceProductId, newPriceProductTitle, newPriceValue]);
-
-  const deleteSpecialPrice = useCallback(async (productId) => {
-    if (!priceModal) return;
-    try {
-      await api.delete(`/contacts/${priceModal.phone}/prices/${encodeURIComponent(productId)}`);
-      setPriceList(prev => prev.filter(p => p.product_id !== productId));
-    } catch (e) {
-      alert('Error eliminando precio: ' + (e.response?.data?.error || e.message));
-    }
-  }, [priceModal]);
+  const [priceModal, setPriceModal] = useState(null);
 
   // Una sola llamada al backend — el backend hace el loop internamente (servidor a servidor)
   const loadAll = useCallback(async () => {
@@ -785,7 +632,7 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
                             </button>
                           )}
                           {c.phone && (
-                            <button onClick={e => { e.stopPropagation(); openPriceModal({ phone: c.phone, name: c.name }); }} title="Precios especiales"
+                            <button onClick={e => { e.stopPropagation(); setPriceModal({ phone: c.phone, name: c.name }); }} title="Precios especiales"
                               style={{ display: 'flex', alignItems: 'center', gap: '4px', backgroundColor: `${colors.amberStrong}18`, color: colors.amberStrong, padding: '5px 9px', borderRadius: '7px', fontSize: '11px', border: `1px solid ${colors.amberStrong}33`, cursor: 'pointer' }}>
                               💰 Precios
                             </button>
@@ -1033,7 +880,7 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
                             <MessageSquare size={11} /> Chat
                           </button>
                         )}
-                        <button onClick={() => openPriceModal({ phone: lead.phone, name: lead.display_name || lead.name || lead.phone })} title="Precios especiales"
+                        <button onClick={() => setPriceModal({ phone: lead.phone, name: lead.display_name || lead.name || lead.phone })} title="Precios especiales"
                           style={{ display: 'flex', alignItems: 'center', gap: '4px', backgroundColor: colors.amberStrong + '18', color: colors.amberStrong, padding: '5px 9px', borderRadius: '7px', fontSize: '11px', border: `1px solid ${colors.amberStrong}33`, cursor: 'pointer' }}>
                           💰
                         </button>
@@ -1144,78 +991,10 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
 
       <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
 
-      {/* Modal precios especiales */}
       {priceModal && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-          <div style={{ backgroundColor: colors.bgPanel, borderRadius: '14px', border: `1px solid ${colors.border}`, width: '500px', maxWidth: '95vw', maxHeight: '85vh', overflow: 'auto', padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            {/* Header */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <div style={{ color: colors.textPrimary, fontSize: '16px', fontWeight: 700 }}>💰 Precios especiales</div>
-                <div style={{ color: colors.textSecondary, fontSize: '12px', marginTop: '2px' }}>{priceModal.name} · {priceModal.phone}</div>
-              </div>
-              <button onClick={() => setPriceModal(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: colors.textSecondary }}>
-                <X size={18} />
-              </button>
-            </div>
-
-            {canManagePromotionalPricing && <PromotionalPricingControl key={priceModal.phone} phone={priceModal.phone} colors={colors} />}
-
-            {/* Lista de precios actuales */}
-            {priceLoading ? (
-              <div style={{ textAlign: 'center', padding: '24px', color: colors.textSecondary, fontSize: '13px' }}>Cargando...</div>
-            ) : priceList.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '16px', color: colors.textSecondary, fontSize: '13px' }}>Sin precios especiales configurados</div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                {priceList.map(p => (
-                  <div key={p.product_id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: colors.bgApp, borderRadius: '8px', padding: '8px 12px', border: `1px solid ${colors.border}` }}>
-                    <div>
-                      <div style={{ color: colors.textPrimary, fontSize: '13px', fontWeight: 500 }}>{p.product_title || p.product_id}</div>
-                      <div style={{ color: colors.amberStrong, fontSize: '14px', fontWeight: 700 }}>${Number(p.custom_price).toLocaleString('es-CL')}</div>
-                    </div>
-                    <button onClick={() => deleteSpecialPrice(p.product_id)}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: colors.danger, fontSize: '18px', lineHeight: 1 }}>×</button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Agregar precio */}
-            <div style={{ borderTop: `1px solid ${colors.border}`, paddingTop: '14px' }}>
-              <div style={{ color: colors.textSecondary, fontSize: '11px', fontWeight: 600, textTransform: 'uppercase', marginBottom: '8px' }}>Agregar / actualizar precio</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {/* Selector de producto */}
-                {availableProducts.length > 0 ? (
-                  <ProductSelect
-                    value={newPriceProductId}
-                    onChange={(val, label) => { setNewPriceProductId(val); setNewPriceProductTitle(label); }}
-                    options={availableProducts.map(p => ({ value: String(p.id || p.external_id), label: p.title || p.name }))}
-                    placeholder="— Seleccionar producto —"
-                    colors={colors}
-                  />
-                ) : (
-                  <input value={newPriceProductTitle} onChange={e => { setNewPriceProductTitle(e.target.value); setNewPriceProductId(e.target.value); }}
-                    placeholder="Nombre del producto"
-                    style={{ padding: '7px 10px', borderRadius: '7px', border: `1px solid ${colors.border}`, backgroundColor: colors.bgApp, color: colors.textPrimary, fontSize: '13px' }} />
-                )}
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input
-                    value={newPriceValue}
-                    onChange={e => setNewPriceValue(e.target.value)}
-                    placeholder="Precio especial (ej: 9500)"
-                    type="number"
-                    min="0"
-                    style={{ flex: 1, padding: '7px 10px', borderRadius: '7px', border: `1px solid ${colors.border}`, backgroundColor: colors.bgApp, color: colors.textPrimary, fontSize: '13px' }} />
-                  <button onClick={saveSpecialPrice} disabled={priceSaving || !newPriceProductId || !newPriceValue}
-                    style={{ padding: '7px 18px', borderRadius: '7px', backgroundColor: colors.amberStrong, border: 'none', color: '#000', fontSize: '13px', fontWeight: 700, cursor: priceSaving || !newPriceProductId || !newPriceValue ? 'not-allowed' : 'pointer', opacity: priceSaving || !newPriceProductId || !newPriceValue ? 0.5 : 1 }}>
-                    {priceSaving ? '...' : 'Guardar'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <ContactPricesModal key={priceModal.phone} contact={priceModal} onClose={() => setPriceModal(null)}>
+          {canManagePromotionalPricing && <PromotionalPricingControl phone={priceModal.phone} colors={colors} />}
+        </ContactPricesModal>
       )}
 
       {/* Modal importar leads */}
