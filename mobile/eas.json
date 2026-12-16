@@ -1,5 +1,5 @@
 {
-  "cli": { "version": ">= 5.0.0" },
+  "cli": { "version": ">= 5.0.0", "appVersionSource": "remote" },
   "build": {
     "preview": {
       "distribution": "internal",
@@ -11,9 +11,19 @@
     },
     "production": {
       "autoIncrement": true,
+      "distribution": "store",
+      "environment": "production",
       "channel": "production",
       "env": {
         "EXPO_PUBLIC_API_URL": "https://whatsapp-crm-api-production-f804.up.railway.app"
+      }
+    }
+  },
+  "submit": {
+    "play-internal": {
+      "android": {
+        "track": "internal",
+        "releaseStatus": "completed"
       }
     }
   }
