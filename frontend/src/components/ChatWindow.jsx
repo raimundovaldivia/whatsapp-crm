@@ -6,6 +6,7 @@ import MessageBubble, { mediaUrl } from './MessageBubble.jsx';
 import QuickReplies from './QuickReplies.jsx';
 import AgentToggle from './AgentToggle.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
+import ContactPricesModal from './ContactPricesModal.jsx';
 import OrderProductEditor from './OrderProductEditor.jsx';
 import NewOrderPurchaseHistory from './NewOrderPurchaseHistory.jsx';
 import { conversationsAPI, ordersAPI, api } from '../utils/api.js';
@@ -400,6 +401,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   }, [historyPayment, reloadHistory]);
 
   // Order modal state
+  const [showContactPrices, setShowContactPrices] = useState(false);
   const [showOrderModal, setShowOrderModal]   = useState(false);
   const [editingOrderProduct, setEditingOrderProduct] = useState(null);
   const [products, setProducts]               = useState([]);
@@ -1454,6 +1456,21 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             <ShoppingCart size={13} />
             {!isMobile && 'Nueva orden'}
           </button>
+          {conversation.phone_number && !isMobile && (
+            <button
+              type="button"
+              title="Precios especiales del cliente"
+              onClick={() => setShowContactPrices(true)}
+              style={{
+                background: 'transparent', border: `1px solid ${colors.borderStrong}`,
+                borderRadius: '6px', padding: '5px 8px', color: colors.green,
+                cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '11px',
+              }}
+            >
+              <Tag size={13} />
+              Precios
+            </button>
+          )}
           <button
             onClick={openPaymentOptions}
             title="Enviar opciones de pago"
@@ -1661,6 +1678,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                   {showPromotionAction && (
                     <MobileHeaderAction icon={<Tag size={17} />} label="Precios promocionales" colors={colors}
                       onClick={() => { setMobileActionsOpen(false); setShowPromotionalPricing(true); }} />
+                  )}
+                  {conversation.phone_number && (
+                    <MobileHeaderAction icon={<Tag size={17} />} label="Precios especiales" colors={colors}
+                      onClick={() => { setMobileActionsOpen(false); setShowContactPrices(true); }} />
                   )}
                   <MobileHeaderAction icon={<CircleDollarSign size={17} />} label="Enviar opciones de pago" colors={colors}
                     onClick={() => { setMobileActionsOpen(false); openPaymentOptions(); }} />
@@ -2362,6 +2383,14 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       )}
 
       {/* Modal de templates */}
+      {showContactPrices && conversation.phone_number && (
+        <ContactPricesModal
+          key={conversation.phone_number}
+          contact={{ phone: conversation.phone_number, name: displayContactName }}
+          onClose={() => setShowContactPrices(false)}
+        />
+      )}
+
       {showOrderModal && editingOrderProduct && <OrderProductEditor
         key={editingOrderProduct.id}
         product={editingOrderProduct} customerPhone={conversation.phone_number} customerName={displayContactName} colors={colors}
