@@ -1,3 +1,4 @@
+const { billingSnapshot } = require('../services/billing-profiles');
 const express = require('express');
 const crypto = require('crypto');
 const router = require('express').Router();
@@ -878,8 +879,10 @@ router.post('/:id/orders', async (req, res) => {
       manualDeliveryPoint = deliveryPointParam({ deliveryPoint: contact.manual_delivery_point });
     }
 
+    const billing = await billingSnapshot(db.getPool(), req.orgId, conv.phone_number, req.body.billingProfileId);
     order = await db.createOrder({
       conversationId: convId,
+      billingSnapshot: billing,
       organizationId: req.orgId,
       items,
       customerName,
