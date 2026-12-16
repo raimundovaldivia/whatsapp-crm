@@ -12,6 +12,7 @@ const todayMonth = () => new Date().toLocaleDateString('en-CA', { year:'numeric'
 const monthLabel = new Intl.DateTimeFormat('es-CL', { month: 'long', timeZone: 'UTC' });
 const fmtDate = value => value ? new Date(value).toLocaleDateString('es-CL', { day:'2-digit', month:'short', year:'numeric', timeZone:'America/Santiago' }) : '—';
 const orderKey = order => `${order.source}:${order.id}`;
+const isCashOrder = order => order.payment_method === 'efectivo';
 const reminderCount = order => Number(order.charge_request_count) || 0;
 const collectionLabels = { in_collection: 'En cobranza', proof_under_review: 'Comprobante en revisión' };
 const reminderStages = ['Pedir el comprobante', 'Preguntar si vio el mensaje anterior', 'Volver a pedir el comprobante por favor'];
@@ -48,7 +49,7 @@ function paymentStatus(order) {
 
 function canSendReminder(order) {
   // Durante un despliegue, la API anterior todavía no comprueba los vouchers de todo el cliente.
-  return Object.hasOwn(order, 'customer_reviewable_proof_id')
+  return !isCashOrder(order) && Object.hasOwn(order, 'customer_reviewable_proof_id')
     && paymentStatus(order) === 'pending' && Number(order.balance) > 0 && Number(order.transfer_amount) > 0
     && !order.evidence?.bank_movement_id && !order.customer_reviewable_proof_id
     && !['verified', 'pending', 'pre_verified'].includes(order.evidence?.voucher_status);
@@ -64,7 +65,7 @@ function paymentDescription(order) {
 
 function evidenceLabel(order) {
   const evidence = order?.evidence;
-  if (order?.payment_method === 'efectivo') return { text:'Efectivo registrado', color:'#22c55e' };
+  if (isCashOrder(order)) return { text:'Efectivo registrado', color:'#22c55e' };
   if (order?.payment_method === 'mixto' && !order.paid && !evidence?.bank_movement_id && evidence?.voucher_status !== 'verified') {
     return { text:'Mixto · transferencia pendiente', color:'#f59e0b' };
   }
@@ -97,7 +98,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [clientTypeFilter, setClientTypeFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [view, setView] = useState('accounts');
-  const [dateSort, setDateSort] = useState(null);
+  const [orderSort, setOrderSort] = useState('newest');
   const [chargeFrom, setChargeFrom] = useState('');
   const [chargeTo, setChargeTo] = useState('');
   const [deliveryFrom, setDeliveryFrom] = useState('');
@@ -400,27 +401,32 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const chargeableOrders = visibleOrders.filter(canSendReminder);
   const reminders = chargeableOrders.filter(order => selectedKeys.has(orderKey(order)));
   const reminderTotal = reminders.reduce((total, order) => total + Number(order.balance), 0);
-  const dateDirection = dateSort === 'newest' ? -1 : 1;
+  const dateDirection = orderSort === 'oldest' ? 1 : -1;
   const compareCharges = (a, b) => compareDates(a.charge_date, b.charge_date, dateDirection);
-  const displayedAccounts = view === 'accounts' && dateSort
-    ? accounts.map(account => ({ ...account, orders: [...account.orders].sort(compareCharges) }))
-      .sort((a, b) => compareDates(a.orders[0]?.charge_date, b.orders[0]?.charge_date, dateDirection))
-    : accounts;
-  const displayedOrders = view !== 'accounts' && dateSort ? [...orders].sort(compareCharges) : orders;
+  const hasPendingPayment = order => paymentStatus(order) === 'pending' && Number(order.balance) > 0;
+  const compareOrders = (a, b) => {
+    if (orderSort === 'pending') {
+      const pendingOrder = Number(hasPendingPayment(b)) - Number(hasPendingPayment(a));
+      if (pendingOrder) return pendingOrder;
+    }
+    return compareCharges(a, b);
+  };
+  const displayedAccounts = view === 'accounts' ? accounts.map(account => ({
+    ...account,
+    orders: [...account.orders].sort(compareOrders),
+  })) : [];
+  const displayedOrders = view === 'accounts' ? [] : [...orders].sort(compareOrders);
   const groups = byDelivery ? groupByDeliveryRoute(displayedOrders) : view === 'dates' ? Object.entries(displayedOrders.reduce((result, order) => {
     (result[order.date] ||= []).push(order); return result;
   }, {})).map(([day, rows]) => ({ key: day, day, rows })) : [{ key: 'orders', rows: displayedOrders }];
-  if (dateSort && byDelivery) groups.sort((a, b) => compareDates(a.day, b.day, dateDirection));
-  const nextDateSort = dateSort === 'newest' ? 'oldest' : dateSort === 'oldest' ? null : 'newest';
-  const dateSortLabel = dateSort === 'newest' ? 'Fecha ↓ Más recientes' : dateSort === 'oldest' ? 'Fecha ↑ Más antiguos' : 'Ordenar por fecha';
-  const dateSortAction = nextDateSort === 'newest' ? 'Mostrar primero los más recientes'
-    : nextDateSort === 'oldest' ? 'Mostrar primero los más antiguos' : 'Restaurar el orden original';
+  if (view === 'dates' || byDelivery) groups.sort((a, b) => compareDates(a.day, b.day, dateDirection));
   const views = [['accounts','Por cuentas'],['orders','Por pedidos'],['dates','Por fechas']];
   if (data?.delivery_routes_available) views.push(['routes','Por rutas']);
   const selectChargeable = rows => setSelectedKeys(new Set(rows.slice(0, MAX_REMINDER_ORDERS).map(orderKey)));
   const inputStyle = { background: colors.bgPanel, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '7px 10px' };
 
   const voucherButtons = order => {
+    if (isCashOrder(order)) return null;
     const linkedId = order.evidence?.voucher_id;
     const customerId = order.customer_reviewable_proof_id;
     const style = { ...inputStyle, cursor:'pointer', whiteSpace:'nowrap' };
@@ -632,11 +638,14 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             if (key !== view && (key === 'routes' || byDelivery)) setSelectedKeys(new Set());
             setView(key);
           }} style={{ ...inputStyle, cursor:'pointer', color:view === key ? colors.green : colors.textSecondary, borderColor:view === key ? colors.green : colors.border }}>{label}</button>)}
-        <button type="button" aria-label={`${dateSortLabel}. ${dateSortAction}`} title={dateSortAction}
-          onClick={() => setDateSort(nextDateSort)}
-          style={{ ...inputStyle, cursor:'pointer', borderColor:dateSort ? colors.green : colors.border }}>
-          {dateSortLabel}
-        </button>
+        <label style={{ color:colors.textSecondary }}>
+          Orden de pedidos{' '}
+          <select value={orderSort} onChange={e => setOrderSort(e.target.value)} style={inputStyle}>
+            <option value="newest">Más recientes</option>
+            <option value="oldest">Más antiguos</option>
+            <option value="pending">Pendientes de pago primero</option>
+          </select>
+        </label>
         {view !== 'accounts' && <>
           <label style={{ color:colors.textSecondary }}>{byDelivery ? 'Reparto desde' : 'Cargo desde'} <input aria-label={byDelivery ? 'Reparto desde' : 'Cargo desde'} type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={inputStyle} /></label>
           <label style={{ color:colors.textSecondary }}>Hasta <input aria-label={byDelivery ? 'Reparto hasta' : 'Cargo hasta'} type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={inputStyle} /></label>
@@ -658,7 +667,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         {orders.length} pedidos · Pendiente al cierre: <strong style={{ color:colors.amber }}>{CLP(orders.reduce((sum,o) => sum + o.closing_due,0))}</strong>
         <div style={{ marginTop:5 }}>{byDelivery
           ? 'Incluye pedidos de meses anteriores. Las rutas se ordenan por fecha de reparto. Los indicadores superiores corresponden al mes completo.'
-          : 'Incluye pedidos de meses anteriores. Fechas según el cargo; ordenados del más antiguo al más reciente. Los indicadores superiores corresponden al mes completo.'}</div>
+          : 'Incluye pedidos de meses anteriores. Fechas según el cargo. Los indicadores superiores corresponden al mes completo.'}</div>
       </div>}
       {selectedOrders.length > 0 && <div className="payment-accounts__selection" style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
         <strong>{selectedOrders.length} {selectedOrders.length === 1 ? 'pedido seleccionado' : 'pedidos seleccionados'} · {CLP(selectionTotal)}</strong>
@@ -701,7 +710,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             <td><div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:8 }}>
               <span style={{ color:ev.color }}>{ev.text}</span>{voucherButtons(order)}
             </div></td>
-            <td>{reminderCount(order)}{order.collection_status && <div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</div>}</td>
+            <td>{reminderCount(order)}{!isCashOrder(order) && order.collection_status && <div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</div>}</td>
             <td>{orderPaymentAction(order)}</td>
             <td>{chatButton(order, order.customer_name, order.customer_phone)}</td>
           </tr>; })}</tbody>
@@ -738,7 +747,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                 return <div className="payment-account__order" key={orderKey(order)} style={{ borderBottom:`1px solid ${colors.border}` }}>
                   {orderCheckbox(order)}
                   <CircleDollarSign size={16} color={order.paid ? colors.success : colors.amber} />
-                  <div style={{ flex:'1 1 220px' }}><strong className="payment-accounts__name" style={{ color:colors.textPrimary }}>{order.label}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
+                  <div style={{ flex:'1 1 220px' }}><strong className="payment-accounts__name" style={{ color:colors.textPrimary }}>{order.label}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{!isCashOrder(order) && order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
                   {!!order.installments?.length && <details className="payment-accounts__detail" style={{ color:colors.textSecondary }}>
                     <summary>Abonado {CLP(order.installments.reduce((sum, payment) => sum + payment.amount, 0))}</summary>
                     <ul>{order.installments.map(payment => <li key={payment.id}>
@@ -746,8 +755,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                     </li>)}</ul>
                   </details>}
                   <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>
-                  {order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
-                  <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
+                  {!isCashOrder(order) && order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
+                  <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{!isCashOrder(order) && order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
                   {voucherButtons(order)}
                   {chatButton(order, account.customer_name, order.customer_phone || account.customer_phone)}
                   <strong style={{ color:order.balance > 0 ? colors.amber : colors.success, minWidth:'105px', textAlign:'right' }}>{order.balance > 0 ? 'Saldo' : 'Pagado'} {CLP(order.balance > 0 ? order.balance : order.amount)}</strong>
