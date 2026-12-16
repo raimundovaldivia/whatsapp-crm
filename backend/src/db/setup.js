@@ -183,6 +183,28 @@ async function ensureWarehouseSalesSchema(client) {
   `);
 }
 
+async function ensureBillingProfilesSchema(client) {
+  await client.query(`
+    CREATE TABLE IF NOT EXISTS contact_billing_profiles (
+      id SERIAL PRIMARY KEY,
+      organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL,
+      rut TEXT NOT NULL,
+      legal_name TEXT NOT NULL,
+      business_activity TEXT NOT NULL,
+      address TEXT NOT NULL,
+      city TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      is_default BOOLEAN NOT NULL DEFAULT FALSE
+    );
+    CREATE INDEX IF NOT EXISTS idx_billing_profiles_contact
+      ON contact_billing_profiles(organization_id, phone);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_billing_profiles_default
+      ON contact_billing_profiles(organization_id, phone) WHERE is_default;
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS billing_snapshot JSONB;
+  `);
+}
+
 async function setupDatabase() {
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
@@ -1573,25 +1595,7 @@ async function setupDatabase() {
         ON campaign_journey_events(journey_id, created_at DESC);
     `);
 
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS contact_billing_profiles (
-        id SERIAL PRIMARY KEY,
-        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-        phone TEXT NOT NULL,
-        rut TEXT NOT NULL,
-        legal_name TEXT NOT NULL,
-        business_activity TEXT NOT NULL,
-        address TEXT NOT NULL,
-        city TEXT NOT NULL,
-        email TEXT NOT NULL DEFAULT '',
-        is_default BOOLEAN NOT NULL DEFAULT FALSE
-      );
-      CREATE INDEX IF NOT EXISTS idx_billing_profiles_contact
-        ON contact_billing_profiles(organization_id, phone);
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_billing_profiles_default
-        ON contact_billing_profiles(organization_id, phone) WHERE is_default;
-      ALTER TABLE orders ADD COLUMN IF NOT EXISTS billing_snapshot JSONB;
-    `);
+    await ensureBillingProfilesSchema(client);
 
     // Migración: precios especiales por empresa
     await client.query(`
@@ -2182,4 +2186,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
+module.exports = { setupDatabase, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
