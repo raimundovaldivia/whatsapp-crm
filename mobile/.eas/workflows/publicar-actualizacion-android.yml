@@ -1,0 +1,35 @@
+name: Despachos · Publicar actualización rápida de Android
+
+jobs:
+  fingerprint:
+    name: Calcular compatibilidad nativa
+    type: fingerprint
+    environment: production
+  compatible_build:
+    name: Buscar una compilación compatible de Google Play
+    type: get-build
+    needs: [fingerprint]
+    params:
+      platform: android
+      profile: production
+      distribution: store
+      channel: production
+      fingerprint_hash: ${{ needs.fingerprint.outputs.android_fingerprint_hash }}
+  require_compatible_build:
+    name: Comprobar que existe una compilación compatible
+    needs: [compatible_build]
+    if: ${{ !needs.compatible_build.outputs.build_id }}
+    steps:
+      - run: |
+          echo 'No existe una compilación compatible. Ejecuta primero el flujo de pruebas internas de Google Play.'
+          exit 1
+  publish_update:
+    name: Publicar actualización de Android
+    type: update
+    needs: [compatible_build]
+    if: ${{ needs.compatible_build.outputs.build_id }}
+    environment: production
+    params:
+      platform: android
+      channel: production
+      message: Actualización de Despachos desde GitHub
