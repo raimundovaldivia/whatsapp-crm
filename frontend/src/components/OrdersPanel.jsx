@@ -1,4 +1,4 @@
-import { OrderBillingSelect, OrderBillingDetails, useBillingSelection } from './BillingProfiles.jsx';
+import { OrderBillingSelect, ExistingOrderBilling, useBillingSelection } from './BillingProfiles.jsx';
 import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.jsx';
 import ReturnsPanel from './ReturnsPanel.jsx';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -1942,7 +1942,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                 Despacho · ${deliveryFee.toLocaleString('es-CL')}
               </div>}
             </div>
-            <OrderBillingDetails profile={order.billing_snapshot} />
+            <ExistingOrderBilling order={order} />
             <div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
                 <div style={{ color: colors.textSecondary, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Envío</div>
