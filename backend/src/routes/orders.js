@@ -213,7 +213,8 @@ router.get('/', async (req, res) => {
       [req.orgId]
     );
 
-    const parsed = orders.map(o => {
+    const showBilling = ['owner', 'admin', 'supervisor'].includes(req.role);
+    const parsed = orders.map(({ billing_snapshot, ...o }) => {
       const addr = shippingObject(o.shipping_address);
       // Si la orden no tiene dirección propia, usar la del contacto
       if (!o.warehouse_sale && !addr.address && !addr.address1) {
@@ -226,6 +227,7 @@ router.get('/', async (req, res) => {
       }
       return {
         ...o,
+        ...(showBilling && { billing_snapshot }),
         customer_name:    o.customer_name_resolved || o.customer_name,
         delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
         items:            safeJSON(o.items, []),
