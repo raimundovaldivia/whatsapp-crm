@@ -178,7 +178,7 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
     if (mapRef.current) { mapRef.current.remove(); mapRef.current = null; }
   }, []);
 
-  return <div ref={elRef} style={{ width: '100%', height, minHeight: '200px', borderRadius: '12px', overflow: 'hidden', border: `1px solid ${colors.border}` }} />;
+  return <div ref={elRef} style={{ width: '100%', height, minHeight: '200px', boxSizing: 'border-box', borderRadius: '12px', overflow: 'hidden', border: `1px solid ${colors.border}` }} />;
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -2333,14 +2333,14 @@ function HistorialRepartos({ colors }) {
   );
 
   return (
-    <div style={{ overflowY: 'auto', height: '100%', padding: '16px' }}>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '12px' }}>
+    <div style={{ overflowY: 'auto', width: '100%', maxWidth: 1360, height: '100%', margin: '0 auto', padding: 12, boxSizing: 'border-box' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
         <button onClick={load} style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'none', border: `1px solid ${colors.border}`, borderRadius: '8px', padding: '6px 12px', color: colors.textSecondary, cursor: 'pointer', fontSize: '12px' }}>
           <RotateCcw size={12} /> Actualizar
         </button>
       </div>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {routes.map(route => {
           const meta    = STATUS_META[route.status] || { label: route.status, color: '#fff' };
           const isExp   = expanded === route.id;
@@ -2357,38 +2357,40 @@ function HistorialRepartos({ colors }) {
           return (
             <div key={route.id} style={{ backgroundColor: colors.bgCard, borderRadius: '12px', border: `1px solid ${colors.border}`, overflow: 'hidden' }}>
               {/* Header de la ruta */}
-              <div
-                onClick={() => setExpanded(isExp ? null : route.id)}
-                style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '14px 16px', cursor: 'pointer' }}>
-                <div style={{ flexShrink: 0, color: colors.textMuted }}>
-                  {isExp ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                    <span style={{ color: colors.textPrimary, fontWeight: 700, fontSize: '14px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {route.name}
-                    </span>
-                    <span style={{ backgroundColor: `${meta.color}22`, color: meta.color, border: `1px solid ${meta.color}55`, borderRadius: '6px', padding: '2px 8px', fontSize: '11px', fontWeight: 700, flexShrink: 0 }}>
-                      {meta.label}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', color: colors.textMuted, fontSize: '12px' }}>
-                    <span>{total} paradas</span>
-                    {route.firstPurchases && (
-                      <span style={{ color: colors.textPrimary, fontWeight: 600 }}>
-                        {route.firstPurchases.count} {route.firstPurchases.count === 1 ? 'primera compra' : 'primeras compras'}
-                        {route.firstPurchases.unverified > 0 && ` · ${route.firstPurchases.unverified} sin verificar`}
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 12px', padding: '8px 12px' }}>
+                <button type="button" aria-expanded={isExp} aria-controls={isExp ? `route-details-${route.id}` : undefined}
+                  onClick={() => setExpanded(isExp ? null : route.id)}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 280px', minWidth: 0, background: 'none', border: 0, padding: '3px 0', color: colors.textPrimary, textAlign: 'left', cursor: 'pointer' }}>
+                  <span aria-hidden="true" style={{ display: 'flex', flexShrink: 0, color: colors.textSecondary }}>
+                    {isExp ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                  </span>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '3px 8px', marginBottom: 3 }}>
+                      <span style={{ color: colors.textPrimary, fontWeight: 700, fontSize: '14px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {route.name}
                       </span>
-                    )}
-                    {route.firstPurchasesUnavailable && <span>Primeras compras sin verificar</span>}
-                    {done > 0    && <span style={{ color: '#22c55e' }}>✓ {done}</span>}
-                    {partial > 0 && <span style={{ color: '#f59e0b' }}>◐ {partial}</span>}
-                    {failed > 0  && <span style={{ color: '#f87171' }}>✕ {failed}</span>}
-                    {route.driver_name && <span>👤 {route.driver_name}</span>}
-                    {route.total_distance && <span>{route.total_distance}</span>}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                      <span style={{ backgroundColor: `${meta.color}22`, color: meta.color, border: `1px solid ${meta.color}55`, borderRadius: '6px', padding: '2px 8px', fontSize: '11px', fontWeight: 700, flexShrink: 0 }}>
+                        {meta.label}
+                      </span>
+                    </span>
+                    <span style={{ display: 'flex', flexWrap: 'wrap', gap: '3px 10px', color: colors.textSecondary, fontSize: 12 }}>
+                      <span>{total} paradas</span>
+                      {route.firstPurchases && (
+                        <span style={{ color: colors.textPrimary, fontWeight: 600 }}>
+                          {route.firstPurchases.count} {route.firstPurchases.count === 1 ? 'primera compra' : 'primeras compras'}
+                          {route.firstPurchases.unverified > 0 && ` · ${route.firstPurchases.unverified} sin verificar`}
+                        </span>
+                      )}
+                      {route.firstPurchasesUnavailable && <span>Primeras compras sin verificar</span>}
+                      {done > 0    && <span style={{ color: '#22c55e' }}>✓ {done}</span>}
+                      {partial > 0 && <span style={{ color: '#f59e0b' }}>◐ {partial}</span>}
+                      {failed > 0  && <span style={{ color: '#f87171' }}>✕ {failed}</span>}
+                      {route.driver_name && <span>👤 {route.driver_name}</span>}
+                      {route.total_distance && <span>{route.total_distance}</span>}
+                    </span>
+                  </span>
+                </button>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {route.status === 'completed' && (
                     <button onClick={e => { e.stopPropagation(); handleTestClone(route); }}
                       disabled={cloneBusy === route.id}
@@ -2438,9 +2440,13 @@ function HistorialRepartos({ colors }) {
 
               {/* Detalle expandido */}
               {isExp && (
-                <div style={{ borderTop: `1px solid ${colors.border}`, padding: '12px 16px' }}>
-                  {/* Fechas */}
-                  <div style={{ display: 'flex', gap: '20px', marginBottom: '12px', color: colors.textMuted, fontSize: '12px' }}>
+                <div id={`route-details-${route.id}`} style={{ borderTop: `1px solid ${colors.border}`, padding: '10px 12px' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 14px', marginBottom: 10, color: colors.textSecondary, fontSize: 12 }}>
+                    {(route.driver_name || route.driver_phone) && (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <Phone size={12} aria-hidden="true" /> {route.driver_name} {route.driver_phone}
+                      </span>
+                    )}
                     {route.created_at && <span>Creada: {new Date(route.created_at).toLocaleString('es-CL')}</span>}
                     {route.sent_at    && <span>Enviada: {new Date(route.sent_at).toLocaleString('es-CL')}</span>}
                     {route.started_at && <span>Iniciada: {new Date(route.started_at).toLocaleString('es-CL')}</span>}
@@ -2456,35 +2462,45 @@ function HistorialRepartos({ colors }) {
                       {reoptimizeResult[route.id].message}
                     </div>
                   )}
-                  {/* Repartidor */}
-                  {(route.driver_name || route.driver_phone) && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '12px', color: colors.textSecondary, fontSize: '13px' }}>
-                      <Phone size={13} />
-                      {route.driver_name} {route.driver_phone}
-                    </div>
-                  )}
                   {canEditStops && routeStops.length > 0 && (
-                    <section aria-label="Ubicaciones de la ruta" style={{ marginBottom: 16 }}>
-                      {routeStops.some(mapCoordinates) && <RouteMap colors={colors} height={280}
-                        points={routeStops.map((stop, index) => ({
-                          lat: stop.lat, lng: stop.lng, label: index + 1, name: stop.customerName, address: stop.fullAddress,
-                          coverageStatus: stop.coverage?.status,
-                          editKey: reoptimizeBusy === null && editableStops.includes(stop) ? deliveryStopKey(stop) : undefined,
-                        }))}
-                        onEditLocation={key => setEditLocation({ routeId: route.id, order: editableStops.find(stop => deliveryStopKey(stop) === key) })} />}
-                      {editableStops.map(stop => (
-                        <div key={deliveryStopKey(stop)} style={{ display: 'flex', gap: 10, justifyContent: 'space-between', alignItems: 'center',
-                          padding: '8px 0', borderBottom: `1px solid ${colors.border}`, fontSize: 12 }}>
-                          <div style={{ minWidth: 0 }}>
-                            <strong style={{ color: colors.textPrimary }}>{stop.customerName || stop.orderName}</strong>
-                            <div style={{ color: colors.textMuted, overflowWrap: 'anywhere' }}>
-                              {[stop.fullAddress, stop.address2, stop.addressDescription].filter(Boolean).join(' · ') || 'Sin dirección'}
-                            </div>
+                    <section aria-label="Ubicaciones de la ruta" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+                      {editableStops.length > 0 && (
+                        <div style={{ flex: '1 1 410px', minWidth: 0, backgroundColor: colors.bg, border: `1px solid ${colors.border}`, borderRadius: 10 }}>
+                          <h3 id={`route-locations-${route.id}`} style={{ margin: 0, padding: '8px 10px', fontSize: 12, color: colors.textPrimary, borderBottom: `1px solid ${colors.border}` }}>
+                            Ubicaciones editables ({editableStops.length})
+                          </h3>
+                          <div role="region" aria-labelledby={`route-locations-${route.id}`} tabIndex={0}
+                            style={{ maxHeight: 214, overflowY: 'auto' }}>
+                            {editableStops.map(stop => {
+                              const address = [...new Set([stop.fullAddress, stop.address2, stop.addressDescription]
+                                .map(value => String(value ?? '').trim()).filter(Boolean))].join(' · ');
+                              return (
+                                <div key={deliveryStopKey(stop)} style={{ display: 'flex', gap: 8, justifyContent: 'space-between', alignItems: 'center',
+                                  padding: '6px 10px', borderBottom: `1px solid ${colors.border}`, fontSize: 12 }}>
+                                  <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                                    <strong style={{ color: colors.textPrimary }}>{stop.customerName || stop.orderName}</strong>
+                                    <div style={{ color: colors.textSecondary, lineHeight: 1.35 }}>{address || 'Sin dirección'}</div>
+                                  </div>
+                                  <button type="button" disabled={reoptimizeBusy !== null}
+                                    style={{ ...ui.btn(colors, 'secondary'), flexShrink: 0, padding: '5px 7px', fontSize: 11 }}
+                                    onClick={() => setEditLocation({ routeId: route.id, order: stop })}>Editar ubicación</button>
+                                </div>
+                              );
+                            })}
                           </div>
-                          <button type="button" disabled={reoptimizeBusy !== null} style={ui.btn(colors, 'secondary')}
-                            onClick={() => setEditLocation({ routeId: route.id, order: stop })}>Editar ubicación</button>
                         </div>
-                      ))}
+                      )}
+                      {routeStops.some(mapCoordinates) && (
+                        <div style={{ flex: '1 1 360px', minWidth: 0, maxWidth: editableStops.length ? undefined : 640 }}>
+                          <RouteMap colors={colors} height={248}
+                            points={routeStops.map((stop, index) => ({
+                              lat: stop.lat, lng: stop.lng, label: index + 1, name: stop.customerName, address: stop.fullAddress,
+                              coverageStatus: stop.coverage?.status,
+                              editKey: reoptimizeBusy === null && editableStops.includes(stop) ? deliveryStopKey(stop) : undefined,
+                            }))}
+                            onEditLocation={key => setEditLocation({ routeId: route.id, order: editableStops.find(stop => deliveryStopKey(stop) === key) })} />
+                        </div>
+                      )}
                     </section>
                   )}
                   {/* Carga consolidada y auditoría por parada. El administrador
