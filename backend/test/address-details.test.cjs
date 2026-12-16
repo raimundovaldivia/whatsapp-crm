@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { addressDetails, shippingObject, shopifyAddress, legacyDriverResponse, readLegacyDriverAddress } = require('../src/utils/address-details');
+const { addressDetails, deliveryPointParam, shippingObject, shopifyAddress, legacyDriverResponse, readLegacyDriverAddress } = require('../src/utils/address-details');
 
 test('Shopify conserva el departamento original hasta que el operador lo edita o borra', () => {
   const row = { raw_json: { shippingAddress: { address1: 'Calle Uno 23', address2: 'Torre A', city: 'Coquimbo' } } };
@@ -22,4 +22,14 @@ test('la app instalada muestra ambos campos, conserva la navegación y puede dev
   }
   assert.equal(stop.address, 'Calle Uno 23');
   assert.deepEqual(readLegacyDriverAddress({ address: 'Calle Dos' }), { address: 'Calle Dos' });
+});
+
+test('un pin ausente conserva la selección y un null la elimina de forma explícita', () => {
+  assert.equal(deliveryPointParam({}), null);
+  assert.equal(deliveryPointParam({ deliveryPoint: null }), 'null');
+  const point = { lat: -29.905, lng: -71.251 };
+  assert.deepEqual(JSON.parse(deliveryPointParam({ deliveryPoint: { ...point, manualLocation: true } })), point);
+  for (const deliveryPoint of [{ lat: 91, lng: -71 }, { lat: -29, lng: -181 }, { lat: 0, lng: 0 }, { lat: '-29', lng: -71 }]) {
+    assert.throws(() => deliveryPointParam({ deliveryPoint }), { status: 400 });
+  }
 });

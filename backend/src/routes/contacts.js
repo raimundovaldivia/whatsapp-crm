@@ -1,4 +1,4 @@
-const { addressDetails, shopifyAddress, shippingObject } = require('../utils/address-details');
+const { addressDetails, deliveryPointParam, shopifyAddress, shippingObject } = require('../utils/address-details');
 /**
  * contacts.js — Gestión de contactos (leads y clientes)
  *
@@ -82,7 +82,7 @@ router.get('/suggest', async (req, res) => {
     }
 
     const { rows } = await pool.query(
-      `SELECT phone, name, address, address1, address2, address_description, city, contact_type, client_type, total_orders, last_order_at
+      `SELECT phone, name, address, address1, address2, address_description, city, manual_delivery_point, contact_type, client_type, total_orders, last_order_at
          FROM contacts
         WHERE ${conds.join(' AND ')}
         ORDER BY last_order_at DESC NULLS LAST, last_seen_at DESC NULLS LAST, updated_at DESC
@@ -136,20 +136,20 @@ router.get('/:phone/addresses', async (req, res) => {
     ].filter(Boolean))];
     const [contacts, botOrders, shopifyOrders] = await Promise.all([
       pool.query(
-        `SELECT address1, address, address2, address_description, city, updated_at
+        `SELECT address1, address, address2, address_description, city, updated_at, manual_delivery_point
            FROM contacts
           WHERE organization_id = $1 AND phone = ANY($2::text[])`,
         [req.orgId, variants]
       ),
       pool.query(
-        `SELECT shipping_address, created_at
+        `SELECT shipping_address, created_at, manual_delivery_point
            FROM orders
           WHERE organization_id = $1 AND customer_phone = ANY($2::text[])
           ORDER BY created_at DESC`,
         [req.orgId, variants]
       ),
       pool.query(
-        `SELECT shipping_address1, shipping_address2, shipping_address_description, shipping_city, raw_json->'shippingAddress' AS raw_shipping, shopify_created_at
+        `SELECT shipping_address1, shipping_address2, shipping_address_description, shipping_city, raw_json->'shippingAddress' AS raw_shipping, shopify_created_at, manual_delivery_point
            FROM shopify_orders
           WHERE organization_id = $1 AND customer_phone = ANY($2::text[])
           ORDER BY shopify_created_at DESC`,
@@ -158,10 +158,10 @@ router.get('/:phone/addresses', async (req, res) => {
     ]);
 
     const candidates = [];
-    for (const row of contacts.rows) candidates.push({ address: row.address1 || row.address, city: row.city, address2: row.address2, addressDescription: row.address_description, source: 'contact', usedAt: row.updated_at });
+    for (const row of contacts.rows) candidates.push({ address: row.address1 || row.address, city: row.city, address2: row.address2, addressDescription: row.address_description, source: 'contact', usedAt: row.updated_at, deliveryPoint: row.manual_delivery_point });
     for (const row of botOrders.rows) {
       const raw = shippingObject(row.shipping_address);
-      candidates.push({ address: raw?.address || raw?.address1, city: raw?.city, ...addressDetails(raw), source: 'order', usedAt: row.created_at });
+      candidates.push({ address: raw?.address || raw?.address1, city: raw?.city, ...addressDetails(raw), source: 'order', usedAt: row.created_at, deliveryPoint: row.manual_delivery_point });
     }
     for (const row of shopifyOrders.rows) {
       let raw = row.raw_shipping;
@@ -170,6 +170,7 @@ router.get('/:phone/addresses', async (req, res) => {
         ...shopifyAddress({ ...row, raw_shipping: raw }),
         source: 'shopify',
         usedAt: row.shopify_created_at,
+        deliveryPoint: row.manual_delivery_point,
       });
     }
 
@@ -195,6 +196,7 @@ router.get('/:phone/addresses', async (req, res) => {
         address: String(item.address).trim(),
         city: String(item.city || '').trim(),
         ...addressDetails(item),
+        deliveryPoint: item.deliveryPoint ?? null,
         label: [String(item.address).trim(), item.address2, String(item.city || '').trim(), item.addressDescription].filter(Boolean).join(', '),
         source: item.source,
       }));
@@ -819,6 +821,7 @@ router.patch('/:phone', async (req, res) => {
     const pool = require('../db/database').getPool();
     const { name, email, address, city } = req.body;
     const details = addressDetails(req.body);
+    const pin = deliveryPointParam(req.body);
     const { normalizePhone, normalizeName } = require('../db/database');
     const phone = normalizePhone(req.params.phone);
     const customerName = normalizeName(name);
@@ -826,8 +829,8 @@ router.patch('/:phone', async (req, res) => {
 
     // Upsert en tabla contacts
     const { rows: [contact] } = await pool.query(
-      `INSERT INTO contacts (organization_id, phone, name, email, address, address1, city, address2, address_description, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, NOW())
+      `INSERT INTO contacts (organization_id, phone, name, email, address, address1, city, address2, address_description, manual_delivery_point, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8, NULLIF($9::jsonb, 'null'::jsonb), NOW())
        ON CONFLICT (organization_id, phone)
        DO UPDATE SET
          name       = CASE WHEN $3 IS NOT NULL THEN $3 ELSE contacts.name END,
@@ -836,9 +839,12 @@ router.patch('/:phone', async (req, res) => {
          address1   = CASE WHEN $5 IS NOT NULL THEN $5 ELSE contacts.address1 END,
          city       = CASE WHEN $6 IS NOT NULL THEN $6 ELSE contacts.city END,
          address2 = COALESCE($7, contacts.address2), address_description = COALESCE($8, contacts.address_description),
+         manual_delivery_point = CASE WHEN $9::jsonb IS NOT NULL THEN NULLIF($9::jsonb, 'null'::jsonb)
+           WHEN COALESCE($5, contacts.address1) IS NOT DISTINCT FROM contacts.address1
+            AND COALESCE($6, contacts.city) IS NOT DISTINCT FROM contacts.city THEN contacts.manual_delivery_point END,
          updated_at = NOW()
        RETURNING *`,
-      [req.orgId, phone, customerName, email || null, address || null, city || null, details.address2 ?? null, details.addressDescription ?? null]
+      [req.orgId, phone, customerName, email || null, address || null, city || null, details.address2 ?? null, details.addressDescription ?? null, pin]
     );
 
     // Sincronizar contact_name en conversaciones para que el sidebar/header reflejen el cambio
@@ -853,24 +859,27 @@ router.patch('/:phone', async (req, res) => {
     // Una misma persona puede conservar teléfonos históricos. La dirección
     // vigente debe ser consistente en todos sus alias fuertes, sin tocar las
     // direcciones guardadas dentro de pedidos anteriores.
-    if (Object.hasOwn(req.body, 'address') || Object.hasOwn(req.body, 'city') || Object.keys(details).length) {
+    if (Object.hasOwn(req.body, 'address') || Object.hasOwn(req.body, 'city') || Object.keys(details).length || pin !== null) {
       await pool.query(
         `UPDATE contacts SET
            address  = CASE WHEN $1::boolean THEN $2 ELSE address END,
            address1 = CASE WHEN $1::boolean THEN $2 ELSE address1 END,
            city     = CASE WHEN $3::boolean THEN $4 ELSE city END,
            address2 = COALESCE($7, address2), address_description = COALESCE($8, address_description),
+           manual_delivery_point = CASE WHEN $9::jsonb IS NOT NULL THEN NULLIF($9::jsonb, 'null'::jsonb)
+             WHEN (NOT $1::boolean OR address1 IS NOT DISTINCT FROM $2)
+              AND (NOT $3::boolean OR city IS NOT DISTINCT FROM $4) THEN manual_delivery_point END,
            updated_at = NOW()
          WHERE organization_id = $5 AND phone = ANY($6::text[])`,
         [Object.hasOwn(req.body, 'address'), address?.trim() || null,
          Object.hasOwn(req.body, 'city'), city?.trim() || null,
-         req.orgId, identityPhones, details.address2 ?? null, details.addressDescription ?? null]
+         req.orgId, identityPhones, details.address2 ?? null, details.addressDescription ?? null, pin]
       );
     }
 
     res.json({ success: true, data: contact });
   } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 

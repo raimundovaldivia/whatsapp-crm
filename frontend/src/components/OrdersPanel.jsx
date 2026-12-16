@@ -1701,7 +1701,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
     e.stopPropagation();
     setAddrStreet(addr.address || addr.address1 || '');
     setAddrCity(addr.city || '');
-    setDetails(addressDetails(addr));
+    setDetails(addressDetails({ ...addr, manual_delivery_point: order.manual_delivery_point }));
     setAddrErr('');
     setAddrEdit(true);
   };
@@ -2167,7 +2167,8 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, o
   function openEditAddr() {
     setAddrStreet(order.raw?.shipping_address1 || '');
     setAddrCity(order.raw?.shipping_city || '');
-    setDetails({ address2: order.raw?.shipping_address2 || '', addressDescription: order.raw?.shipping_address_description || '' });
+    setDetails({ address2: order.raw?.shipping_address2 || '', addressDescription: order.raw?.shipping_address_description || '',
+      deliveryPoint: order.raw?.manual_delivery_point });
     setEditingAddr(true);
   }
 

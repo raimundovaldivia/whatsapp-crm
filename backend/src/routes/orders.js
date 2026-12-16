@@ -1,4 +1,4 @@
-const { addressDetails, shippingObject, shopifyAddress, orderDeliveryFee, withOrderDeliveryFee } = require('../utils/address-details');
+const { addressDetails, deliveryPointParam, shippingObject, shopifyAddress, orderDeliveryFee, withOrderDeliveryFee } = require('../utils/address-details');
 /**
  * orders.js — Rutas para gestionar pedidos del CRM
  *
@@ -134,7 +134,8 @@ router.post('/', async (req, res) => {
     }
     const itemsJson = JSON.stringify(lines);
 
-    const shippingAddress = !warehouseSale && address
+    const pin = warehouseSale ? null : deliveryPointParam(req.body);
+    const shippingAddress = !warehouseSale && (address || (pin && pin !== 'null'))
       ? { address1: address, city: city || '', ...addressDetails(req.body) }
       : null;
     const shippingJson = deliveryFee
@@ -147,10 +148,10 @@ router.post('/', async (req, res) => {
       `INSERT INTO orders
          (organization_id, customer_name, customer_phone, shipping_address, items, total_price, status,
           warehouse_sale, payment_method, payment_cash_amount, payment_transfer_amount, payment_record_source,
-          delivered_at, payment_marked_at, created_at, warehouse_payment_receiver_id, warehouse_note)
+          delivered_at, payment_marked_at, created_at, warehouse_payment_receiver_id, warehouse_note, manual_delivery_point)
        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
                CASE WHEN $8 THEN 'warehouse' END,
-               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW(), receiver.id, $13
+               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW(), receiver.id, $13, NULLIF($14::jsonb, 'null'::jsonb)
        FROM (SELECT 1) AS sale
        LEFT JOIN users AS receiver ON receiver.id = $12 AND receiver.organization_id = $1
          AND receiver.role IN ('repartidor', 'coordinador') AND receiver.merged_into_user_id IS NULL
@@ -158,7 +159,7 @@ router.post('/', async (req, res) => {
        RETURNING *`,
       [req.orgId, warehouseSale ? submittedName : customerName, customerPhone || null, shippingJson, itemsJson, String(total),
         orderStatus, warehouseSale, method, cash, transfer, warehouseSale ? receiverId : null,
-        warehouseSale ? (warehouseNote?.trim() || null) : null]
+        warehouseSale ? (warehouseNote?.trim() || null) : null, pin]
     );
     if (!rows[0]) return res.status(400).json({ error: 'El despachador seleccionado no está disponible en esta tienda' });
     res.status(201).json({ order: rows[0] });
@@ -301,7 +302,7 @@ router.get('/history/:phone', async (req, res) => {
              financial_status, fulfillment_status, shopify_created_at, items,
              COALESCE(shipping_address1, raw_json->'shippingAddress'->>'address1') AS shipping_address1,
              COALESCE(shipping_address2, raw_json->'shippingAddress'->>'address2') AS shipping_address2,
-             shipping_address_description, shipping_city, payment_method, payment_marked_at,
+             shipping_address_description, shipping_city, manual_delivery_point, payment_method, payment_marked_at,
              payment_cash_amount, payment_transfer_amount, payment_record_source,
              crm_status, delivered_at
       FROM shopify_orders
@@ -312,7 +313,7 @@ router.get('/history/:phone', async (req, res) => {
     `, [req.orgId, variants]);
 
     const { rows: botOrders } = await pool.query(`
-      SELECT id, customer_name, total_price, status, created_at, items, shipping_address,
+      SELECT id, customer_name, total_price, status, created_at, items, shipping_address, manual_delivery_point,
              payment_method, payment_marked_at, payment_cash_amount,
              payment_transfer_amount, payment_record_source, delivered_at
       FROM orders
@@ -425,6 +426,7 @@ router.patch('/shopify/:id/address', async (req, res) => {
   try {
     const { address1, city, updateContact = false } = req.body;
     const details = addressDetails(req.body);
+    const pin = deliveryPointParam(req.body);
     if (!address1?.trim()) return res.status(400).json({ error: 'address1 es requerido' });
 
     const pool = getPool();
@@ -438,12 +440,13 @@ router.patch('/shopify/:id/address', async (req, res) => {
          SET shipping_city       = COALESCE($3, shipping_city),
              shipping_address1   = $2,
              shipping_address2 = COALESCE($5, shipping_address2), shipping_address_description = COALESCE($6, shipping_address_description),
-             manual_delivery_point = CASE WHEN shipping_address1 IS NOT DISTINCT FROM $2
+             manual_delivery_point = CASE WHEN $7::jsonb IS NOT NULL THEN NULLIF($7::jsonb, 'null'::jsonb)
+               WHEN shipping_address1 IS NOT DISTINCT FROM $2
                AND shipping_city IS NOT DISTINCT FROM COALESCE($3, shipping_city) THEN manual_delivery_point END,
              synced_at           = NOW()
        WHERE id = $1 AND organization_id = $4
        RETURNING *`,
-      [parseInt(req.params.id), address1.trim(), city?.trim() || null, req.orgId, details.address2 ?? null, details.addressDescription ?? null]
+      [parseInt(req.params.id), address1.trim(), city?.trim() || null, req.orgId, details.address2 ?? null, details.addressDescription ?? null, pin]
     );
 
     if (!rows.length) return res.status(404).json({ error: 'Orden no encontrada' });
@@ -456,9 +459,11 @@ router.patch('/shopify/:id/address', async (req, res) => {
            address1   = $2,
            address    = $2,
            city       = $3, address2 = COALESCE($5, address2), address_description = COALESCE($6, address_description),
+           manual_delivery_point = CASE WHEN $7::jsonb IS NOT NULL THEN NULLIF($7::jsonb, 'null'::jsonb)
+             WHEN address1 IS NOT DISTINCT FROM $2 AND city IS NOT DISTINCT FROM $3 THEN manual_delivery_point END,
            updated_at = NOW()
          WHERE organization_id = $1 AND phone = $4`,
-        [req.orgId, address1.trim(), city?.trim() || null, rows[0].customer_phone, details.address2 ?? null, details.addressDescription ?? null]
+        [req.orgId, address1.trim(), city?.trim() || null, rows[0].customer_phone, details.address2 ?? null, details.addressDescription ?? null, pin]
       );
     }
 
@@ -468,7 +473,7 @@ router.patch('/shopify/:id/address', async (req, res) => {
     res.json({ success: true, data: rows[0], notification });
   } catch (err) {
     console.error('[Orders/Shopify PATCH address]', err.message);
-    res.status(500).json({ success: false, error: err.message });
+    res.status(err.status || 500).json({ success: false, error: err.message });
   }
 });
 
@@ -624,6 +629,7 @@ router.patch('/:id/address', async (req, res) => {
     const { address, city, updateContact = false } = req.body;
     if (!address) return res.status(400).json({ error: 'address es requerido' });
     const details = addressDetails(req.body);
+    const pin = deliveryPointParam(req.body);
     const pool = getPool();
     const orderId = parseInt(req.params.id);
     const { rows: [before] } = await pool.query(
@@ -636,9 +642,10 @@ router.patch('/:id/address', async (req, res) => {
     const sameStreet = (oldAddress.address || oldAddress.address1) === address && (oldAddress.city || '') === (city || '');
     const { rows: [order] } = await pool.query(
       `UPDATE orders SET shipping_address = $1,
-         manual_delivery_point = CASE WHEN shipping_address IS NOT DISTINCT FROM $1 OR ($4 AND shipping_address IS NOT DISTINCT FROM $5) THEN manual_delivery_point END
+         manual_delivery_point = CASE WHEN $6::jsonb IS NOT NULL THEN NULLIF($6::jsonb, 'null'::jsonb)
+           WHEN shipping_address IS NOT DISTINCT FROM $1 OR ($4 AND shipping_address IS NOT DISTINCT FROM $5) THEN manual_delivery_point END
        WHERE id = $2 AND organization_id = $3 RETURNING *`,
-      [addrJson, orderId, req.orgId, sameStreet, before.shipping_address]
+      [addrJson, orderId, req.orgId, sameStreet, before.shipping_address, pin]
     );
     if (updateContact && order.customer_phone) {
       await pool.query(
@@ -646,9 +653,11 @@ router.patch('/:id/address', async (req, res) => {
            address1 = $2,
            address = $2,
            city = $3, address2 = COALESCE($5, address2), address_description = COALESCE($6, address_description),
+           manual_delivery_point = CASE WHEN $7::jsonb IS NOT NULL THEN NULLIF($7::jsonb, 'null'::jsonb)
+             WHEN address1 IS NOT DISTINCT FROM $2 AND city IS NOT DISTINCT FROM $3 THEN manual_delivery_point END,
            updated_at = NOW()
          WHERE organization_id = $1 AND phone = $4`,
-        [req.orgId, address.trim(), city?.trim() || null, order.customer_phone, details.address2 ?? null, details.addressDescription ?? null]
+        [req.orgId, address.trim(), city?.trim() || null, order.customer_phone, details.address2 ?? null, details.addressDescription ?? null, pin]
       );
     }
     const notification = await sendOrderEditNotification(req.orgId, {
@@ -656,7 +665,7 @@ router.patch('/:id/address', async (req, res) => {
     });
     res.json({ success: true, order, notification });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status || 500).json({ error: err.message });
   }
 });
 
@@ -1256,6 +1265,12 @@ router.patch('/set-items', async (req, res) => {
 router.patch('/history-edit', async (req, res) => {
   const { source, id, items, address, city, note = '', updateContact = false } = req.body;
   const details = addressDetails(req.body);
+  let pin;
+  try {
+    pin = deliveryPointParam(req.body);
+  } catch (error) {
+    return res.status(error.status || 400).json({ success: false, error: error.message });
+  }
   if (!['bot', 'shopify'].includes(source)) return res.status(400).json({ success: false, error: 'source inválido' });
   if (!Array.isArray(items)) return res.status(400).json({ success: false, error: 'items debe ser un array' });
   if (!String(address || '').trim()) return res.status(400).json({ success: false, error: 'La dirección es requerida' });
@@ -1297,14 +1312,15 @@ router.patch('/history-edit', async (req, res) => {
                 shipping_address1 = $3,
                 shipping_city = $4,
                 shipping_address2 = COALESCE($8, shipping_address2), shipping_address_description = COALESCE($9, shipping_address_description),
-                manual_delivery_point = CASE WHEN shipping_address1 IS NOT DISTINCT FROM $3
+                manual_delivery_point = CASE WHEN $10::jsonb IS NOT NULL THEN NULLIF($10::jsonb, 'null'::jsonb)
+                  WHEN shipping_address1 IS NOT DISTINCT FROM $3
                   AND shipping_city IS NOT DISTINCT FROM $4 THEN manual_delivery_point END,
                 delivery_note = $5,
                 delivery_modified = TRUE,
                 synced_at = NOW()
           WHERE shopify_order_id = $6 AND organization_id = $7
           RETURNING *`,
-        [JSON.stringify(clean), total, address.trim(), String(city || '').trim() || null, note.trim() || null, String(id), req.orgId, details.address2 ?? null, details.addressDescription ?? null]
+        [JSON.stringify(clean), total, address.trim(), String(city || '').trim() || null, note.trim() || null, String(id), req.orgId, details.address2 ?? null, details.addressDescription ?? null, pin]
       );
       order = rows[0];
     } else {
@@ -1313,7 +1329,8 @@ router.patch('/history-edit', async (req, res) => {
             SET items = $1,
                 total_price = $2,
                 shipping_address = $3,
-                manual_delivery_point = CASE WHEN shipping_address IS NOT DISTINCT FROM $3 OR $7 THEN manual_delivery_point END,
+                manual_delivery_point = CASE WHEN $8::jsonb IS NOT NULL THEN NULLIF($8::jsonb, 'null'::jsonb)
+                  WHEN shipping_address IS NOT DISTINCT FROM $3 OR $7 THEN manual_delivery_point END,
                 delivery_note = $4,
                 delivery_modified = TRUE,
                 updated_at = NOW()
@@ -1323,7 +1340,7 @@ router.patch('/history-edit', async (req, res) => {
           ...(deliveryFee ? withOrderDeliveryFee(before.shipping_address, deliveryFee, total) : shippingObject(before.shipping_address)),
           address: address.trim(), city: String(city || '').trim(), ...details,
         }), note.trim() || null, parseInt(id), req.orgId,
-          (shippingObject(before.shipping_address).address || shippingObject(before.shipping_address).address1) === address.trim() && (shippingObject(before.shipping_address).city || '') === String(city || '').trim()]
+          (shippingObject(before.shipping_address).address || shippingObject(before.shipping_address).address1) === address.trim() && (shippingObject(before.shipping_address).city || '') === String(city || '').trim(), pin]
       );
       order = rows[0];
     }
@@ -1342,9 +1359,12 @@ router.patch('/history-edit', async (req, res) => {
       ].filter(Boolean))];
       await client.query(
         `UPDATE contacts
-            SET address1 = $3, address = $3, city = $4, address2 = COALESCE($5, address2), address_description = COALESCE($6, address_description), updated_at = NOW()
+            SET address1 = $3, address = $3, city = $4, address2 = COALESCE($5, address2), address_description = COALESCE($6, address_description),
+                manual_delivery_point = CASE WHEN $7::jsonb IS NOT NULL THEN NULLIF($7::jsonb, 'null'::jsonb)
+                  WHEN address1 IS NOT DISTINCT FROM $3 AND city IS NOT DISTINCT FROM $4 THEN manual_delivery_point END,
+                updated_at = NOW()
           WHERE organization_id = $1 AND phone = ANY($2::text[])`,
-        [req.orgId, variants, address.trim(), String(city || '').trim() || null, details.address2 ?? null, details.addressDescription ?? null]
+        [req.orgId, variants, address.trim(), String(city || '').trim() || null, details.address2 ?? null, details.addressDescription ?? null, pin]
       );
     }
 

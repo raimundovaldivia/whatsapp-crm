@@ -8,6 +8,7 @@ import {
   updateStopStatus, getRoute, getSellCatalog, getModules, getOrderItems, setOrderItems,
   getEnRouteNotificationStatus, sendEnRouteNotification, updateStopAddress,
 } from '../services/api';
+import DeliveryPinMap from '../components/DeliveryPinMap';
 import { C, R, shadowSoft } from '../theme';
 
 const CLP = n => `$${Math.round(Number(n) || 0).toLocaleString('es-CL')}`;
@@ -498,12 +499,13 @@ export default function StopScreen({ route: navRoute, navigation }) {
         {editingAddress ? (
           <>
             <TouchableOpacity style={s.editAddressBtn} disabled={savingAddress} onPress={() => setUseCoordinates(!useCoordinates)}>
-              <Text style={s.editAddressText}>{useCoordinates ? 'Buscar por dirección' : 'Usar coordenadas'}</Text>
+              <Text style={s.editAddressText}>{useCoordinates ? 'Editar calle y ciudad' : 'Ajustar pin en el mapa'}</Text>
             </TouchableOpacity>
             {useCoordinates ? <>
+              <DeliveryPinMap lat={addressInfo.lat} lng={addressInfo.lng} city={cityDraft} onPick={setCoordinatesDraft} />
               <Text style={s.infoLabel}>Latitud, longitud</Text>
               <TextInput style={s.addressInput} value={coordinatesDraft} onChangeText={setCoordinatesDraft}
-                accessibilityLabel="Latitud, longitud" placeholder="-29.905, -71.251" placeholderTextColor={C.muted} autoFocus />
+                accessibilityLabel="Latitud, longitud" placeholder="-29.905, -71.251" placeholderTextColor={C.muted} />
             </> : <>
               <TextInput style={s.addressInput} value={addressDraft} onChangeText={setAddressDraft}
                 placeholder="Calle y número" placeholderTextColor={C.muted} autoFocus />
@@ -531,8 +533,8 @@ export default function StopScreen({ route: navRoute, navigation }) {
               setCityDraft(addressInfo.city || '');
               setUnitDraft(addressInfo.address2 || '');
               setDescriptionDraft(addressInfo.addressDescription || '');
-              setUseCoordinates(addressInfo.manualLocation || !addressInfo.fullAddress);
-              setCoordinatesDraft(addressInfo.manualLocation ? `${addressInfo.lat}, ${addressInfo.lng}` : '');
+              setUseCoordinates(true);
+              setCoordinatesDraft(addressInfo.lat != null && addressInfo.lng != null ? `${addressInfo.lat}, ${addressInfo.lng}` : '');
               setEditingAddress(true);
             }} style={s.editAddressBtn}>
               <Text style={s.editAddressText}>✏️ Editar ubicación</Text>

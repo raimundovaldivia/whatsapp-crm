@@ -77,6 +77,7 @@ function contactToCustomer(c) {
       address1: c.address1 || c.address || null,
       address2: c.address2 || null,
       addressDescription: c.address_description || null,
+      deliveryPoint: c.manual_delivery_point || null,
       city:     c.city     || null,
       province: c.province || null,
       zip:      c.zip      || null,

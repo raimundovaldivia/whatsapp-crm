@@ -2157,7 +2157,7 @@ async function lockCollectionCustomer(client, orgId, phone) {
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`collection:${orgId}:${normalizePhone(phone)}`]);
 }
 
-async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, deliveryDate = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, adTrialOfferPhone = null, creationGuard = null }) {
+async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, deliveryDate = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, adTrialOfferPhone = null, creationGuard = null, manualDeliveryPoint = null }) {
   const insert = async (sql, params) => creationGuard
     ? require('../services/order-creation-policy').persistBotOrder(pool, {
         orgId: organizationId, conversationId, additionalOrderId: creationGuard.additionalOrderId || null,
@@ -2173,9 +2173,9 @@ async function createOrder({ conversationId, organizationId, items, customerName
       }, sql, params)
     : queryOne(sql, params);
   const order = await insert(
-    `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status, notes, delivery_note, delivery_date)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10::date) RETURNING *`,
-    [conversationId, organizationId, JSON.stringify(items), customerName, customerPhone, JSON.stringify(shippingAddress), totalPrice, status, note || null, deliveryDate]
+    `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status, notes, delivery_note, delivery_date, manual_delivery_point)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10::date, NULLIF($11::jsonb, 'null'::jsonb)) RETURNING *`,
+    [conversationId, organizationId, JSON.stringify(items), customerName, customerPhone, JSON.stringify(shippingAddress), totalPrice, status, note || null, deliveryDate, manualDeliveryPoint]
   );
   // Un pedido ya persistido es la fuente de verdad. Cerrar cualquier toma de
   // pedido anterior evita que el bot retome un carrito obsoleto después de
@@ -2217,7 +2217,7 @@ async function createOrder({ conversationId, organizationId, items, customerName
   return order;
 }
 
-async function createStoreOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, expectedTotal }) {
+async function createStoreOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, expectedTotal, manualDeliveryPoint = null }) {
   const requested = new Map();
   for (const item of items || []) {
     const productId = Number(item?.productId);
@@ -2292,10 +2292,10 @@ async function createStoreOrder({ conversationId, organizationId, items, custome
     }
 
     const { rows: [order] } = await client.query(
-      `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'draft') RETURNING *`,
+      `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status, manual_delivery_point)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'draft', NULLIF($8::jsonb, 'null'::jsonb)) RETURNING *`,
       [conversationId, organizationId, JSON.stringify(resolvedItems), customerName, customerPhone,
-        JSON.stringify(shippingAddress), total.toFixed(0)]
+        JSON.stringify(shippingAddress), total.toFixed(0), manualDeliveryPoint]
     );
     await client.query('COMMIT');
 
@@ -2654,6 +2654,10 @@ async function upsertContact(orgId, { phone, name, email, address, city, region,
        address1   = COALESCE(EXCLUDED.address1, contacts.address1),
        address2   = COALESCE(EXCLUDED.address2, contacts.address2),
        address_description = COALESCE(EXCLUDED.address_description, contacts.address_description),
+       manual_delivery_point = CASE
+         WHEN COALESCE(EXCLUDED.address1, contacts.address1) IS NOT DISTINCT FROM contacts.address1
+          AND COALESCE(EXCLUDED.city, contacts.city) IS NOT DISTINCT FROM contacts.city
+         THEN contacts.manual_delivery_point END,
        city       = COALESCE(EXCLUDED.city,       contacts.city),
        region     = COALESCE(EXCLUDED.region,     contacts.region),
        notes      = COALESCE(EXCLUDED.notes,      contacts.notes),
