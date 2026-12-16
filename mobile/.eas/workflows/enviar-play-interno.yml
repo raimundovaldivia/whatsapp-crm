@@ -1,0 +1,16 @@
+name: Despachos · Enviar a pruebas internas de Google Play
+
+jobs:
+  build_android:
+    name: Compilar Despachos para Google Play
+    type: build
+    params:
+      platform: android
+      profile: production
+  submit_internal:
+    name: Enviar a pruebas internas de Google Play
+    type: submit
+    needs: [build_android]
+    params:
+      build_id: ${{ needs.build_android.outputs.build_id }}
+      profile: play-internal
