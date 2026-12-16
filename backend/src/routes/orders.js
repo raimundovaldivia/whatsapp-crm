@@ -515,6 +515,36 @@ router.post('/shopify/sync', async (req, res) => {
  * Reemplaza los items de un pedido bot y recalcula el total.
  * Body: { items: [{ name, quantity, price }] }
  */
+router.patch('/:id/billing-profile', async (req, res) => {
+  const id = Number(req.params.id);
+  const profileId = req.body?.billingProfileId;
+  if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647 || profileId == null) {
+    return res.status(400).json({ error: 'Selecciona un pedido y un perfil de facturación.' });
+  }
+  try {
+    const pool = getPool();
+    const { rows: [order] } = await pool.query(
+      `SELECT customer_phone, billing_snapshot FROM orders WHERE id = $1 AND organization_id = $2`,
+      [id, req.orgId],
+    );
+    if (!order) return res.status(404).json({ error: 'Pedido no encontrado.' });
+    if (order.billing_snapshot) return res.status(409).json({ error: 'El pedido ya tiene datos de facturación.' });
+    const billing = await require('../services/billing-profiles')
+      .billingSnapshot(pool, req.orgId, order.customer_phone, profileId);
+    const { rows: [updated] } = await pool.query(
+      `UPDATE orders SET billing_snapshot = $3::jsonb, updated_at = NOW()
+        WHERE id = $1 AND organization_id = $2 AND billing_snapshot IS NULL
+          AND customer_phone IS NOT DISTINCT FROM $4
+        RETURNING billing_snapshot`,
+      [id, req.orgId, billing, order.customer_phone],
+    );
+    if (!updated) return res.status(409).json({ error: 'El pedido cambió. Actualiza Pedidos y vuelve a revisarlo.' });
+    res.json(updated);
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudieron guardar los datos de facturación.' });
+  }
+});
+
 router.patch('/:id/items', async (req, res) => {
   let client;
   try {
