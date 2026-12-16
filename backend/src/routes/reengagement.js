@@ -2316,6 +2316,7 @@ router.get('/campaigns', async (req, res) => {
           )`,
       [req.orgId]
     );
+    await require('../services/broadcast-evolution-disconnect').reconcileDisconnectedJobs(getPool(), req.orgId);
     const recoveredRecipients = await recoverCampaignRecipientsFromSavedMessages(req.orgId);
     const recoveredChats = await reconcileAcceptedBroadcastMessages(req.orgId);
     const { rows } = await getPool().query(
@@ -2853,11 +2854,17 @@ async function sendBulk(req, res) {
   }
   if (direct && items.length !== 1) return res.status(400).json({ error: 'El envío directo procesa un destinatario a la vez' });
   let wc;
+  const { DISCONNECTED_CODE } = require('../services/broadcast-evolution-disconnect');
   try {
     wc = sendingProvider
       ? await require('../services/broadcast-sender').resolveSender(req.orgId, sendingProvider, sendingChannelId)
       : await db.getWhatsappConfig(req.orgId);
-  } catch (error) { return res.status(error.status || 503).json({ error: error.message }); }
+  } catch (error) {
+    if (direct && req[SERVER_QUEUE] && error.code === DISCONNECTED_CODE) {
+      return res.status(error.status).json({ senderDisconnected: true, error: error.message });
+    }
+    return res.status(error.status || 503).json({ error: error.message });
+  }
   if (!wc) {
     await Promise.all(items.map(item => recordBroadcastRecipient(req.orgId, campaignId, item, {
       status: 'failed', errorMessage: 'WhatsApp no configurado',

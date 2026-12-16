@@ -1,5 +1,6 @@
 const db = require('../db/database');
 const { checkSendWindow } = require('./broadcast-send-window');
+const { DISCONNECTED_CODE, DISCONNECTED_MESSAGE } = require('./broadcast-evolution-disconnect');
 const DIRECT_INTERVAL_SECONDS = 60;
 const DIRECT_BATCH_SIZE = 10;
 const DIRECT_BATCH_PAUSE_SECONDS = 300;
@@ -8,7 +9,7 @@ async function resolveSender(orgId, provider, channelId) {
   if (provider === 'evolution') {
     if (!Number.isSafeInteger(Number(channelId)) || Number(channelId) < 1) throw error('Selecciona una conexión directa');
     const { channel, state, warning } = await require('./evolution-connection').refreshChannel(orgId, Number(channelId), { force: true });
-    if (state !== 'connected') throw error('La conexión directa está desconectada. Conéctala en Ajustes.', 409);
+    if (state !== 'connected') throw Object.assign(error(DISCONNECTED_MESSAGE, 409), { code: DISCONNECTED_CODE });
     if (warning) throw error(warning, 503);
     return channel;
   }

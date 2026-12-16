@@ -48,6 +48,10 @@ function createWorker(sendOne, pool = db.getPool()) {
           WHERE campaign_id = $1 AND state = 'pending'`, [job.campaign_id, seconds]);
         return;
       }
+      if (response.body.senderDisconnected === true) {
+        await require('./broadcast-evolution-disconnect').stopDisconnectedJob(pool, job);
+        return;
+      }
       const result = response.body.results?.[0];
       const uncertain = !result || result.pending || result.persistencePending;
       await pool.query(`UPDATE broadcast_jobs SET state = $2, result = $3 WHERE id = $1`,
