@@ -1,4 +1,3 @@
-const { billingSnapshot } = require('../services/billing-profiles');
 const { addressDetails, deliveryPointParam, shippingObject, shopifyAddress, orderDeliveryFee, withOrderDeliveryFee } = require('../utils/address-details');
 /**
  * orders.js — Rutas para gestionar pedidos del CRM
@@ -142,7 +141,8 @@ router.post('/', async (req, res) => {
     const shippingJson = deliveryFee
       ? JSON.stringify(withOrderDeliveryFee(shippingAddress, deliveryFee, total))
       : shippingAddress && JSON.stringify(shippingAddress);
-    const billing = await billingSnapshot(getPool(), req.orgId, customerPhone, req.body.billingProfileId);
+    const billing = req.body.billingProfileId == null ? null : await require('../services/billing-profiles')
+      .billingSnapshot(getPool(), req.orgId, customerPhone, req.body.billingProfileId);
     const orderStatus = warehouseSale ? 'paid' : (status || 'nuevo');
     const method = warehouseSale ? paymentMethod : null;
     const { cash, transfer } = paymentBreakdown(method, total);
@@ -150,10 +150,10 @@ router.post('/', async (req, res) => {
       `INSERT INTO orders
          (organization_id, customer_name, customer_phone, shipping_address, items, total_price, status,
           warehouse_sale, payment_method, payment_cash_amount, payment_transfer_amount, payment_record_source,
-          delivered_at, payment_marked_at, created_at, warehouse_payment_receiver_id, warehouse_note, manual_delivery_point, billing_snapshot)
+          delivered_at, payment_marked_at, created_at, warehouse_payment_receiver_id, warehouse_note, manual_delivery_point${billing ? ', billing_snapshot' : ''})
        SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
                CASE WHEN $8 THEN 'warehouse' END,
-               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW(), receiver.id, $13, NULLIF($14::jsonb, 'null'::jsonb), $15::jsonb
+               CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN NOW() END, NOW(), receiver.id, $13, NULLIF($14::jsonb, 'null'::jsonb)${billing ? ', $15::jsonb' : ''}
        FROM (SELECT 1) AS sale
        LEFT JOIN users AS receiver ON receiver.id = $12 AND receiver.organization_id = $1
          AND receiver.role IN ('repartidor', 'coordinador') AND receiver.merged_into_user_id IS NULL
@@ -161,7 +161,7 @@ router.post('/', async (req, res) => {
        RETURNING *`,
       [req.orgId, warehouseSale ? submittedName : customerName, customerPhone || null, shippingJson, itemsJson, String(total),
         orderStatus, warehouseSale, method, cash, transfer, warehouseSale ? receiverId : null,
-        warehouseSale ? (warehouseNote?.trim() || null) : null, pin, billing]
+        warehouseSale ? (warehouseNote?.trim() || null) : null, pin, ...(billing ? [billing] : [])]
     );
     if (!rows[0]) return res.status(400).json({ error: 'El despachador seleccionado no está disponible en esta tienda' });
     res.status(201).json({ order: rows[0] });
