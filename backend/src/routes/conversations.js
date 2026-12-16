@@ -1,4 +1,3 @@
-const { billingSnapshot } = require('../services/billing-profiles');
 const express = require('express');
 const crypto = require('crypto');
 const router = require('express').Router();
@@ -882,10 +881,11 @@ router.post('/:id/orders', async (req, res) => {
     if (req.body.billingProfileId != null && !['owner', 'admin', 'supervisor'].includes(req.role)) {
       return res.status(403).json({ success: false, error: 'No tienes acceso a los perfiles de facturación.' });
     }
-    const billing = await billingSnapshot(db.getPool(), req.orgId, conv.phone_number, req.body.billingProfileId);
+    const billing = req.body.billingProfileId == null ? null : await require('../services/billing-profiles')
+      .billingSnapshot(db.getPool(), req.orgId, conv.phone_number, req.body.billingProfileId);
     order = await db.createOrder({
       conversationId: convId,
-      billingSnapshot: billing,
+      ...(billing && { billingSnapshot: billing }),
       organizationId: req.orgId,
       items,
       customerName,
