@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { PGlite } = require('@electric-sql/pglite');
-const { weeklyBroadcastCoverage } = require('../src/services/broadcast-weekly-coverage');
+const { weeklyBroadcastCoverage, weeklyCampaignLeadPhones } = require('../src/services/broadcast-weekly-coverage');
 
 test('weekly coverage compares unique CRM phones to actual sends and active queues in Chile', async () => {
   const pool = new PGlite();
@@ -21,7 +21,8 @@ test('weekly coverage compares unique CRM phones to actual sends and active queu
         (1,'911110002','lead',false),(1,'911110003','lead',false),(1,'911110004','customer',false),
         (1,'911110005','lead',false),(1,'911110006','lead',false),(1,'911110007','lead',false),
         (1,'911110008','lead',false),(1,'911110009','customer',true),(1,'911110010','lead',false),
-        (1,'911110011','lead',false),(1,'911110012','lead',false),(1,'sin telefono','lead',false),
+        (1,'911110011','lead',false),(1,'911110012','lead',false),(1,'911110014','lead',true),
+        (1,'sin telefono','lead',false),
         (2,'911110013','lead',false);
       INSERT INTO broadcast_campaigns VALUES
         (1,1,false,'completed'),(2,1,false,'processing'),(3,1,false,'interrupted'),
@@ -52,7 +53,7 @@ test('weekly coverage compares unique CRM phones to actual sends and active queu
     assert.equal(report.covered, 3);
     assert.equal(report.uncertain, 2);
     assert.deepEqual(report.contacts.map(({ phone }) => phone), [
-      '56911110003', '56911110004', '56911110005', '56911110007', '56911110008', '56911110009', '56911110012',
+      '56911110003', '56911110004', '56911110005', '56911110007', '56911110008', '56911110009', '56911110012', '56911110014',
     ]);
     assert.deepEqual(report.contacts.find(({ phone }) => phone === '56911110009'),
       { phone: '56911110009', type: 'customer', optOut: true });
@@ -62,6 +63,13 @@ test('weekly coverage compares unique CRM phones to actual sends and active queu
     assert.equal(sunday.weekStart, '2026-12-07');
     assert.ok(sunday.contacts.some(({ phone, type }) => phone === '56911110004' && type === 'customer'));
     assert.ok(!sunday.contacts.some(({ phone }) => phone === '56911110003'));
+    assert.deepEqual(await weeklyCampaignLeadPhones(pool, 1, asOf), [
+      '56911110003', '56911110005', '56911110007', '56911110008', '56911110012',
+    ]);
+    await pool.exec(`INSERT INTO broadcast_jobs VALUES (2,1,'{"phone":"56911110008"}','pending',null)`);
+    assert.deepEqual(await weeklyCampaignLeadPhones(pool, 1, asOf), [
+      '56911110003', '56911110005', '56911110007', '56911110012',
+    ]);
   } finally {
     await pool.close();
   }

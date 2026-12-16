@@ -1992,7 +1992,13 @@ router.post('/campaigns', async (req, res) => {
     if (req.body.includeActiveOrders !== undefined && typeof req.body.includeActiveOrders !== 'boolean') {
       return res.status(400).json({ error: 'La opción para incluir pedidos vigentes debe ser verdadera o falsa' });
     }
-    const campaignSettings = { ...pacing, includeActiveOrders: req.body.includeActiveOrders === true };
+    if (req.body.weeklyLeadsOnly !== undefined && typeof req.body.weeklyLeadsOnly !== 'boolean') {
+      return res.status(400).json({ error: 'El filtro de leads sin campaña debe ser verdadero o falso' });
+    }
+    const campaignSettings = {
+      ...pacing, includeActiveOrders: req.body.includeActiveOrders === true,
+      ...(req.body.weeklyLeadsOnly === true ? { weeklyLeadsOnly: true } : {}),
+    };
     const totalCount = Number(total);
     let scheduledFor = null;
     if (req.body.scheduledFor) {
@@ -2129,8 +2135,16 @@ router.post('/campaigns/:id/start', async (req, res) => {
           AND j.item->>'phone' = ANY($3::text[])`, [req.orgId, campaign.id, [...phones]]);
       for (const row of rows) busy.add(row.phone);
     }
+    const excludedWeekly = new Set();
+    if (!locked.test_mode && locked.pacing_settings?.weeklyLeadsOnly) {
+      const { weeklyCampaignLeadPhones } = require('../services/broadcast-weekly-coverage');
+      const eligible = new Set(await weeklyCampaignLeadPhones(client, req.orgId));
+      for (const phone of phones) {
+        if (!busy.has(phone) && !eligible.has(phone)) excludedWeekly.add(phone);
+      }
+    }
     for (const item of prepared) {
-      if (busy.has(item.phone)) continue;
+      if (busy.has(item.phone) || excludedWeekly.has(item.phone)) continue;
       for (const offer of item.offers) {
         const draft = await offerStore.createDraft(client, req.orgId, offerConversations.get(item.phone),
           { ...offer, recipients: [item.phone] });
@@ -2138,20 +2152,27 @@ router.post('/campaigns/:id/start', async (req, res) => {
       }
     }
     const reason = 'El teléfono ya está en cola en otra campaña';
+    const weeklyReason = 'El teléfono dejó de cumplir el filtro de leads sin campaña esta semana';
     await client.query(`WITH enrolled AS (
       INSERT INTO broadcast_jobs (campaign_id, organization_id, position, item, state, result)
       SELECT $1, $2, ordinality::integer, value,
         CASE WHEN value->>'phone' = ANY($4::text[]) THEN 'done' ELSE 'pending' END,
         CASE WHEN value->>'phone' = ANY($4::text[]) THEN jsonb_build_object(
-          'phone', value->>'phone', 'success', false, 'skipped', true, 'error', $5::text) END
+          'phone', value->>'phone', 'success', false, 'skipped', true,
+          'error', CASE WHEN value->>'phone' = ANY($6::text[]) THEN $7::text ELSE $5::text END) END
       FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY
-      RETURNING item, state
+      RETURNING item, state, result
     )
     INSERT INTO broadcast_campaign_recipients
       (campaign_id, organization_id, destination_phone, original_phone, contact_name, template_name, result_status, error_message)
-    SELECT $1, $2, item->>'phone', item->>'originalPhone', item->>'contactName', item->>'templateName', 'skipped', $5
-    FROM enrolled WHERE state = 'done'`, [campaign.id, req.orgId, JSON.stringify(prepared), [...busy], reason]);
-    const queueEnrollment = { enqueued: prepared.length - busy.size, excludedQueued: busy.size };
+    SELECT $1, $2, item->>'phone', item->>'originalPhone', item->>'contactName', item->>'templateName', 'skipped', result->>'error'
+    FROM enrolled WHERE state = 'done'`, [campaign.id, req.orgId, JSON.stringify(prepared),
+      [...busy, ...excludedWeekly], reason, [...excludedWeekly], weeklyReason]);
+    const queueEnrollment = {
+      enqueued: prepared.length - busy.size - excludedWeekly.size,
+      excludedQueued: busy.size,
+      ...(excludedWeekly.size ? { excludedWeekly: excludedWeekly.size } : {}),
+    };
     const pacing = { queueEnrollment };
     if (locked.pacing_settings?.generationMode === 'instruction') {
       pacing.approval = { fingerprint: req.body.approval.fingerprint, approvedBy: req.userId, approvedAt: new Date().toISOString() };
@@ -2379,8 +2400,11 @@ router.get('/campaigns', async (req, res) => {
 
 router.get('/campaigns/weekly-coverage', async (req, res) => {
   try {
-    const { weeklyBroadcastCoverage } = require('../services/broadcast-weekly-coverage');
+    const { weeklyBroadcastCoverage, weeklyCampaignLeadPhones } = require('../services/broadcast-weekly-coverage');
     res.set('Cache-Control', 'no-store');
+    if (req.query.audience === 'leads') {
+      return res.json({ phones: await weeklyCampaignLeadPhones(getPool(), req.orgId) });
+    }
     res.json(await weeklyBroadcastCoverage(getPool(), req.orgId));
   } catch (error) {
     console.error('[CampaignCoverage] no se pudo consultar la cobertura semanal:', error.message);

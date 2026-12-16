@@ -1627,6 +1627,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [phoneListText, setPhoneListText] = useState('');
   const [limitCount, setLimitCount] = useState('');
   const [selected,       setSelected]       = useState(new Set());
+  const [weeklyLeadPhones, setWeeklyLeadPhones] = useState(null);
+  const [weeklyLeadSelection, setWeeklyLeadSelection] = useState(new Set());
+  const [loadingWeeklyLeads, setLoadingWeeklyLeads] = useState(false);
   const [templates,      setTemplates]      = useState(parentTemplates);
   const [tplLoading,     setTplLoading]     = useState(parentTemplates.length === 0);
   const [selTpl,         setSelTpl]         = useState(parentTemplates[0] || null);
@@ -1885,7 +1888,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, customOrderCount, purchaseAge,
     customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders,
     promotionalPricing, promotionalPricingPhones, purchaseDueToday, campaignOffers, campaignShippingEnabled,
-    campaignDeliveryFee, campaignFreeFrom, campaignMaxTrays]);
+    campaignDeliveryFee, campaignFreeFrom, campaignMaxTrays, weeklyLeadPhones, weeklyLeadSelection]);
 
   async function openContactOrders(event, contact) {
     event.stopPropagation();
@@ -2487,8 +2490,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   const purchaseDays = purchaseAge === 'custom' ? customPurchaseDays : purchaseAge;
+  const weeklyLeadsOnly = weeklyLeadPhones !== null;
+  const currentSelection = weeklyLeadsOnly ? weeklyLeadSelection : selected;
+  const setCurrentSelection = weeklyLeadsOnly ? setWeeklyLeadSelection : setSelected;
   const audienceLabel = frequencyAudience ? 'Clientes seleccionados por frecuencia de compra'
-    : purchaseDueToday ? 'Compra prevista hoy' : purchaseAgeLabel(purchaseDays);
+    : weeklyLeadsOnly ? 'Leads sin campaña esta semana'
+      : purchaseDueToday ? 'Compra prevista hoy' : purchaseAgeLabel(purchaseDays);
   // Lista de números pegada a mano: solo esos números, y los que no están en contactos entran como leads.
   const listPhones = !frequencyAudience && phoneListText.trim()
     ? new Set(phoneListText.split(/[\s,;]+/).map(normPhone).filter(p => /^569\d{8}$/.test(p)))
@@ -2497,7 +2504,15 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const listExtras = listPhones
     ? [...listPhones].filter(p => !knownPhones.has(p)).map(p => ({ phone: p, name: '', contact_type: 'lead', client_type: 'personal', total_orders: 0, opt_out: false, last_order_at: null, has_pending_scheduled: false, source: 'lista' }))
     : [];
-  const pool = listPhones ? [...contacts, ...listExtras] : contacts;
+  const contactsByPhone = weeklyLeadsOnly ? new Map(contacts.map(contact => [
+    normPhone(String(contact.phone).split('@')[0].split(':')[0]).replace(/^00(?=[1-9])/, ''), contact,
+  ])) : null;
+  const pool = weeklyLeadsOnly
+    ? [...weeklyLeadPhones].map(phone => ({
+      client_type: 'personal', total_orders: 0, source: 'whatsapp',
+      ...contactsByPhone.get(phone), phone, contact_type: 'lead', opt_out: false,
+    }))
+    : listPhones ? [...contacts, ...listExtras] : contacts;
   const filtered = pool.filter(c => {
     if (!matchesPurchaseDueToday(c)) return false;
     if (!matchesPromotionalPricing(c)) return false;
@@ -2516,25 +2531,46 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     return true;
   });
 
-  const audienceAll = selectedAudience(filtered, selected);
+  const audienceAll = selectedAudience(filtered, currentSelection);
   // Límite opcional: se envía solo a las N personas con compra más reciente de la selección.
   const audience = limitCount ? limitToMostRecent(audienceAll, limitCount) : audienceAll;
   const selectedCount = audience.length;
 
   function toggleAll() {
-    if (selectedCount === filtered.length) {
-      setSelected(new Set());
+    if (audienceAll.length === filtered.length) {
+      setCurrentSelection(new Set());
     } else {
-      setSelected(new Set(filtered.map(c => c.phone)));
+      setCurrentSelection(new Set(filtered.map(c => c.phone)));
     }
   }
 
   function toggleOne(phone) {
-    setSelected(prev => {
+    setCurrentSelection(prev => {
       const n = new Set(prev);
       n.has(phone) ? n.delete(phone) : n.add(phone);
       return n;
     });
+  }
+
+  async function toggleWeeklyLeadAudience() {
+    if (weeklyLeadsOnly) {
+      setWeeklyLeadPhones(null);
+      setPreviewIdx(0);
+      return;
+    }
+    setLoadingWeeklyLeads(true);
+    try {
+      const { data } = await api.get('/reengagement/campaigns/weekly-coverage', { params: { audience: 'leads' } });
+      if (!Array.isArray(data.phones)) throw new Error('Respuesta de cobertura semanal inválida');
+      const phones = new Set(data.phones);
+      setWeeklyLeadPhones(phones);
+      setWeeklyLeadSelection(phones);
+      setPreviewIdx(0);
+    } catch (error) {
+      showToast(error.response?.data?.error || 'No se pudieron consultar los leads sin campaña esta semana.', 'error');
+    } finally {
+      setLoadingWeeklyLeads(false);
+    }
   }
 
   // Normaliza el teléfono igual que el backend (569XXXXXXXX) para poder cruzar.
@@ -2734,7 +2770,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   async function restorePromotionDrafts(event) {
     const input = event.target;
     const file = input.files?.[0];
-    if (!file || sending || drafting || reviewPlan) return;
+    if (!file || sending || drafting || reviewPlan || loadingWeeklyLeads) return;
     if (!isDirect || testMode || !selectedMethod?.available) { showToast('Selecciona Evolution conectado, sin modo prueba.', 'error'); input.value = ''; return; }
     if (file.size > 1000000) { showToast('El archivo de borradores supera 1 MB.', 'error'); input.value = ''; return; }
     const run = ++draftRunRef.current;
@@ -2763,7 +2799,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   function prepareReview({ previewOnly = false } = {}) {
-    if (drafting || sending || reviewPlan) return;
+    if (drafting || sending || reviewPlan || loadingWeeklyLeads) return;
     if (!checkPurchaseDueDate()) return;
     if (loading || audienceError || checkingActiveOrders || checkingPromotionalPricing) { showToast('Espera a que se verifique la selección.', 'error'); return; }
     if (!previewOnly && selectedCount > 5000) { showToast('Selecciona hasta 5.000 clientes por envío.', 'error'); return; }
@@ -2783,10 +2819,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     // El modo prueba valida UN mensaje. Antes se conservaba toda la audiencia
     // seleccionada y cada variante se redirigía al mismo teléfono de prueba,
     // provocando cientos de copias y una pantalla cargando durante minutos.
-    const selectedPhones = audience.map(contact => contact.phone);
-    const phonesToPrepare = testMode ? selectedPhones.slice(0, 1) : selectedPhones;
-    const entries = phonesToPrepare.map(phone => {
-      const contact = contacts.find(c => c.phone === phone);
+    const contactsToPrepare = testMode ? audience.slice(0, 1) : audience;
+    const entries = contactsToPrepare.map(contact => {
+      const phone = contact.phone;
       const nombre = toTitleCase((contact?.name || 'Cliente').split(' ')[0]); // primer nombre, formateado
 
       const values = Object.fromEntries(variableNumbers.map((number, index) => [number, varValue(index, contact)]));
@@ -2864,6 +2899,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   async function confirmSend() {
     if (!reviewPlan?.entries?.length || sendingRef.current) return;
     if (!checkPurchaseDueDate()) return;
+    if (weeklyLeadsOnly && reviewPlan.entries.some(({ item }) => !weeklyLeadPhones.has(normPhone(item.originalPhone || item.phone)))) {
+      showToast('Vuelve a preparar los mensajes con el filtro de leads sin campaña.', 'error');
+      return;
+    }
     if (purchaseDueToday && reviewPlan.entries.some(({ item }) => !purchaseDueToday.phones.has(normPhone(item.originalPhone || item.phone)))) {
       showToast('Revisa que los destinatarios tengan compra prevista hoy o desactiva el filtro.', 'error');
       return;
@@ -2896,6 +2935,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         testMode: reviewPlan.testMode,
         testPhone: reviewPlan.testPhone || null,
         includeActiveOrders: allowActiveOrders,
+        ...(weeklyLeadsOnly ? { weeklyLeadsOnly: true } : {}),
         sendingProvider: reviewPlan.sendingProvider,
         sendingChannelId: reviewPlan.sendingChannelId,
         pacingSettings: { intervalSeconds: Number(reviewPlan.intervalSeconds), batchSize: Number(reviewPlan.batchSize), batchPauseSeconds: Number(reviewPlan.batchPauseSeconds) },
@@ -2911,8 +2951,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           { items, ...(approval ? { approval } : {}) }, { timeout: 45000 });
         setReviewPlan(null);
         setHistoryOpen(true);
-        if (data.excludedQueued > 0) {
-          showToast(`${data.enqueued} en cola. ${data.excludedQueued} omitidos porque ya están en otra campaña.`);
+        if (data.excludedQueued > 0 || data.excludedWeekly > 0) {
+          showToast([
+            `${data.enqueued} en cola.`,
+            data.excludedQueued > 0 && `${data.excludedQueued} omitidos por estar en otra cola.`,
+            data.excludedWeekly > 0 && `${data.excludedWeekly} ya no cumplen el filtro semanal.`,
+          ].filter(Boolean).join(' '));
         } else {
           showToast(scheduledFor
             ? `Campaña programada para ${formatChile(scheduledAt)}. Puedes cerrar el navegador.`
@@ -3062,8 +3106,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     }
   }
 
-  const allChecked  = filtered.length > 0 && filtered.every(c => selected.has(c.phone));
-  const someChecked = filtered.some(c => selected.has(c.phone));
+  const allChecked  = filtered.length > 0 && filtered.every(c => currentSelection.has(c.phone));
+  const someChecked = filtered.some(c => currentSelection.has(c.phone));
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -3310,6 +3354,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
         {/* Límite de cantidad: las N personas con compra más reciente */}
         {!frequencyAudience && <>
+        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input type="checkbox" checked={weeklyLeadsOnly}
+            disabled={loading || loadingWeeklyLeads || sending || drafting || !!reviewPlan || journeyPlanning}
+            onChange={toggleWeeklyLeadAudience} />
+          {loadingWeeklyLeads ? 'Consultando leads…' : 'Leads sin campaña esta semana'}
+          {weeklyLeadsOnly && <span role="status">· {weeklyLeadPhones.size} disponibles · {selectedCount} seleccionados</span>}
+        </label>
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, fontSize: 13 }}>
           Elegir solo
           <input type="number" min="1" step="1" value={limitCount} placeholder="todos"
@@ -3605,7 +3656,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         </button>}
 
         {/* Enviar */}
-        <button onClick={() => prepareReview()} disabled={sending || drafting || loading || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
+        <button onClick={() => prepareReview()} disabled={sending || drafting || loading || loadingWeeklyLeads || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
           display: 'flex', alignItems: 'center', gap: '6px',
           padding: '7px 16px', borderRadius: colors.radiusMd, border: 'none',
           backgroundColor: (selectedCount > 0 && messageReady) ? colors.green : colors.bgHover,
@@ -4100,7 +4151,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             {search ? 'Sin resultados para esa búsqueda' : purchaseDueToday ? 'No hay clientes con compra prevista hoy que coincidan con los filtros.' : 'No hay contactos que coincidan con los filtros'}
           </div>
         ) : filtered.map(c => {
-          const checked = selected.has(c.phone);
+          const checked = currentSelection.has(c.phone);
           return (
             <div key={c.phone} onClick={() => toggleOne(c.phone)}
               style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '11px 20px', cursor: 'pointer', borderBottom: `1px solid ${colors.border}`, backgroundColor: checked ? `${colors.green}06` : 'transparent', transition: 'background 0.1s' }}>
