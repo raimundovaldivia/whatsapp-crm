@@ -1,3 +1,4 @@
+import BillingProfilesModal from './BillingProfiles.jsx';
 import ContactPricesModal from './ContactPricesModal.jsx';
 import PromotionalPricingControl from './PromotionalPricingControl.jsx';
 import { EggPurchaseDetail, EggRepurchaseList, useEggRepurchase } from './EggRepurchase.jsx';
@@ -222,6 +223,7 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
   }, [leadsSearch, loadLeads]);
 
   const [priceModal, setPriceModal] = useState(null);
+  const [billingContact, setBillingContact] = useState(null);
 
   // Una sola llamada al backend — el backend hace el loop internamente (servidor a servidor)
   const loadAll = useCallback(async () => {
@@ -637,6 +639,11 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
                               💰 Precios
                             </button>
                           )}
+                          {c.phone && (
+                            <button type="button" onClick={e => { e.stopPropagation(); setBillingContact(c); }}
+                              style={{ background: colors.bgHover, color: colors.textPrimary, border: 0,
+                                borderRadius: 7, padding: '5px 9px', fontSize: 11, cursor: 'pointer' }}>Facturación</button>
+                          )}
                           <ChevronRight size={14} color={colors.borderStrong}
                             style={{ transform: expanded === c.id ? 'rotate(90deg)' : 'none', transition: 'transform 0.15s' }} />
                         </div>
@@ -996,6 +1003,9 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
           {canManagePromotionalPricing && <PromotionalPricingControl phone={priceModal.phone} colors={colors} />}
         </ContactPricesModal>
       )}
+
+      {billingContact && <BillingProfilesModal key={billingContact.phone} contact={billingContact} colors={colors}
+        onClose={() => setBillingContact(null)} />}
 
       {/* Modal importar leads */}
       {importModal && (

@@ -1,3 +1,4 @@
+import BillingProfilesModal, { OrderBillingSelect, useBillingSelection } from './BillingProfiles.jsx';
 import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.jsx';
 import { PromotionalPricingDialog } from './PromotionalPricingControl.jsx';
 import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
@@ -401,8 +402,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   }, [historyPayment, reloadHistory]);
 
   // Order modal state
+  const [showBillingProfiles, setShowBillingProfiles] = useState(false);
   const [showContactPrices, setShowContactPrices] = useState(false);
   const [showOrderModal, setShowOrderModal]   = useState(false);
+  const billing = useBillingSelection(showOrderModal && canPrepareOrders ? conversation.phone_number : null);
   const [editingOrderProduct, setEditingOrderProduct] = useState(null);
   const [products, setProducts]               = useState([]);
   const [productsLoading, setProductsLoading] = useState(false);
@@ -1187,6 +1190,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       const shippingAddress = (orderAddress.trim() || orderDetails.deliveryPoint) ? { address: orderAddress.trim(), city: orderCity.trim(), ...orderDetails } : {};
       const { data } = await api.post(`/conversations/${conversation.id}/orders`, {
         ...pricing.orderBody, sendSummary, shippingAddress, deliveryDate: orderDeliveryDate || null,
+        billingProfileId: billing.id,
         note: orderNote.trim(),
       });
       setError(data.summaryWarning ? `Pedido #DR-${data.order.id} creado. ${data.summaryWarning}` : null);
@@ -1241,7 +1245,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   }));
   const pricing = useManualOrderPricing(conversation?.phone_number, selectedLines, showOrderModal);
   const todayForDelivery = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date());
-  const orderBlocked = creatingOrder || preparingOrder || productsLoading || !pricing.quote ||
+  const orderBlocked = billing.loading || creatingOrder || preparingOrder || productsLoading || !pricing.quote ||
     Boolean(orderDeliveryDate && orderDeliveryDate < todayForDelivery) || (orderReview?.needsReview && !reviewAccepted);
   const changeLineAdjustment = (index, changes) => {
     const id = selectedLines[index].productId;
@@ -1487,6 +1491,11 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             <CircleDollarSign size={13} />
             {!isMobile && 'Pago'}
           </button>
+          {conversation.phone_number && canPrepareOrders && !isMobile && (
+            <button type="button" onClick={() => setShowBillingProfiles(true)}
+              style={{ background: 'transparent', border: `1px solid ${colors.borderStrong}`, borderRadius: 6,
+                padding: '5px 8px', color: colors.green, fontSize: 11, cursor: 'pointer' }}>Facturación</button>
+          )}
           {!isMobile && showPromotionAction && (
             <button
               type="button"
@@ -1675,6 +1684,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 }}>
                   <MobileHeaderAction icon={<ShoppingCart size={17} />} label="Crear pedido" colors={colors}
                     onClick={() => { setMobileActionsOpen(false); openOrderModal(); }} />
+                  {conversation.phone_number && canPrepareOrders && (
+                    <MobileHeaderAction icon={<FileText size={17} />} label="Facturación" colors={colors}
+                      onClick={() => { setMobileActionsOpen(false); setShowBillingProfiles(true); }} />
+                  )}
                   {showPromotionAction && (
                     <MobileHeaderAction icon={<Tag size={17} />} label="Precios promocionales" colors={colors}
                       onClick={() => { setMobileActionsOpen(false); setShowPromotionalPricing(true); }} />
@@ -2383,6 +2396,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       )}
 
       {/* Modal de templates */}
+      {showBillingProfiles && <BillingProfilesModal key={conversation.phone_number}
+        contact={{ phone: conversation.phone_number, name: displayContactName }} colors={colors}
+        onClose={() => setShowBillingProfiles(false)} />}
+
       {showContactPrices && conversation.phone_number && (
         <ContactPricesModal
           key={conversation.phone_number}
@@ -2666,6 +2683,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             </section>
             <section className="new-order-delivery" aria-labelledby="new-order-delivery-title">
               <h3 id="new-order-delivery-title">Entrega</h3>
+              <OrderBillingSelect selection={billing} />
               {/* Dirección de despacho */}
               <div style={{ marginBottom:'12px', display:'flex', flexDirection:'column', gap:'6px' }}>
                 <div className="new-order-label">Dirección de despacho</div>

@@ -2157,7 +2157,7 @@ async function lockCollectionCustomer(client, orgId, phone) {
   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`collection:${orgId}:${normalizePhone(phone)}`]);
 }
 
-async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, deliveryDate = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, adTrialOfferPhone = null, creationGuard = null, manualDeliveryPoint = null }) {
+async function createOrder({ conversationId, organizationId, items, customerName, customerPhone, shippingAddress, totalPrice, status = 'draft', note = null, deliveryDate = null, personalOfferId = null, personalOfferDiscountAmount = null, personalOfferTrays = null, adTrialOfferPhone = null, creationGuard = null, manualDeliveryPoint = null, billingSnapshot = null }) {
   const insert = async (sql, params) => creationGuard
     ? require('../services/order-creation-policy').persistBotOrder(pool, {
         orgId: organizationId, conversationId, additionalOrderId: creationGuard.additionalOrderId || null,
@@ -2173,9 +2173,10 @@ async function createOrder({ conversationId, organizationId, items, customerName
       }, sql, params)
     : queryOne(sql, params);
   const order = await insert(
-    `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status, notes, delivery_note, delivery_date, manual_delivery_point)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10::date, NULLIF($11::jsonb, 'null'::jsonb)) RETURNING *`,
-    [conversationId, organizationId, JSON.stringify(items), customerName, customerPhone, JSON.stringify(shippingAddress), totalPrice, status, note || null, deliveryDate, manualDeliveryPoint]
+    `INSERT INTO orders (conversation_id, organization_id, items, customer_name, customer_phone, shipping_address, total_price, status, notes, delivery_note, delivery_date, manual_delivery_point${billingSnapshot ? ', billing_snapshot' : ''})
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10::date, NULLIF($11::jsonb, 'null'::jsonb)${billingSnapshot ? ', $12::jsonb' : ''}) RETURNING *`,
+    [conversationId, organizationId, JSON.stringify(items), customerName, customerPhone, JSON.stringify(shippingAddress), totalPrice, status, note || null, deliveryDate, manualDeliveryPoint,
+      ...(billingSnapshot ? [billingSnapshot] : [])]
   );
   // Un pedido ya persistido es la fuente de verdad. Cerrar cualquier toma de
   // pedido anterior evita que el bot retome un carrito obsoleto después de
