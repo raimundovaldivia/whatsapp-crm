@@ -63,4 +63,9 @@ async function weeklyBroadcastCoverage(pool, orgId, now = new Date()) {
   return result;
 }
 
-module.exports = { weeklyBroadcastCoverage };
+async function weeklyCampaignLeadPhones(pool, orgId, now) {
+  const { contacts } = await weeklyBroadcastCoverage(pool, orgId, now);
+  return contacts.filter(contact => contact.type === 'lead' && !contact.optOut).map(contact => contact.phone);
+}
+
+module.exports = { weeklyBroadcastCoverage, weeklyCampaignLeadPhones };
