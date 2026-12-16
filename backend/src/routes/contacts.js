@@ -32,6 +32,33 @@ const requireContactsAccess = requireRole('owner', 'admin', 'supervisor');
 // Roles con acceso solo a operaciones de escritura sensibles
 const requireAdminAccess = requireRole('owner', 'admin');
 
+const { listBillingProfiles, saveBillingProfile } = require('../services/billing-profiles');
+
+router.get('/:phone/billing-profiles', requireContactsAccess, async (req, res) => {
+  try {
+    const profiles = await listBillingProfiles(db.getPool(), req.orgId, req.params.phone);
+    res.json({ profiles });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudieron cargar los perfiles de facturación.' });
+  }
+});
+
+async function writeBillingProfile(req, res) {
+  const id = req.params.id == null ? null : Number(req.params.id);
+  if (id !== null && (!Number.isSafeInteger(id) || id < 1 || id > 2147483647)) {
+    return res.status(400).json({ error: 'Perfil de facturación inválido.' });
+  }
+  try {
+    const profile = await saveBillingProfile(db.getPool(), req.orgId, req.params.phone, req.body || {}, id);
+    res.status(id == null ? 201 : 200).json({ profile });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo guardar el perfil de facturación.' });
+  }
+}
+
+router.post('/:phone/billing-profiles', requireContactsAccess, writeBillingProfile);
+router.put('/:phone/billing-profiles/:id', requireContactsAccess, writeBillingProfile);
+
 const PAGE_SIZE = 100;
 
 router.get('/', requireContactsAccess, async (req, res) => {
