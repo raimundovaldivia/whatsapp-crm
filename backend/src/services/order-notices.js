@@ -148,6 +148,17 @@ async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paym
   const recent = new Set(rows.filter(row => row.content).map(row => wording(row.content)));
   const transferDelivery = ['entregado', 'partial'].includes(kind) && ['transferencia', 'mixto'].includes(paymentMethod);
   const body = await draft(orgId, kind, values, recent).catch(error => {
+    if (kind === 'charge_reminder' && ref.dailyDay && error.code === 'AI_NOTICE_INVALID') {
+      const stages = [
+        values.PRIMERA && `¿Nos compartes el comprobante de transferencia para ${values.PRIMERA}?`,
+        values.SEGUNDA && `¿Alcanzaste a ver nuestro mensaje anterior sobre el comprobante de ${values.SEGUNDA}?`,
+        values.TERCERA && `Te volvemos a pedir, por favor, el comprobante de ${values.TERCERA}.`,
+      ].filter(Boolean);
+      if (stages.length) {
+        console.warn('[OrderNotices] Cobranza diaria con texto estándar:', error.code);
+        return [values.NOMBRE ? `Hola, ${values.NOMBRE}.` : 'Hola.', ...stages].join(' ');
+      }
+    }
     if (kind !== 'order_summary' || !chat || !label) throw error;
     console.warn('[OrderNotices] Resumen con texto estándar:', error.code || error.name);
     return `Registramos tu pedido ${label}. Coordinaremos la entrega y el pago por este chat.`;

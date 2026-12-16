@@ -18,7 +18,7 @@ function fixture({ compose, defer, pool } = {}) {
       client: { messages: { create: async request => { requests.push(request); return compose(request); } } },
       responseText: result => result,
     },
-    './order-notice-queue': { enqueue: async input => {
+    './order-notice-queue': { existing: async () => null, enqueue: async input => {
       if (defer) await defer(input);
       sends.push(input.text);
       return { queued: true, sent: false, provider: 'evolution', text: input.text, conversationId: input.conversationId };
@@ -52,6 +52,39 @@ test('un recordatorio con varias etapas identifica los pedidos en un solo aviso 
   assert.match(sends[0], /ver el mensaje por #DR-533\?/);
   assert.match(sends[0], /por favor, el comprobante de #DR-699/);
   assert.doesNotMatch(JSON.stringify(requests), /#DR-|56911112222/);
+});
+
+test('la cobranza diaria usa el texto alternativo tras cuatro borradores inválidos', async () => {
+  const queued = [];
+  const { notices, requests } = fixture({
+    compose: () => 'Paga $19.000 aquí.',
+    defer: async input => { queued.push(input); },
+  });
+  const ref = { key: 'daily-charge:2026-12-15', dailyDay: '2026-12-15' };
+  const result = await notices.send(1, { phone: '56911112222', customerName: 'Ana Soto' }, {
+    kind: 'charge_reminder',
+    fields: { PRIMERA: '#DR-321, #DR-324', SEGUNDA: '#DR-533', TERCERA: '#DR-699' },
+    queueRef: ref,
+    respectSendingHours: true,
+  });
+  assert.equal(requests.length, 4);
+  assert.equal(result.queued, true);
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].respectSendingHours, true);
+  assert.equal(queued[0].ref.key, ref.key);
+  assert.match(result.text, /^Hola, Ana\. ¿Nos compartes el comprobante de transferencia para #DR-321, #DR-324\?/);
+  assert.match(result.text, /mensaje anterior sobre el comprobante de #DR-533\?/);
+  assert.match(result.text, /por favor, el comprobante de #DR-699\./);
+  assert.doesNotMatch(result.text, /\$|\bpaga\b/i);
+});
+
+test('un recordatorio manual conserva la validación de redacción', async () => {
+  const { notices, sends } = fixture({ compose: () => 'Borrador sin los marcadores.' });
+  await assert.rejects(notices.send(1, { phone: '56911112222' }, {
+    kind: 'charge_reminder',
+    fields: { PRIMERA: '#DR-321' },
+  }), { code: 'AI_NOTICE_INVALID' });
+  assert.equal(sends.length, 0);
 });
 
 test('el resumen de compra generado conserva el horario de envío y el canal Evolution al encolar', async () => {
