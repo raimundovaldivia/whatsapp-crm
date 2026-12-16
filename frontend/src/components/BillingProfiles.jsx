@@ -69,6 +69,46 @@ export function OrderBillingDetails({ profile }) {
   );
 }
 
+export function ExistingOrderBilling({ order }) {
+  const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const phone = order.customer_phone;
+  const selection = useBillingSelection(editing ? phone : null);
+  const profile = saved || order.billing_snapshot;
+  if (profile) return <OrderBillingDetails profile={profile} />;
+  if (!phone || !Object.hasOwn(order, 'billing_snapshot')) return null;
+
+  async function save(event) {
+    event.preventDefault();
+    if (saving || selection.loading || !selection.id) return;
+    setSaving(true);
+    setError('');
+    try {
+      const { data } = await api.patch(`/orders/${order.id}/billing-profile`, { billingProfileId: selection.id });
+      setSaved(data.billing_snapshot);
+      setEditing(false);
+    } catch (err) {
+      setError(err.response?.data?.error || 'No se pudo vincular el perfil de facturación.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!editing) return <button type="button" onClick={() => setEditing(true)}>Vincular perfil de facturación</button>;
+  return (
+    <form onSubmit={save} aria-label="Vincular perfil de facturación">
+      <OrderBillingSelect selection={selection} />
+      {!selection.loading && !selection.error && !selection.profiles.length &&
+        <p>Agrega un perfil de facturación al cliente para asociarlo al pedido.</p>}
+      {error && <p role="alert">{error}</p>}
+      <button type="submit" disabled={saving || !selection.id}>{saving ? 'Guardando…' : 'Vincular perfil'}</button>
+      <button type="button" disabled={saving} onClick={() => { setEditing(false); setError(''); }}>Cancelar</button>
+    </form>
+  );
+}
+
 export default function BillingProfilesModal({ contact, colors, onClose }) {
   const [profiles, setProfiles] = useState([]);
   const [form, setForm] = useState(blank);
