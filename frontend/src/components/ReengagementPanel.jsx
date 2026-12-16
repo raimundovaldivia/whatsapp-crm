@@ -3,6 +3,7 @@ import { AUDIENCE_SEGMENTS, parseOrderCountRange, matchesAudienceSegment, audien
 import CampaignProductFilter from './CampaignProductFilter.jsx';
 import PendingCampaignEditor from './PendingCampaignEditor.jsx';
 import JourneyDetails from './JourneyDetails.jsx';
+import WeeklyCampaignCoverage from './WeeklyCampaignCoverage.jsx';
 import ConversationReviewPanel from './ConversationReviewPanel.jsx';
 import { useState, useEffect, useCallback, useId, useRef } from 'react';
 import {
@@ -3677,6 +3678,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
               <strong style={{ color: colors.textPrimary }}>Cómo leer los estados:</strong> “Aceptado” sólo confirma que Meta recibió la solicitud; aún puede cambiar a entregado, leído o fallido.
             </div>
             <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '14px 20px 24px', backgroundColor: colors.bgApp }}>
+        <WeeklyCampaignCoverage colors={colors} />
         {!campaignsLoading && campaigns.length === 0 && (
           <div style={{ color: colors.textMuted, fontSize: 12, padding: '36px 20px', textAlign: 'center', border: `1px dashed ${colors.border}`, borderRadius: 10 }}>Las próximas campañas quedarán registradas aquí con su resultado completo.</div>
         )}

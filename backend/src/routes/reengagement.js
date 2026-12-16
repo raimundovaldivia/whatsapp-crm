@@ -2377,6 +2377,17 @@ router.get('/campaigns', async (req, res) => {
   }
 });
 
+router.get('/campaigns/weekly-coverage', async (req, res) => {
+  try {
+    const { weeklyBroadcastCoverage } = require('../services/broadcast-weekly-coverage');
+    res.set('Cache-Control', 'no-store');
+    res.json(await weeklyBroadcastCoverage(getPool(), req.orgId));
+  } catch (error) {
+    console.error('[CampaignCoverage] no se pudo consultar la cobertura semanal:', error.message);
+    res.status(500).json({ error: 'No se pudo consultar qué contactos están sin campaña.' });
+  }
+});
+
 router.get('/campaigns/:id', async (req, res) => {
   try {
     const campaign = await getBroadcastCampaign(req.orgId, req.params.id);
