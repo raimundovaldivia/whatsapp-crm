@@ -8,6 +8,18 @@ function addressDetails(input = {}) {
   return details;
 }
 
+// SQL NULL means the caller omitted the pin. JSON null explicitly clears it.
+function deliveryPointParam(input = {}) {
+  const point = input?.deliveryPoint;
+  if (point === undefined) return null;
+  if (point === null) return 'null';
+  const { lat, lng } = point;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) {
+    throw Object.assign(new Error('Marca un punto de entrega válido en el mapa.'), { status: 400 });
+  }
+  return JSON.stringify({ lat, lng });
+}
+
 function shippingObject(raw) {
   if (typeof raw === 'string') {
     try { return shippingObject(JSON.parse(raw)); } catch { return { address: raw }; }
@@ -75,4 +87,4 @@ function withOrderDeliveryFee(raw, fee, total) {
   return { ...shippingObject(raw), delivery_fee: fee, products_total: total - fee };
 }
 
-module.exports = { orderDeliveryFee, withOrderDeliveryFee, addressDetails, shippingObject, shopifyAddress, legacyDriverResponse, readLegacyDriverAddress };
+module.exports = { orderDeliveryFee, withOrderDeliveryFee, deliveryPointParam, addressDetails, shippingObject, shopifyAddress, legacyDriverResponse, readLegacyDriverAddress };

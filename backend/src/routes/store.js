@@ -1,4 +1,4 @@
-const { addressDetails } = require('../utils/address-details');
+const { addressDetails, deliveryPointParam } = require('../utils/address-details');
 /**
  * store.js — Rutas públicas de la tienda (sin autenticación)
  *
@@ -148,6 +148,7 @@ router.post('/:slug/orders', async (req, res) => {
 
     const { name, phone, address, city, items } = req.body;
     const details = addressDetails(req.body);
+    const manualDeliveryPoint = deliveryPointParam(req.body);
     const deliveryAddress = [address, details.address2, city, details.addressDescription].filter(Boolean).join(', ');
 
     if (![name, phone, address].every(v => typeof v === 'string' && v.length <= 300) ||
@@ -182,6 +183,7 @@ router.post('/:slug/orders', async (req, res) => {
       customerName:    name,
       customerPhone:   phoneClean,
       shippingAddress: { address, city, ...details },
+      manualDeliveryPoint,
       items,
       expectedTotal: req.body.expectedTotal,
     });

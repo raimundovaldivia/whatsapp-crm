@@ -1,8 +1,14 @@
 import { useEffect, useState } from 'react';
+import DeliveryPinField from './DeliveryPinField.jsx';
 import { api } from '../utils/api.js';
 
 export function addressDetails(source = {}) {
-  return { address2: source?.address2 ?? '', addressDescription: source?.addressDescription ?? source?.address_description ?? '' };
+  const deliveryPoint = source?.deliveryPoint !== undefined ? source.deliveryPoint : source?.manual_delivery_point;
+  return {
+    address2: source?.address2 ?? '',
+    addressDescription: source?.addressDescription ?? source?.address_description ?? '',
+    ...(deliveryPoint !== undefined && { deliveryPoint }),
+  };
 }
 
 export function AddressDetailFields({ details, onChange, style, disabled = false }) {
@@ -51,6 +57,13 @@ export default function ClientAddressFields({
     fontSize: compact ? '12px' : undefined,
   };
 
+  function changeAddressField(update, oldValue, value) {
+    update(value);
+    if (details.deliveryPoint && value.trim() !== oldValue.trim()) {
+      onDetailsChange({ ...details, deliveryPoint: null });
+    }
+  }
+
   return (
     <div style={{ display:'flex', flexDirection:'column', gap: compact ? '6px' : '8px' }}>
       {options.length > 0 && (
@@ -58,10 +71,10 @@ export default function ClientAddressFields({
           value=""
           onChange={event => {
             const option = options[Number(event.target.value)];
-            if (!option) return;
+            if (event.target.value === '' || !option) return;
             onAddressChange(option.address);
             onCityChange(option.city || '');
-            onDetailsChange(addressDetails(option));
+            onDetailsChange({ ...addressDetails(option), deliveryPoint: option.deliveryPoint ?? null });
           }}
           style={inputStyle}>
           <option value="">Elegir una dirección conocida ({options.length})</option>
@@ -69,9 +82,11 @@ export default function ClientAddressFields({
         </select>
       )}
       <div style={{ display:'grid', gridTemplateColumns:'minmax(0,2fr) minmax(110px,1fr)', gap: compact ? '6px' : '8px' }}>
-        <input value={address} onChange={event => onAddressChange(event.target.value)} placeholder="Calle y número" style={inputStyle} />
-        <input value={city} onChange={event => onCityChange(event.target.value)} placeholder="Ciudad / Comuna" style={inputStyle} />
+        <input value={address} onChange={event => changeAddressField(onAddressChange, address || '', event.target.value)} placeholder="Calle y número" style={inputStyle} />
+        <input value={city} onChange={event => changeAddressField(onCityChange, city || '', event.target.value)} placeholder="Ciudad / Comuna" style={inputStyle} />
       </div>
+      <DeliveryPinField value={details.deliveryPoint} city={city} colors={colors}
+        onChange={deliveryPoint => onDetailsChange({ ...details, deliveryPoint })} />
       <AddressDetailFields details={details} onChange={onDetailsChange} style={inputStyle} />
     </div>
   );

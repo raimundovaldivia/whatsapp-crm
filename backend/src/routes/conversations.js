@@ -865,10 +865,17 @@ router.post('/:id/orders', async (req, res) => {
 
     // Dirección: usar la del modal; si está vacía, usar la del contacto como fallback
     let finalAddress = shippingAddress;
+    const { deliveryPointParam } = require('../utils/address-details');
+    let manualDeliveryPoint = deliveryPointParam(shippingAddress);
     const addrEmpty = !shippingAddress?.address && !shippingAddress?.address1;
-    if (addrEmpty && (contact?.address1 || contact?.address)) {
+    if (shippingAddress && Object.hasOwn(shippingAddress, 'deliveryPoint')) {
+      const { deliveryPoint, ...addressFields } = shippingAddress;
+      finalAddress = addressFields;
+    }
+    if (addrEmpty && !manualDeliveryPoint && (contact?.address1 || contact?.address)) {
       finalAddress = { address: contact.address1 || contact.address, city: contact.city || '',
         address2: contact.address2 || '', addressDescription: contact.address_description || '' };
+      manualDeliveryPoint = deliveryPointParam({ deliveryPoint: contact.manual_delivery_point });
     }
 
     order = await db.createOrder({
@@ -880,6 +887,7 @@ router.post('/:id/orders', async (req, res) => {
       shippingAddress: quote?.deliveryFee > 0
         ? withOrderDeliveryFee(finalAddress, quote.deliveryFee, quote.total)
         : finalAddress,
+      manualDeliveryPoint,
       totalPrice,
       note: note.trim() || null,
       deliveryDate,

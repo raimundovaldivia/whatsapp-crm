@@ -193,7 +193,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   }, [conversation.contact_name, conversation.phone_number]);
 
   const handleSaveContact = useCallback(async () => {
-    if (!editContactName.trim() && !editContactAddress.trim()) return;
+    if (!editContactName.trim() && !editContactAddress.trim() && !editDetails.deliveryPoint) return;
     setSavingContact(true);
     try {
       await api.patch(`/contacts/${encodeURIComponent(conversation.phone_number)}`, {
@@ -269,13 +269,13 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     if (order._source === 'shopify') {
       address = order.shipping_address1 || '';
       city = order.shipping_city || '';
-      details = { address2: order.shipping_address2 || '', addressDescription: order.shipping_address_description || '' };
+      details = { address2: order.shipping_address2 || '', addressDescription: order.shipping_address_description || '', deliveryPoint: order.manual_delivery_point };
     } else {
       let raw = order.shipping_address;
       if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = {}; } }
       address = raw?.address || raw?.address1 || '';
       city = raw?.city || '';
-      details = addressDetails(raw);
+      details = addressDetails({ ...raw, manual_delivery_point: order.manual_delivery_point });
     }
     setHistoryEdit({
       source: order._source,
@@ -1184,7 +1184,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     if (!pricing.quote) { setOrderError('Revisa los precios antes de crear la orden.'); return; }
     setCreatingOrder(true); setOrderError('');
     try {
-      const shippingAddress = orderAddress.trim() ? { address: orderAddress.trim(), city: orderCity.trim(), ...orderDetails } : {};
+      const shippingAddress = (orderAddress.trim() || orderDetails.deliveryPoint) ? { address: orderAddress.trim(), city: orderCity.trim(), ...orderDetails } : {};
       const { data } = await api.post(`/conversations/${conversation.id}/orders`, {
         ...pricing.orderBody, sendSummary, shippingAddress, deliveryDate: orderDeliveryDate || null,
         note: orderNote.trim(),
@@ -2038,8 +2038,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
               </button>
               <button
                 onClick={handleSaveContact}
-                disabled={savingContact || (!editContactName.trim() && !editContactAddress.trim())}
-                style={{ padding:'9px 18px', borderRadius:'8px', border:'none', backgroundColor: colors.green, color:'white', cursor: savingContact ? 'wait' : 'pointer', fontSize:'14px', fontWeight:600, opacity: (!editContactName.trim() && !editContactAddress.trim()) ? 0.5 : 1 }}>
+                disabled={savingContact || (!editContactName.trim() && !editContactAddress.trim() && !editDetails.deliveryPoint)}
+                style={{ padding:'9px 18px', borderRadius:'8px', border:'none', backgroundColor: colors.green, color:'white', cursor: savingContact ? 'wait' : 'pointer', fontSize:'14px', fontWeight:600, opacity: (!editContactName.trim() && !editContactAddress.trim() && !editDetails.deliveryPoint) ? 0.5 : 1 }}>
                 {savingContact ? 'Guardando...' : 'Guardar'}
               </button>
             </div>

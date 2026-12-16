@@ -7,15 +7,19 @@ test('el checkout de Diez Ríos confirma por IA con los datos de la venta y cons
   const slug = 'diez-rios-mrs96z69';
   let saved = 0;
   const notices = [];
+  const checkoutPoints = [];
   const router = load('src/routes/store.js', {
     '../db/database': {
       getPool: () => ({ query: async () => ({ rows: [{ id: 7, slug }] }) }),
       getEvolutionWhatsappChannel: async () => ({ id: 5, status: 'connected' }),
       upsertConversation: async () => ({ id: 9 }),
-      createStoreOrder: async () => ({
-        order: { id: ++saved }, resolvedItems: [{ title: 'Huevos L', quantity: 2, price: 7000 }],
-        deliveryFee: 2000, productsTotal: 14000, total: 16000,
-      }),
+      createStoreOrder: async ({ manualDeliveryPoint }) => {
+        checkoutPoints.push(manualDeliveryPoint);
+        return {
+          order: { id: ++saved }, resolvedItems: [{ title: 'Huevos L', quantity: 2, price: 7000 }],
+          deliveryFee: 2000, productsTotal: 14000, total: 16000,
+        };
+      },
       upsertContact: async () => {},
     },
     '../services/order-notices': { send: async (...args) => {
@@ -39,10 +43,16 @@ test('el checkout de Diez Ríos confirma por IA con los datos de la venta y cons
   assert.equal(notice.kind, 'web_order');
   assert.equal(notice.details, '  • Huevos L x2 — $14.000\nEntrega: Calle Uno\nDespacho: $2.000\nTotal: $16.000\nPago: contra entrega');
   const pending = response();
-  await checkout(req, pending);
+  const deliveryPoint = { lat: -29.905, lng: -71.251 };
+  await checkout({ ...req, body: { ...req.body, deliveryPoint } }, pending);
   assert.equal(pending.code, 201);
   assert.equal(saved, 2);
   assert.equal(pending.body.confirmationSent, false);
+  assert.deepEqual(checkoutPoints, [null, JSON.stringify(deliveryPoint)]);
+  const invalid = response();
+  await checkout({ ...req, body: { ...req.body, deliveryPoint: { lat: 0, lng: 0 } } }, invalid);
+  assert.equal(invalid.code, 400);
+  assert.equal(saved, 2);
 });
 
 test('store orders calculate server-side, aggregate quantities and update stock atomically', async () => {
@@ -74,9 +84,11 @@ test('store orders calculate server-side, aggregate quantities and update stock 
       customerName: 'Cliente prueba',
       customerPhone: '56911111111',
       shippingAddress: { address: 'Dirección prueba', city: 'La Serena', address2: 'Depto. 24', addressDescription: 'Tocar el timbre azul' },
+      manualDeliveryPoint: JSON.stringify({ lat: -29.905, lng: -71.251 }),
     });
 
-    const stored = (await engine.query('SELECT shipping_address FROM orders WHERE id = $1', [result.order.id])).rows[0];
+    const stored = (await engine.query('SELECT shipping_address, manual_delivery_point FROM orders WHERE id = $1', [result.order.id])).rows[0];
+    assert.deepEqual(stored.manual_delivery_point, { lat: -29.905, lng: -71.251 });
     assert.deepEqual(JSON.parse(stored.shipping_address), { address: 'Dirección prueba', city: 'La Serena', address2: 'Depto. 24', addressDescription: 'Tocar el timbre azul' });
     await db.upsertContact(1, { phone: '56911111111', address: 'Dirección prueba', city: 'La Serena', address2: 'Depto. 24', addressDescription: 'Tocar el timbre azul' });
     await db.upsertContact(1, { phone: '56911111111', name: 'Cliente' });
@@ -95,6 +107,8 @@ test('store orders calculate server-side, aggregate quantities and update stock 
     assert.equal(stop.address2, 'Depto. 24');
     assert.equal(stop.addressDescription, 'Tocar el timbre azul');
     assert.equal(stop.fullAddress, 'Dirección prueba, La Serena');
+    assert.equal(stop.manualLocation, true);
+    assert.deepEqual([stop.lat, stop.lng], [-29.905, -71.251]);
 
     const active = response();
     const oldStop = { ...stop };
