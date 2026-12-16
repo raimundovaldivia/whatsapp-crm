@@ -710,7 +710,9 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             <td><div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:8 }}>
               <span style={{ color:ev.color }}>{ev.text}</span>{voucherButtons(order)}
             </div></td>
-            <td>{reminderCount(order)}{!isCashOrder(order) && order.collection_status && <div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</div>}</td>
+            <td>{!isCashOrder(order) && <>
+              {reminderCount(order)}{order.collection_status && <div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</div>}
+            </>}</td>
             <td>{orderPaymentAction(order)}</td>
             <td>{chatButton(order, order.customer_name, order.customer_phone)}</td>
           </tr>; })}</tbody>
@@ -754,7 +756,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                       {fmtDate(payment.date)} · {CLP(payment.amount)} · {payment.method}
                     </li>)}</ul>
                   </details>}
-                  <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>
+                  {!isCashOrder(order) && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>}
                   {!isCashOrder(order) && order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
                   <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{!isCashOrder(order) && order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
                   {voucherButtons(order)}
