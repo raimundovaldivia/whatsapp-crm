@@ -398,48 +398,72 @@ function RouteManifest({ stops, colors, title, accent, showVehicleNote, style })
 
 // ─── Componente principal ────────────────────────────────────────────────────
 
+const REPARTO_SECTIONS = [
+  { key: 'nuevo', label: '+ Nuevo reparto' },
+  {
+    key: 'despachos',
+    label: '📦 Despachos',
+    views: [{ key: 'despachos', label: 'Pedidos' }, { key: 'historial', label: 'Rutas' }],
+  },
+  {
+    key: 'caja',
+    label: '💵 Caja',
+    views: [{ key: 'caja', label: 'Resumen de caja' }, { key: 'gastos', label: 'Gastos' }],
+  },
+  { key: 'returns', label: '↩ Cambios y devoluciones' },
+];
+
 export default function RepartosPanel() {
   const { colors } = useTheme();
-  const [tab, setTab] = useState('nuevo'); // 'nuevo' | 'historial'
+  const [tab, setTab] = useState('nuevo');
+  const section = REPARTO_SECTIONS.find(item => item.key === tab || item.views?.some(view => view.key === tab));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden', backgroundColor: colors.bgPanel }}>
-      {/* Header */}
       <div style={{ padding: '20px 24px 0', borderBottom: `1px solid ${colors.border}` }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
           <Truck size={22} color={colors.green} />
-          <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: colors.textPrimary }}>Repartos</h2>
+          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: colors.textPrimary }}>Repartos</h2>
         </div>
-        <div style={{ display: 'flex', gap: '4px' }}>
-          {[
-            { key: 'nuevo',     label: '+ Nuevo reparto' },
-            { key: 'despachos', label: '📦 Despachos' },
-            { key: 'historial', label: '🚚 Rutas' },
-            { key: 'gastos',    label: '💸 Gastos' },
-            { key: 'caja',      label: '💵 Caja' },
-            { key: 'returns', label: '↩ Cambios y devoluciones' },
-          ].map(({ key, label }) => (
-            <button key={key} onClick={() => setTab(key)} style={{
-              padding: '8px 16px', borderRadius: '8px 8px 0 0', border: 'none', cursor: 'pointer',
-              fontWeight: 600, fontSize: '13px', transition: 'all 0.15s',
-              backgroundColor: tab === key ? colors.bgCard : 'transparent',
-              color: tab === key ? colors.green : colors.textSecondary,
-              borderBottom: tab === key ? `2px solid ${colors.green}` : '2px solid transparent',
-            }}>
+        <nav aria-label="Secciones de repartos" style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+          {REPARTO_SECTIONS.map(({ key, label }) => (
+            <button key={key} type="button" aria-current={section.key === key ? 'true' : undefined}
+              onClick={() => { if (section.key !== key) setTab(key); }} style={{
+                padding: '8px 16px', borderRadius: '8px 8px 0 0', border: 'none', cursor: 'pointer',
+                fontWeight: 600, fontSize: 13,
+                backgroundColor: section.key === key ? colors.bgCard : 'transparent',
+                color: section.key === key ? colors.green : colors.textSecondary,
+                borderBottom: section.key === key ? `2px solid ${colors.green}` : '2px solid transparent',
+              }}>
               {label}
             </button>
           ))}
-        </div>
+        </nav>
       </div>
 
-      {/* Contenido */}
+      {section.views && (
+        <nav aria-label={section.key === 'caja' ? 'Vistas de caja' : 'Vistas de despachos'}
+          style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '7px 12px', borderBottom: `1px solid ${colors.border}` }}>
+          {section.views.map(({ key, label }) => (
+            <button key={key} type="button" aria-current={tab === key ? 'page' : undefined}
+              onClick={() => setTab(key)} style={{
+                ...ui.btn(colors, 'secondary'), padding: '5px 10px', fontSize: 12,
+                color: tab === key ? colors.green : colors.textSecondary,
+                borderColor: tab === key ? colors.green : colors.border,
+              }}>
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-        {tab === 'nuevo'     && <NuevoReparto colors={colors} />}
+        {tab === 'nuevo' && <NuevoReparto colors={colors} />}
         {tab === 'despachos' && <DespachosRepartos colors={colors} />}
         {tab === 'historial' && <HistorialRepartos colors={colors} />}
         {tab === 'returns' && <ReturnsPanel colors={colors} />}
-        {tab === 'gastos'    && <GastosRepartos colors={colors} />}
-        {tab === 'caja'      && <CajaRepartos colors={colors} onShowExpenses={() => setTab('gastos')} />}
+        {tab === 'gastos' && <GastosRepartos colors={colors} />}
+        {tab === 'caja' && <CajaRepartos colors={colors} onShowExpenses={() => setTab('gastos')} />}
       </div>
     </div>
   );
