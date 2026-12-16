@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useLayoutEffect, useId, useRef, useState } from 'react';
 import { LocationPinMap, readCoordinates, validPoint } from './LocationPinMap.jsx';
 
 const defaultColors = {
@@ -13,7 +13,7 @@ function PinDialog({ value, city, colors, onChange, onClose }) {
   const [coordinates, setCoordinates] = useState(() => validPoint(value?.lat, value?.lng)?.join(', ') || '');
   const point = readCoordinates(coordinates);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current;
     element.showModal();
     return () => element.close();

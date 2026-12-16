@@ -42,7 +42,7 @@ export function LocationPinMap({ point, onMove, disabled, colors, city }) {
     }
 
     instance.on('click', move);
-    const resize = new ResizeObserver(() => instance.invalidateSize({ pan: false }));
+    const resize = new ResizeObserver(() => instance.invalidateSize({ animate: false }));
     resize.observe(element.current);
     return () => {
       resize.disconnect();

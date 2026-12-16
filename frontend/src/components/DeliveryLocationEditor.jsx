@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useLayoutEffect, useId, useRef, useState } from 'react';
 import { LocationPinMap, readCoordinates, validPoint } from './LocationPinMap.jsx';
 import { AddressDetailFields, addressDetails } from './ClientAddressFields.jsx';
 import { api } from '../utils/api.js';
@@ -16,7 +16,7 @@ export function DeliveryLocationDialog({ order, routeId, colors, onSaved, onClos
   const titleId = useId();
   const input = { ...ui.input(colors), width: '100%', minWidth: 0, boxSizing: 'border-box' };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = dialog.current;
     element.showModal();
     return () => element.close();
