@@ -16,6 +16,11 @@ const isCashOrder = order => order.payment_method === 'efectivo';
 const reminderCount = order => Number(order.charge_request_count) || 0;
 const collectionLabels = { in_collection: 'En cobranza', proof_under_review: 'Comprobante en revisión' };
 const reminderStages = ['Pedir el comprobante', 'Preguntar si vio el mensaje anterior', 'Volver a pedir el comprobante por favor'];
+const dailyCollectionErrors = {
+  AI_NOTICE_INVALID: 'La IA no produjo un aviso válido',
+  EVOLUTION_UNAVAILABLE: 'Canal de WhatsApp no disponible',
+  ia_no_disponible: 'Redacción con IA no disponible',
+};
 const MAX_REMINDER_ORDERS = 100;
 const reminderReasons = {
   no_por_cobrar: 'El pedido ya no está habilitado para cobro.',
@@ -414,12 +419,22 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const displayedAccounts = view === 'accounts' ? accounts.map(account => ({
     ...account,
     orders: [...account.orders].sort(compareOrders),
-  })) : [];
+  })).sort((a, b) => {
+    if (!a.orders.length) return b.orders.length ? 1 : 0;
+    if (!b.orders.length) return -1;
+    return compareOrders(a.orders[0], b.orders[0]);
+  }) : [];
   const displayedOrders = view === 'accounts' ? [] : [...orders].sort(compareOrders);
   const groups = byDelivery ? groupByDeliveryRoute(displayedOrders) : view === 'dates' ? Object.entries(displayedOrders.reduce((result, order) => {
     (result[order.date] ||= []).push(order); return result;
   }, {})).map(([day, rows]) => ({ key: day, day, rows })) : [{ key: 'orders', rows: displayedOrders }];
-  if (view === 'dates' || byDelivery) groups.sort((a, b) => compareDates(a.day, b.day, dateDirection));
+  if (view === 'dates' || byDelivery) groups.sort((a, b) => {
+    if (orderSort === 'pending') {
+      const pendingGroup = Number(b.rows.some(hasPendingPayment)) - Number(a.rows.some(hasPendingPayment));
+      if (pendingGroup) return pendingGroup;
+    }
+    return compareDates(a.day, b.day, dateDirection);
+  });
   const views = [['accounts','Por cuentas'],['orders','Por pedidos'],['dates','Por fechas']];
   if (data?.delivery_routes_available) views.push(['routes','Por rutas']);
   const selectChargeable = rows => setSelectedKeys(new Set(rows.slice(0, MAX_REMINDER_ORDERS).map(orderKey)));
@@ -574,7 +589,16 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           <div className="payment-accounts__collection-counts">
             <span>{collection.customers} clientes y {collection.orders} pedidos elegibles</span>
             <span>{collection.queued} avisos en cola</span>
-            {collection.failed > 0 && <strong className="payment-accounts__collection-error">{collection.failed} con error</strong>}
+            {collection.failed > 0 && <details>
+              <summary className="payment-accounts__collection-error">{collection.failed} con error · Ver motivos</summary>
+              <ul>
+                {Object.entries(collection.errors || {}).length
+                  ? Object.entries(collection.errors).map(([reason, count]) => (
+                    <li key={reason}>{count} · {dailyCollectionErrors[reason.split(':')[0]] || `Error de preparación (${reason})`}</li>
+                  ))
+                  : <li>Esta ejecución no guardó el motivo.</li>}
+              </ul>
+            </details>}
           </div>
         </div>}
 
