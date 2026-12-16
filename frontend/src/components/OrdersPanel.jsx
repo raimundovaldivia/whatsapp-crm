@@ -1,3 +1,4 @@
+import { OrderBillingSelect, OrderBillingDetails, useBillingSelection } from './BillingProfiles.jsx';
 import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.jsx';
 import ReturnsPanel from './ReturnsPanel.jsx';
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -1941,6 +1942,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                 Despacho · ${deliveryFee.toLocaleString('es-CL')}
               </div>}
             </div>
+            <OrderBillingDetails profile={order.billing_snapshot} />
             <div>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
                 <div style={{ color: colors.textSecondary, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Envío</div>
@@ -2459,6 +2461,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
   }));
   const ready = items.every(item => item.name.trim() && String(item.price).trim() !== '' && Number(item.quantity) > 0);
   const pricing = useManualOrderPricing(pricingPhone, pricingItems, ready && (!warehouseSale || warehousePhoneValid), !warehouseSale);
+  const billing = useBillingSelection(!warehouseSale && /^[+\d\s().-]+$/.test(form.phone) && /^\d{9,15}$/.test(form.phone.replace(/\D/g, '')) ? form.phone : null);
 
   const handleSave = async () => {
     if (saving) return;
@@ -2482,7 +2485,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
     setSaving(true); setError('');
     try {
       await api.post('/orders', {
-        ...form, ...pricing.orderBody,
+        ...form, ...pricing.orderBody, billingProfileId: billing.id,
         ...(warehouseSale ? { saleType, paymentMethod, receiverId: Number(receiverId), warehouseNote } : {}),
       });
       onSaved(warehouseSale);
@@ -2545,6 +2548,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
             </div>
           </div>
 
+          <OrderBillingSelect selection={billing} />
           {warehouseSale ? (<>
             <div>
               <label htmlFor="new-order-payment-method" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Medio de pago *</label>
@@ -2651,7 +2655,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
           <button onClick={onClose} disabled={saving} style={{ padding: '8px 18px', borderRadius: '8px', border: `1px solid ${colors.border}`, background: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '13px' }}>
             Cancelar
           </button>
-          <button onClick={handleSave} disabled={saving || !pricing.quote || (warehouseSale
+          <button onClick={handleSave} disabled={saving || billing.loading || !pricing.quote || (warehouseSale
             && (!warehousePhoneValid || !paymentMethod || !receiverValid))}
             style={{ padding: '8px 20px', borderRadius: '8px', border: 'none', backgroundColor: colors.green, color: 'white', fontWeight: 700, fontSize: '13px', cursor: saving ? 'not-allowed' : 'pointer', opacity: saving ? 0.7 : 1 }}>
             {saving ? 'Guardando...' : warehouseSale ? 'Registrar venta en bodega' : 'Crear pedido'}
