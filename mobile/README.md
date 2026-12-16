@@ -191,3 +191,12 @@ La posición no se guarda ni se acumula para enviar después: al volver de otra 
 El APK 1.4.0 solo tiene permisos de ubicación en primer plano. Al abrir Maps, bloquear el teléfono o minimizar Despachos, el seguimiento se pausa; al regresar se reanuda. Mantenerlo en segundo plano requiere un APK con los permisos y servicio nativo correspondientes, no solo una actualización OTA.
 
 Prueba local: `node --test backend/test/mobile-driver-location.test.cjs` desde la raíz del repositorio. Usa GPS, reloj y transporte simulados; no demuestra recepción real desde un teléfono. Para publicar, exportar Android y comprobar los canales `preview` y `production` de EAS: desplegar la web/API no publica automáticamente la app.
+
+## Publicar Despachos para Android
+
+En [Workflows de Expo](https://expo.dev/accounts/raivaldivia/projects/whatsapp-crm-despachos/workflows), selecciona **Run workflow** y la rama `main` del repositorio conectado.
+
+- **Despachos · Publicar actualización rápida de Android** publica en el canal de actualizaciones `production`. Antes verifica que exista una compilación de tienda con la misma huella nativa. Las instalaciones compatibles buscan la actualización al abrir la app.
+- **Despachos · Enviar a pruebas internas de Google Play** genera un AAB con un código de versión administrado por Expo y lo envía al canal **Prueba interna**. Comprueba el envío en **Submissions** de Expo y confirma la versión en Google Play Console. Cuando cambie el código nativo, actualiza también la versión de ejecución en `app.config.js` antes de compilar.
+
+La firma de Android y la cuenta de servicio de Google Play se configuran en las credenciales del proyecto de Expo. Si se incorpora por primera vez el contador remoto de Expo, verifica que su último código de versión sea al menos el mayor que ya figura en Google Play.
