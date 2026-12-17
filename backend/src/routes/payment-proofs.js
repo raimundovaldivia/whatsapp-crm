@@ -38,7 +38,19 @@ router.get('/accounts', async (req, res) => {
   }
 });
 
-router.post('/accounts/installments', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
+const canReviewProofs = requireRole('owner', 'admin', 'supervisor');
+
+router.get('/accounts/installments/receivers', canReviewProofs, async (req, res) => {
+  try {
+    const users = await db.listOrgUsers(req.orgId);
+    res.json({ receivers: users.map(({ id, name, email }) => ({ id, name: name?.trim() || email })) });
+  } catch (err) {
+    console.error('[Payments/installments/receivers]', err.message);
+    res.status(500).json({ error: 'No se pudo cargar quién puede recibir abonos.' });
+  }
+});
+
+router.post('/accounts/installments', canReviewProofs, async (req, res) => {
   try {
     const result = await recordInstallment(db.getPool(), req.orgId, req.userId, req.body);
     res.json({ success: true, ...result });
@@ -47,8 +59,6 @@ router.post('/accounts/installments', requireRole('owner', 'admin', 'supervisor'
     res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo registrar el abono.' });
   }
 });
-
-const canReviewProofs = requireRole('owner', 'admin', 'supervisor');
 
 // La lectura es opcional: el formulario debe abrir aunque el proveedor tarde o falle.
 async function readChatVoucher(orgId, messageId, mediaId) {

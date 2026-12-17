@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { summarize, report, validDate } = require('../src/services/cash-register');
+const { recordInstallment, recordInstallmentInTransaction } = require('../src/services/order-installments');
 const { PGlite } = require('@electric-sql/pglite');
 const { load, handler, response, noop } = require('./helpers.cjs');
 const makeRoute = (id, key, method, amount, status = 'entregado') => ({
@@ -81,5 +82,55 @@ test('cash report scopes every source to the organization and counts expenses be
     assert.equal(result.byDriver.find(row => row.driverId === 10).deliveries, 0);
     assert.equal(result.expenses,50100,'all expenses, Chile date and tenant scoped');
     assert.equal(result.expenseCount,501);
+
+    await engine.exec(`
+      INSERT INTO users (id, organization_id, email, password_hash, name, role)
+      VALUES (30,1,'caja@fixture.invalid','test-only','Caja','admin');
+      INSERT INTO orders (id, organization_id, items, status, total_price, payment_method, payment_cash_amount,
+        payment_transfer_amount, customer_name, delivered_at)
+      VALUES (31,1,'[]','entregado',9000,'mixto',4000,5000,'Prueba','2026-10-06 12:00:00'),
+             (32,2,'[]','entregado',9000,'transferencia',0,9000,'Otra empresa','2026-10-06 12:00:00');
+      INSERT INTO shopify_orders (organization_id, shopify_order_id, shopify_name, customer_name, total_price,
+        financial_status, crm_status, payment_method, delivered_at)
+      VALUES (1,'100','#100','Cliente Shopify',6000,'pending','entregado','transferencia','2026-10-06 12:00:00');
+    `);
+    const mixedRoute = makeRoute(31, 31, 'mixto', 4000);
+    await engine.query(`INSERT INTO delivery_routes(organization_id,name,status,orders,stop_statuses,stop_payments,
+      stop_payment_amounts,stop_times,driver_user_id) VALUES(1,'Ruta','completed',$1,$2,$3,$4,$5,10)`,
+    [mixedRoute.orders, mixedRoute.stop_statuses, mixedRoute.stop_payments, mixedRoute.stop_payment_amounts, mixedRoute.stop_times]
+      .map(value => JSON.stringify(value)));
+
+    const pool = { connect: async () => ({ query: engine.query.bind(engine), release() {} }) };
+    const installment = { source: 'bot', id: 31, amount: 2000, method: 'efectivo',
+      receivedBy: 10, receivedOn: '2026-10-07', requestId: '83d49082-36e0-4906-90ad-634d9c557d77' };
+    await assert.rejects(recordInstallment(pool, 1, 30, { ...installment, receivedBy: 20 }), { status: 400 });
+    await assert.rejects(recordInstallment(pool, 1, 30, { ...installment, receivedOn: '2026-02-30' }), { status: 400 });
+    await assert.rejects(recordInstallment(pool, 1, 30, { ...installment, receivedOn: '9999-12-31' }), { status: 400 });
+    await assert.rejects(recordInstallment(pool, 1, 30, { ...installment, receivedBy: undefined }), { status: 400 });
+    assert.deepEqual(await recordInstallment(pool, 1, 30, installment), { balance: 3000, paid: false });
+    assert.deepEqual(await recordInstallment(pool, 1, 30, installment), { alreadyRecorded: true });
+    await assert.rejects(recordInstallment(pool, 1, 30, { ...installment, receivedOn: '2026-10-06' }), { status: 409 });
+    await assert.rejects(recordInstallment(pool, 1, 30, { ...installment, receivedBy: 30 }), { status: 409 });
+    const receipt = await engine.query("SELECT received_by, created_by FROM order_installments WHERE order_id='31'");
+    assert.deepEqual(receipt.rows, [{ received_by: 10, created_by: 30 }]);
+    await recordInstallmentInTransaction(engine, 1, 30, { ...installment, receivedBy: null, receivedOn: null,
+      method: 'transferencia', amount: 1000, requestId: '43d49082-36e0-4906-90ad-634d9c557d77' });
+    assert.deepEqual(await recordInstallment(pool, 1, 30, { ...installment, amount: 2000, method: 'transferencia',
+      requestId: '13d49082-36e0-4906-90ad-634d9c557d77' }), { balance: 0, paid: true });
+    await recordInstallment(pool, 2, 20, { ...installment, id: 32, receivedBy: 20 });
+    await recordInstallment(pool, 1, 30, { ...installment, source: 'shopify', id: '100', receivedBy: 30,
+      method: 'transferencia' });
+    await engine.exec("UPDATE users SET name='Ana actualizada' WHERE id=10");
+    const previousDay = await report(engine,1,'2026-10-06','2026-10-06');
+    assert.equal(previousDay.cash,18000);
+    assert.equal(previousDay.transferInstallments.length,0);
+    const paymentDay = await report(engine,1,'2026-10-07','2026-10-07');
+    assert.equal(paymentDay.cash,2000);
+    assert.equal(paymentDay.receipts.length,1);
+    assert.equal(paymentDay.receipts[0].driver,'Ana');
+    assert.equal(paymentDay.receipts[0].label,'#DR-31 · Abono');
+    assert.equal(paymentDay.byDriver.find(row => row.driverId === 10).expectedCash,2000);
+    assert.deepEqual(paymentDay.transferInstallments.map(({ label, amount }) => [label, amount]),
+      [['#100 · Abono', 2000], ['#DR-31 · Abono', 2000]]);
   } finally { await engine.close(); }
 });

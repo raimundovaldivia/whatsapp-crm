@@ -42,8 +42,8 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
       ['Efectivo esperado', expected], ['Efectivo contado', values.counted === '' ? 'Sin contar' : numbers.counted],
       ['Diferencia', values.counted === '' ? 'Sin contar' : difference],
       ['Entregas con pago por revisar', report.unresolved.length], [],
-      ['Resumen por repartidor'],
-      ['Repartidor', 'Despachos entregados', 'Despachos en efectivo', 'Ventas en bodega en efectivo', 'Efectivo cobrado', 'Gastos', 'Cambios/devoluciones', 'Efectivo esperado', 'Pagos por revisar'],
+      ['Resumen por responsable'],
+      ['Responsable', 'Despachos entregados', 'Despachos en efectivo', 'Ventas en bodega en efectivo', 'Efectivo cobrado', 'Gastos', 'Cambios/devoluciones', 'Efectivo esperado', 'Pagos por revisar'],
       ...(report.byDriver || []).map(row => [row.driver, row.deliveries, row.cashDeliveries, row.warehouseCashSales || 0, row.cash, row.expenses, row.adjustments || 0, row.expectedCash, row.unresolved]),
       [],
       ['Día', 'Efectivo cobrado', 'Gastos rendidos', 'Cambios/devoluciones', 'Diferencia antes de ajustes'],
@@ -77,7 +77,7 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
     {error && <p role="alert" style={{ color: colors.red }}>{error}</p>}
     {loading && <p>Cargando caja…</p>}
     {report && <>
-      <p style={{ color: colors.textSecondary, fontSize: 12 }}>Período del {range.from} al {range.to}. Incluye efectivo cobrado en despachos y ventas en bodega asignadas a un despachador.</p>
+      <p style={{ color: colors.textSecondary, fontSize: 12 }}>Período del {range.from} al {range.to}. Incluye efectivo cobrado en despachos, ventas en bodega y abonos registrados en Cobranza.</p>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 }}>
         {card('Efectivo cobrado', report.cash, colors.green)}
         {card(`Gastos rendidos (${report.expenseCount})`, report.expenses)}
@@ -88,10 +88,10 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
       {report.unresolved.length > 0 && <p role="status" style={{ color: colors.yellow }}>Saldo provisional: {report.unresolved.length} entrega(s) sin medio de pago o monto de efectivo definido. Revisa sus pagos en Despachos.</p>}
       {report.receipts.some(row => row.approximateDate) && <p style={{ color: colors.textSecondary, fontSize: 12 }}>Algunas entregas antiguas usan la fecha de cierre de la ruta porque no tienen hora de entrega registrada.</p>}
       <div style={{ ...box, marginTop: 14, overflowX: 'auto' }}>
-        <h4 style={{ margin: '0 0 4px' }}>Efectivo esperado por repartidor</h4>
-        <p style={{ color: colors.textSecondary, fontSize: 12, marginTop: 0 }}>Efectivo cobrado en despachos y bodega, más los ajustes y menos los gastos rendidos.</p>
-        {!(report.byDriver || []).length ? <p>No hay actividad de repartidores en este período.</p> : <table style={{ width: '100%', textAlign: 'right', borderCollapse: 'collapse', fontSize: 13 }}>
-          <thead><tr><th style={{ textAlign: 'left' }}>Repartidor</th><th>Despachos</th><th>Despachos en efectivo</th><th>Bodega en efectivo</th><th>Efectivo cobrado</th><th>Gastos</th><th>Ajustes</th><th>Debe tener</th><th>Por revisar</th></tr></thead>
+        <h4 style={{ margin: '0 0 4px' }}>Efectivo esperado por responsable</h4>
+        <p style={{ color: colors.textSecondary, fontSize: 12, marginTop: 0 }}>Efectivo cobrado en despachos, bodega y abonos, más los ajustes y menos los gastos rendidos.</p>
+        {!(report.byDriver || []).length ? <p>No hay movimientos de efectivo en este período.</p> : <table style={{ width: '100%', textAlign: 'right', borderCollapse: 'collapse', fontSize: 13 }}>
+          <thead><tr><th style={{ textAlign: 'left' }}>Responsable</th><th>Despachos</th><th>Despachos en efectivo</th><th>Bodega en efectivo</th><th>Efectivo cobrado</th><th>Gastos</th><th>Ajustes</th><th>Debe tener</th><th>Por revisar</th></tr></thead>
           <tbody>{report.byDriver.map(row => <tr key={row.key}>
             <td style={{ textAlign: 'left', padding: '11px 0', fontWeight: 700 }}>{row.driver}</td>
             <td>{row.deliveries}</td><td>{row.cashDeliveries}</td><td>{row.warehouseCashSales || 0}</td><td>{clp(row.cash)}</td><td>{clp(row.expenses)}</td><td>{clp(row.adjustments || 0)}</td>
@@ -123,6 +123,13 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
         {report.receipts.map(row => <div key={row.key} style={{ padding: '10px 0', borderBottom: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', gap: 12 }}><div>{row.customer} · {row.label}<div style={{ color: colors.textSecondary, fontSize: 12 }}>{row.day} · {row.driver}</div></div><strong>{clp(row.cash)}</strong></div>)}
         {report.unresolved.length > 0 && <p style={{ color: colors.yellow, fontSize: 12 }}>Por revisar: {report.unresolved.map(row => row.label).join(', ')}</p>}
       </div>
+      {!!report.transferInstallments?.length && <div style={{ ...box, marginTop: 14 }}>
+        <h4 style={{ marginTop: 0 }}>Abonos por transferencia ({report.transferInstallments.length})</h4>
+        {report.transferInstallments.map(row => <div key={row.key} style={{ padding: '10px 0', borderBottom: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+          <div>{row.customer} · {row.label}<div style={{ color: colors.textSecondary, fontSize: 12 }}>{row.day} · {row.driver}</div></div>
+          <strong>{clp(row.amount)}</strong>
+        </div>)}
+      </div>}
     </>}
   </div>;
 }

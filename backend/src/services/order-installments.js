@@ -1,3 +1,5 @@
+const { isValidISODate, todayISOChile } = require('./business-date');
+
 const ORDER_SOURCES = {
   bot: { table: 'orders', key: 'id', paid: "status = 'paid'" },
   shopify: { table: 'shopify_orders', key: 'shopify_order_id', paid: "financial_status = 'paid'" },
@@ -38,7 +40,7 @@ function failure(status, message) {
 }
 
 async function recordInstallmentInTransaction(client, orgId, userId, input = {}) {
-  const { source, id, amount, method, requestId } = input || {};
+  const { source, id, amount, method, requestId, receivedOn = null, receivedBy = null } = input || {};
   const orderId = typeof id === 'string' || Number.isSafeInteger(id) ? String(id) : '';
   if (!Object.hasOwn(ORDER_SOURCES, source) || !/^[1-9]\d{0,29}$/.test(orderId)
       || (source === 'bot' && Number(orderId) > 2147483647)
@@ -53,12 +55,14 @@ async function recordInstallmentInTransaction(client, orgId, userId, input = {})
   );
   if (!order) throw failure(404, 'Pedido no encontrado.');
   const { rows: [previous] } = await client.query(
-    `SELECT amount, method FROM order_installments
+    `SELECT amount, method, received_by, TO_CHAR(received_on, 'YYYY-MM-DD') AS received_on
+       FROM order_installments
       WHERE organization_id=$1 AND source=$2 AND order_id=$3 AND request_id=$4`,
     [orgId, source, orderId, requestId]
   );
   if (previous) {
-    if (Number(previous.amount) !== amount || previous.method !== method) {
+    if (Number(previous.amount) !== amount || previous.method !== method
+        || previous.received_on !== receivedOn || previous.received_by !== receivedBy) {
       throw failure(409, 'Este registro ya se utilizó con otros datos.');
     }
     return { alreadyRecorded: true };
@@ -90,10 +94,21 @@ async function recordInstallmentInTransaction(client, orgId, userId, input = {})
   const balance = transferAmount(order) - await installmentTotal(client, orgId, source, orderId);
   if (evidence.settled || balance <= 0) throw failure(409, 'El pedido ya está pagado.');
   if (amount > balance) throw failure(409, 'El abono supera el saldo pendiente. Actualiza la cuenta y revisa el monto.');
+  let receiverName = null;
+  if (receivedBy !== null) {
+    const { rows: [receiver] } = await client.query(
+      `SELECT COALESCE(NULLIF(BTRIM(name), ''), email) AS name FROM users
+       WHERE organization_id=$1 AND id=$2 AND merged_into_user_id IS NULL`,
+      [orgId, receivedBy]
+    );
+    if (!receiver) throw failure(400, 'Selecciona una persona de esta organización para recibir el abono.');
+    receiverName = receiver.name;
+  }
   await client.query(
-    `INSERT INTO order_installments (organization_id, source, order_id, request_id, amount, method, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-    [orgId, source, orderId, requestId, amount, method, userId ?? null]
+    `INSERT INTO order_installments
+       (organization_id, source, order_id, request_id, amount, method, created_by, received_on, received_by, received_by_name)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [orgId, source, orderId, requestId, amount, method, userId ?? null, receivedOn, receivedBy, receiverName]
   );
   if (amount === balance) {
     await client.query(
@@ -107,6 +122,13 @@ async function recordInstallmentInTransaction(client, orgId, userId, input = {})
 }
 
 async function recordInstallment(pool, orgId, userId, input) {
+  const { receivedOn, receivedBy } = input || {};
+  if (typeof receivedOn !== 'string' || !isValidISODate(receivedOn) || receivedOn > todayISOChile()) {
+    throw failure(400, 'Ingresa una fecha de recepción válida que no sea futura.');
+  }
+  if (!Number.isSafeInteger(receivedBy) || receivedBy < 1 || receivedBy > 2147483647) {
+    throw failure(400, 'Selecciona quién recibió el abono.');
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');

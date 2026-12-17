@@ -57,7 +57,13 @@ async function ensureOrderInstallments(client) {
       created_by integer,
       created_at timestamptz NOT NULL DEFAULT NOW(),
       UNIQUE (organization_id, source, order_id, request_id)
-    )
+    );
+    ALTER TABLE order_installments
+      ADD COLUMN IF NOT EXISTS received_on date,
+      ADD COLUMN IF NOT EXISTS received_by integer,
+      ADD COLUMN IF NOT EXISTS received_by_name text;
+    CREATE INDEX IF NOT EXISTS idx_order_installments_cash_period
+      ON order_installments (organization_id, received_on) WHERE received_on IS NOT NULL;
   `);
 }
 

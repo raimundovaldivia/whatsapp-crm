@@ -157,8 +157,9 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
     pool.query("SELECT value FROM settings WHERE organization_id=$1 AND key='daily_collection_latest_report'", [orgId]),
     includeDeliveryRoutes ? getDeliveredRoutes(pool, orgId) : null,
     pool.query(
-      `SELECT id, source, order_id, amount, method, created_at
-           FROM order_installments WHERE organization_id=$1 ORDER BY created_at, id`, [orgId]
+      `SELECT id, source, order_id, amount, method, received_by_name,
+                COALESCE((received_on + TIME '12:00') AT TIME ZONE 'America/Santiago', created_at) AS payment_at
+           FROM order_installments WHERE organization_id=$1 ORDER BY payment_at, id`, [orgId]
     ),
     pool.query(
       `SELECT proof_id, order_id, customer_phone, customer_name, amount, created_at
@@ -186,7 +187,10 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
   for (const row of installmentsResult.rows) {
     const key = `${row.source}:${row.order_id}`;
     if (!installmentsByOrder.has(key)) installmentsByOrder.set(key, []);
-    installmentsByOrder.get(key).push({ id: row.id, amount: Number(row.amount), method: row.method, date: asDate(row.created_at) });
+    installmentsByOrder.get(key).push({
+      id: row.id, amount: Number(row.amount), method: row.method,
+      date: asDate(row.payment_at), received_by_name: row.received_by_name,
+    });
   }
 
   const accounts = new Map();
