@@ -639,7 +639,7 @@ export default function ClientesPanel({ onOpenConversation, showEggRepurchase = 
                               💰 Precios
                             </button>
                           )}
-                          {c.phone && (
+                          {c.phone && c.clientType === 'empresa' && (
                             <button type="button" onClick={e => { e.stopPropagation(); setBillingContact(c); }}
                               style={{ background: colors.bgHover, color: colors.textPrimary, border: 0,
                                 borderRadius: 7, padding: '5px 9px', fontSize: 11, cursor: 'pointer' }}>Facturación</button>
