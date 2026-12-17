@@ -37,6 +37,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === './scheduled-orders') return load('src/services/scheduled-orders.js', { ...deps, '@anthropic-ai/sdk': class { constructor() { this.messages = { create: async () => { throw new Error('AI not mocked'); } }; } } }, extra);
       if (name === './response-guardrail') return load('src/services/response-guardrail.js', deps, extra);
       if (name === './broadcast-purchases' || name === '../services/broadcast-purchases') return require(path.join(root, 'src/services/broadcast-purchases.js'));
+      if (name === '../services/broadcast-resume') return require(path.join(root, 'src/services/broadcast-resume.js'));
       if (name === './broadcast-send-window') return require(path.join(root, 'src/services/broadcast-send-window.js'));
       if (name === './broadcast-evolution-disconnect' || name === '../services/broadcast-evolution-disconnect') {
         return require(path.join(root, 'src/services/broadcast-evolution-disconnect.js'));
