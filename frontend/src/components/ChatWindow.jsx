@@ -405,7 +405,6 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [showBillingProfiles, setShowBillingProfiles] = useState(false);
   const [showContactPrices, setShowContactPrices] = useState(false);
   const [showOrderModal, setShowOrderModal]   = useState(false);
-  const billing = useBillingSelection(showOrderModal && canPrepareOrders ? conversation.phone_number : null);
   const [editingOrderProduct, setEditingOrderProduct] = useState(null);
   const [products, setProducts]               = useState([]);
   const [productsLoading, setProductsLoading] = useState(false);
@@ -481,6 +480,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [clientType, setClientType] = useState(conversation.client_type || 'personal');
   const [togglingEmpresa, setTogglingEmpresa] = useState(false);
   const isEmpresa  = clientType === 'empresa';
+  const billing = useBillingSelection(showOrderModal && canPrepareOrders && isEmpresa ? conversation.phone_number : null);
   const showPromotionAction = canManagePromotionalPricing && !isEmpresa && conversation.phone_number
     && (conversation.source_channel || 'whatsapp') === 'whatsapp';
   const [optOut, setOptOut] = useState(!!conversation.opt_out);
@@ -1491,7 +1491,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             <CircleDollarSign size={13} />
             {!isMobile && 'Pago'}
           </button>
-          {conversation.phone_number && canPrepareOrders && !isMobile && (
+          {conversation.phone_number && canPrepareOrders && isEmpresa && !isMobile && (
             <button type="button" onClick={() => setShowBillingProfiles(true)}
               style={{ background: 'transparent', border: `1px solid ${colors.borderStrong}`, borderRadius: 6,
                 padding: '5px 8px', color: colors.green, fontSize: 11, cursor: 'pointer' }}>Facturación</button>
@@ -1684,7 +1684,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 }}>
                   <MobileHeaderAction icon={<ShoppingCart size={17} />} label="Crear pedido" colors={colors}
                     onClick={() => { setMobileActionsOpen(false); openOrderModal(); }} />
-                  {conversation.phone_number && canPrepareOrders && (
+                  {conversation.phone_number && canPrepareOrders && isEmpresa && (
                     <MobileHeaderAction icon={<FileText size={17} />} label="Facturación" colors={colors}
                       onClick={() => { setMobileActionsOpen(false); setShowBillingProfiles(true); }} />
                   )}
@@ -2396,7 +2396,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       )}
 
       {/* Modal de templates */}
-      {showBillingProfiles && <BillingProfilesModal key={conversation.phone_number}
+      {showBillingProfiles && isEmpresa && <BillingProfilesModal key={conversation.phone_number}
         contact={{ phone: conversation.phone_number, name: displayContactName }} colors={colors}
         onClose={() => setShowBillingProfiles(false)} />}
 
