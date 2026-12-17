@@ -2123,18 +2123,9 @@ router.post('/campaigns/:id/start', async (req, res) => {
       [campaign.id, req.orgId]);
     if (existing.rows.length) throw Object.assign(new Error('La campaña ya comenzó; crea una nueva con los pendientes'), { status: 409 });
 
-    const busy = new Set();
-    if (!locked.test_mode) {
-      // Lock before reading, so concurrent launches from two tabs cannot queue the same phone.
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`broadcast-queue:${req.orgId}`]);
-      const { rows } = await client.query(`SELECT DISTINCT j.item->>'phone' AS phone
-        FROM broadcast_jobs j
-        JOIN broadcast_campaigns c ON c.id = j.campaign_id AND c.organization_id = j.organization_id
-        WHERE j.organization_id = $1 AND j.campaign_id <> $2 AND j.state IN ('pending', 'processing')
-          AND c.server_managed AND NOT c.test_mode AND c.status <> 'completed'
-          AND j.item->>'phone' = ANY($3::text[])`, [req.orgId, campaign.id, [...phones]]);
-      for (const row of rows) busy.add(row.phone);
-    }
+    const busy = locked.test_mode
+      ? new Set()
+      : await require('../services/broadcast-resume').reserveCampaignPhones(client, req.orgId, campaign.id, [...phones]);
     const excludedWeekly = new Set();
     if (!locked.test_mode && locked.pacing_settings?.weeklyLeadsOnly) {
       const { weeklyCampaignLeadPhones } = require('../services/broadcast-weekly-coverage');
