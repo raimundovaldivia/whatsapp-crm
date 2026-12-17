@@ -63,11 +63,31 @@ function balance(order) {
   return paid(order) ? 0 : Math.max(0, transferAmount(order) - Number(order.installments));
 }
 
-async function getContext(pool, orgId, messageId) {
+async function suggestVoucherFields(proof, readVoucher) {
+  const fields = { amount: proof?.extracted_amount ?? null, reference: proof?.extracted_reference || null };
+  const locked = proof?.bank_movement_id || ['verified', 'rejected'].includes(proof?.status);
+  if (!readVoucher || locked || (fields.amount !== null && fields.reference)) return fields;
+
+  const analysis = await readVoucher();
+  if (!analysis?.is_payment_proof || (analysis.currency && analysis.currency.toUpperCase() !== 'CLP')) return fields;
+
+  const { amount, reference } = analysis;
+  if (fields.amount === null && Number.isInteger(amount) && amount > 0 && amount <= 2147483647) {
+    fields.amount = amount;
+  }
+  if (!fields.reference && typeof reference === 'string' && reference.length <= 120
+    && reference.replace(/[^A-Za-z0-9]/g, '').length >= 4) {
+    fields.reference = reference;
+  }
+  return fields;
+}
+
+async function getContext(pool, orgId, messageId, readVoucher) {
   const image = await getImage(pool, orgId, messageId);
   const [proof, orders] = await Promise.all([getProof(pool, orgId, image), getOrders(pool, orgId, image)]);
   return {
     proof,
+    suggestedFields: await suggestVoucherFields(proof, readVoucher && (() => readVoucher(image.media_id))),
     orders: orders.map(order => ({
       id: order.id, date: order.created_at, total: Number(order.total_price),
       balance: balance(order), paid: paid(order), proofCount: Number(order.proof_count),
