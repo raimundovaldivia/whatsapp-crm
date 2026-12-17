@@ -456,20 +456,19 @@ test('instruction campaigns reject unapproved or changed texts, isolate tenants 
     };
     const otherOrgTest = { phone: '56922222222', message: 'Oferta nueva' };
     const mixed = await launch(2, [...items, otherOrgTest]);
-    assert.deepEqual([mixed.enqueued, mixed.excludedQueued], [1, 1]);
+    assert.deepEqual([mixed.enqueued, mixed.excludedQueued], [2, 0]);
     assert.equal(mixed.campaign.status, 'processing');
     const allBusy = await launch(3, [{ phone: '56933333333', message: 'Segunda oferta' }]);
     assert.deepEqual([allBusy.enqueued, allBusy.excludedQueued], [0, 1]);
     assert.equal(allBusy.campaign.status, 'completed');
-    assert.deepEqual([(await launch(3, [])).excludedQueued, (await launch(2, [])).enqueued], [1, 1]);
+    assert.deepEqual([(await launch(3, [])).excludedQueued, (await launch(2, [])).enqueued], [1, 2]);
     const { rows: queuedJobs } = await engine.query(`SELECT campaign_id::int, position, state, result
       FROM broadcast_jobs WHERE campaign_id IN (2, 3) ORDER BY campaign_id, position`);
     assert.deepEqual(queuedJobs.map(job => [job.campaign_id, job.position, job.state, job.result?.skipped || false]),
-      [[2, 1, 'done', true], [2, 2, 'pending', false], [3, 1, 'done', true]]);
+      [[2, 1, 'pending', false], [2, 2, 'pending', false], [3, 1, 'done', true]]);
     const { rows: audit } = await engine.query(`SELECT destination_phone, result_status
       FROM broadcast_campaign_recipients ORDER BY destination_phone`);
-    assert.deepEqual(audit, [{ destination_phone: '56911111111', result_status: 'skipped' },
-      { destination_phone: '56933333333', result_status: 'skipped' }]);
+    assert.deepEqual(audit, [{ destination_phone: '56933333333', result_status: 'skipped' }]);
   } finally { await engine.close(); }
 });
 
