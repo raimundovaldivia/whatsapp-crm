@@ -1,5 +1,19 @@
 const conflict = message => Object.assign(new Error(message), { status: 409 });
 
+// Launch and resume serialize reservations within the same organization. A
+// stopped queue releases pending jobs but keeps any provider call in flight reserved.
+async function reserveCampaignPhones(client, orgId, campaignId, phones) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`broadcast-queue:${orgId}`]);
+  const { rows } = await client.query(`SELECT DISTINCT j.item->>'phone' AS phone
+    FROM broadcast_jobs j
+    JOIN broadcast_campaigns c ON c.id = j.campaign_id AND c.organization_id = j.organization_id
+    WHERE j.organization_id = $1 AND j.campaign_id <> $2
+      AND c.server_managed AND NOT c.test_mode
+      AND (j.state = 'processing' OR (j.state = 'pending' AND c.status = 'processing'))
+      AND j.item->>'phone' = ANY($3::text[])`, [orgId, campaignId, phones]);
+  return new Set(rows.map(row => row.phone));
+}
+
 // Resume the durable queue; never rebuild recipients from today's audience filters.
 // Lock the same campaign row as the worker so simultaneous clicks cannot reset work.
 async function resumeCampaign({ pool, orgId, campaignId, excludeOrdersThisWeek = true, resolveSender }) {
@@ -46,6 +60,7 @@ async function resumeCampaign({ pool, orgId, campaignId, excludeOrdersThisWeek =
     }
     const counts = (await client.query(`SELECT
       COUNT(*) FILTER (WHERE state = 'pending')::int AS pending,
+      array_agg(DISTINCT item->>'phone') FILTER (WHERE state = 'pending') AS pending_phones,
       COUNT(*) FILTER (WHERE state = 'processing')::int AS processing,
       COUNT(*) FILTER (WHERE state = 'unknown')::int AS unknown,
       COUNT(*) FILTER (WHERE state = 'pending' AND COALESCE(item->>'templateName', '') = '')::int AS missing_template
@@ -57,6 +72,12 @@ async function resumeCampaign({ pool, orgId, campaignId, excludeOrdersThisWeek =
       throw conflict('La cola antigua de Kapso no conserva la plantilla y sus variables. Prepara un nuevo envío con los pendientes.');
     }
     await resolveSender(orgId, campaign.sending_provider, campaign.sending_channel_id);
+    if (!campaign.test_mode) {
+      const busy = await reserveCampaignPhones(client, orgId, campaignId, counts.pending_phones);
+      if (busy.size) {
+        throw conflict(`${busy.size} destinatarios tienen un envío en curso en otra campaña. Espera a que termine o exclúyelos antes de reanudar.`);
+      }
+    }
     const updated = (await client.query(`UPDATE broadcast_campaigns
       SET status = 'processing', completed_at = NULL,
           pacing_settings = COALESCE(pacing_settings, '{}'::jsonb) || $3::jsonb
@@ -98,4 +119,4 @@ async function hasOrderThisWeek(pool, orgId, phone) {
   return rows[0]?.ordered === true;
 }
 
-module.exports = { resumeCampaign, hasOrderThisWeek };
+module.exports = { resumeCampaign, reserveCampaignPhones, hasOrderThisWeek };
