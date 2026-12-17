@@ -7,7 +7,7 @@ import { orderDay, orderPanelTotals } from '../utils/order-panel-totals.js';
 import {
   ShoppingBag, RefreshCw, ExternalLink, Send, RotateCcw,
   CheckCircle, Clock, XCircle, Package, DollarSign, Store, Calendar, Download,
-  Plus, Trash2, X, MessageSquare, CalendarClock, BanIcon, Truck,
+  Plus, Trash2, X, MessageSquare, CalendarClock, BanIcon, Truck, ChevronDown, Pencil,
 } from 'lucide-react';
 
 import { ordersAPI, api, conversationsAPI } from '../utils/api.js';
@@ -22,6 +22,8 @@ import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
 import { alertOrderEditNotification } from '../utils/order-edit-notification.js';
 import { crmOrderLabel } from '../utils/order-reference.js';
+import { historicalItems, repeatOrderProducts } from '../utils/repeat-order-products.mjs';
+import './OrdersPanel.css';
 
 const MAX_DELIVERY_FOLLOW_UP_ORDERS = 20;
 const DELIVERY_FOLLOW_UP_ERRORS = {
@@ -158,7 +160,15 @@ function getShopifyFulfillmentStyle(status, colors) {
 // ─── Componente principal ─────────────────────────────────────────
 export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false, chatMessages, onSendChatReply }) {
   const [returnOrder,setReturnOrder]=useState(null);
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
+  const orderCardTheme = {
+    '--order-panel': colors.bgPanel, '--order-sub': colors.bgSub, '--order-hover': colors.bgHover,
+    '--order-border': colors.border, '--order-border-strong': colors.borderStrong,
+    '--order-text': colors.textPrimary, '--order-muted': colors.textSecondary,
+    '--order-accent': colors.green, '--order-danger': colors.red,
+    '--order-repeat-bg': colors.bgAccent, '--order-repeat-text': isDark ? colors.teal : '#075b47',
+    colorScheme: isDark ? 'dark' : 'light',
+  };
   const [botOrders,        setBotOrders]        = useState([]);
   const [shopifyOrders,    setShopifyOrders]    = useState([]);
   const [scheduledOrders,  setScheduledOrders]  = useState([]);
@@ -185,7 +195,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const [chargeTo,       setChargeTo]       = useState('');
 
   // Nuevo pedido manual
-  const [showNewOrder,   setShowNewOrder]  = useState(false);
+  const [newOrder, setNewOrder] = useState(null);
 
   // Selección masiva
   const [selected,       setSelected]      = useState(new Set()); // Set de _key
@@ -776,7 +786,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
           ))}
         </div>
         <div style={{ flex: 1 }} />
-        {!paymentsMode && <button onClick={() => setShowNewOrder(true)}
+        {!paymentsMode && <button onClick={() => setNewOrder({})}
           style={{ display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: colors.green, color: 'white', padding: '6px 14px', borderRadius: '8px', fontSize: '12px', fontWeight: 600, border: 'none', cursor: 'pointer' }}>
           <Plus size={13} /> Nuevo pedido
         </button>}
@@ -1435,7 +1445,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
           <>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {paginated.map(order => (
-                <div key={order._key}>
+                <div key={order._key} style={orderCardTheme}>
                 {order.source === 'bot'
                   ? <BotOrderCard key={order._key} order={order.raw}
                       onStatusChange={handleStatusChange}
@@ -1448,42 +1458,46 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
                       selected={selected.has(order._key)}
                       onToggleSelect={() => toggleSelect(order._key)}
                       onItemsUpdated={load}
+                      onRepeat={paymentsMode ? undefined : () => setNewOrder({ repeatFrom: order })}
                     />
                   : <ShopifyOrderCard key={order._key} order={order}
                       selected={selected.has(order._key)}
                       onToggleSelect={() => toggleSelect(order._key)}
                       onAddressUpdated={load}
                       onDispatch={handleDispatch}
+                      onRepeat={paymentsMode ? undefined : () => setNewOrder({ repeatFrom: order })}
                     />}
-                  {deliveryZones.length > 0 && !order.raw.warehouse_sale && (
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: 8, fontSize: 12 }}>
-                      Zona de despacho
-                      <select
-                        aria-label={`Zona de despacho del pedido ${order.orderName || order.shopifyName || order.rawId}`}
-                        value={order.raw.delivery_zone_override || ''}
-                        disabled={savingZone}
-                        onChange={event => saveDeliveryZone(order, event.target.value)}
-                      >
-                        <option value="">
-                          {order.raw.delivery_zone_override ? 'Usar zona de la dirección' : order.raw.delivery_zone?.name || 'Sin zona'}
-                        </option>
-                        {deliveryZones.map(({ name, sectors }) => (
-                          <optgroup key={name} label={name}>
-                            {sectors.map(sector => <option key={sector.id} value={sector.id}>{sector.name}</option>)}
-                          </optgroup>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                  <button onClick={()=>setReturnOrder(order)} style={{background:'none',border:0,color:colors.textSecondary,cursor:'pointer',padding:8}}>↩ Registrar devolución o cambio</button>
-                  {(order.raw.delivery_follow_up?.repeated || order.raw.delivery_follow_up?.pending) && (
-                    <span style={{ color: colors.warning, fontSize: 12, marginLeft: 8 }}>
-                      {[
-                        order.raw.delivery_follow_up.repeated && `${order.raw.dispatch_count} salidas a reparto`,
-                        order.raw.delivery_follow_up.pending && 'Entrega pendiente',
-                      ].filter(Boolean).join(' · ')}
-                    </span>
-                  )}
+                  <div className="order-row__extras">
+                    {deliveryZones.length > 0 && !order.raw.warehouse_sale && (
+                      <label>
+                        Zona de despacho
+                        <select
+                          aria-label={`Zona de despacho del pedido ${order.orderName || order.shopifyName || order.rawId}`}
+                          value={order.raw.delivery_zone_override || ''}
+                          disabled={savingZone}
+                          onChange={event => saveDeliveryZone(order, event.target.value)}
+                        >
+                          <option value="">
+                            {order.raw.delivery_zone_override ? 'Usar zona de la dirección' : order.raw.delivery_zone?.name || 'Sin zona'}
+                          </option>
+                          {deliveryZones.map(({ name, sectors }) => (
+                            <optgroup key={name} label={name}>
+                              {sectors.map(sector => <option key={sector.id} value={sector.id}>{sector.name}</option>)}
+                            </optgroup>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <button type="button" onClick={() => setReturnOrder(order)}>Registrar devolución o cambio</button>
+                    {(order.raw.delivery_follow_up?.repeated || order.raw.delivery_follow_up?.pending) && (
+                      <span style={{ color: colors.warning }}>
+                        {[
+                          order.raw.delivery_follow_up.repeated && `${order.raw.dispatch_count} salidas a reparto`,
+                          order.raw.delivery_follow_up.pending && 'Entrega pendiente',
+                        ].filter(Boolean).join(' · ')}
+                      </span>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -1513,11 +1527,12 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
 
       {toast && <Toast toast={toast} />}
 
-      {showNewOrder && (
+      {newOrder && (
         <NewOrderModal
           colors={colors}
-          onClose={() => setShowNewOrder(false)}
-          onSaved={warehouseSale => { setShowNewOrder(false); load(); showToast(warehouseSale ? 'Venta en bodega registrada' : 'Pedido creado'); }}
+          repeatFrom={newOrder.repeatFrom}
+          onClose={() => setNewOrder(null)}
+          onSaved={warehouseSale => { setNewOrder(null); load(); showToast(warehouseSale ? 'Venta en bodega registrada' : 'Pedido creado'); }}
         />
       )}
 
@@ -1642,17 +1657,14 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
 }
 
 // ─── Checkbox reutilizable ────────────────────────────────────────
-function SelectBox({ checked, onChange, colors }) {
-  return (
-    <div onClick={e => { e.stopPropagation(); onChange(); }}
-      style={{ width: 16, height: 16, borderRadius: 4, border: `2px solid ${checked ? colors.green : colors.border}`, backgroundColor: checked ? colors.green : 'transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, cursor: 'pointer', transition: 'all .15s' }}>
-      {checked && <span style={{ color: 'white', fontSize: 10, fontWeight: 700, lineHeight: 1 }}>✓</span>}
-    </div>
-  );
+function SelectBox({ checked, onChange, colors, label = 'Seleccionar pedido' }) {
+  return <input type="checkbox" aria-label={label} checked={checked} onChange={onChange}
+    onClick={event => event.stopPropagation()}
+    style={{ width: 16, height: 16, accentColor: colors.green, flexShrink: 0, cursor: 'pointer' }} />;
 }
 
 // ─── Card pedido Bot ──────────────────────────────────────────────
-function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated }) {
+function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated, onRepeat }) {
   const { colors } = useTheme();
   const [expanded,   setExpanded]   = useState(false);
   const [editMode,   setEditMode]   = useState(false);
@@ -1773,88 +1785,56 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
   const balance = paidEdit ? editTotal - Number(paidAmount) : 0;
   const canSave = !paidEdit || (editTotal > 0 && paidAmount !== '' && balance === 0);
 
+  const orderLabel = crmOrderLabel(order.id);
+  const [deliveryYear, deliveryMonth, deliveryDay] = String(order.delivery_date || '').slice(0, 10).split('-');
+  const scheduled = deliveryYear && !order.delivered_at && order.status !== 'entregado';
+  const productSummary = items.map(item => `${item.name || item.title || item.product_name || '?'} ×${item.quantity}`).join(', ');
+
   return (
-    <div style={{ backgroundColor: colors.bgPanel, borderRadius: '12px', border: `2px solid ${selected ? colors.green : colors.border}`, overflow: 'hidden', transition: 'border-color .15s' }}
-      onMouseEnter={e => { if (!selected) e.currentTarget.style.borderColor = colors.borderStrong; }}
-      onMouseLeave={e => { if (!selected) e.currentTarget.style.borderColor = colors.border; }}>
-
-      <div onClick={() => setExpanded(!expanded)} style={{ padding: '13px 18px', display: 'flex', alignItems: 'center', gap: '12px', cursor: 'pointer' }}>
-        <SelectBox checked={!!selected} onChange={onToggleSelect} colors={colors} />
-
-        {/* Identificador visible del pedido CRM. */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', borderRadius: '6px', backgroundColor: '#0d1f0d', border: '1px solid #1a3d1a', fontSize: '11px', fontWeight: 600, color: colors.green, flexShrink: 0 }}>
-          <Package size={10} /> {crmOrderLabel(order.id)}
-        </div>
-
-        {/* Badge estado */}
-        <div style={{ backgroundColor: status.bg, color: status.color, borderRadius: '20px', padding: '3px 10px', fontSize: '11px', fontWeight: 500, border: `1px solid ${status.color}33`, flexShrink: 0 }}>
-          {status.label}
-        </div>
-
-        {/* Badge: modificado/vendido en reparto */}
-        {(order.raw?.delivery_modified || order.delivery_modified) && (
-          <div style={{ backgroundColor: '#2a1a3d', color: colors.purpleSofter, borderRadius: '20px', padding: '3px 10px', fontSize: '11px', fontWeight: 600, border: '1px solid #8b5cf655', flexShrink: 0 }}>
-            🛒 Modificado en reparto
-          </div>
-        )}
-        {/* Badge: el cliente cambió su pedido desde WhatsApp (modify_order del bot) */}
-        {(order.raw?.customer_modified || order.customer_modified) && (
-          <div style={{ backgroundColor: '#1a2a3d', color: '#93c5fd', borderRadius: '20px', padding: '3px 10px', fontSize: '11px', fontWeight: 600, border: '1px solid #3b82f655', flexShrink: 0 }}>
-            ✏️ Modificado por el cliente
-          </div>
-        )}
-        {/* Badge: el cliente pidió que se le entregue otro día */}
-        {order.delivery_date && !order.delivered_at && order.status !== 'entregado' && (() => {
-          const iso = String(order.delivery_date).slice(0, 10);
-          const [y, m, d] = iso.split('-');
-          return (
-            <div title={order.delivery_note || ''} style={{ backgroundColor: '#251a3d', color: colors.purpleSofter, borderRadius: '20px', padding: '3px 10px', fontSize: '11px', fontWeight: 600, border: '1px solid ' + colors.purpleSoft + '55', flexShrink: 0 }}>
-              📅 Entregar el {d}/{m}
-            </div>
-          );
-        })()}
-
-        {/* Badge financiero — Pendiente para draft/sent */}
-        {(order.status === 'draft' || order.status === 'sent') && (
-          <div style={{ backgroundColor: '#2e2100', color: colors.yellow, borderRadius: '20px', padding: '3px 10px', fontSize: '11px', fontWeight: 500, border: `1px solid ${colors.yellow}33`, flexShrink: 0 }}>
-            Pendiente
-          </div>
-        )}
-
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ color: colors.textPrimary, fontSize: '14px', fontWeight: 500 }}>
-            {warehouseWithoutName ? (paymentReceiver ? `${paymentReceiver} (despachador)` : 'Cliente sin identificar') : customerName}
-          </div>
-          {warehouseWithoutName && paymentReceiver && <div style={{ color: colors.textSecondary, fontSize: '12px', marginTop: '2px' }}>Cliente sin identificar</div>}
-          <div style={{ color: colors.textSecondary, fontSize: '12px', marginTop: '1px' }}>{order.customer_phone || order.phone_number || '—'} · {formatDateTime(order.created_at)}</div>
-          {order.warehouse_sale && <div style={{ color: colors.teal, fontSize: '12px', marginTop: '3px' }}>
-            {[order.status === 'paid' ? 'Entregado en bodega' : 'Venta en bodega',
-              DISPATCH_PAYMENT_LABELS[order.payment_method]].filter(Boolean).join(' · ')}
-            {paymentReceiver && !warehouseWithoutName && <div>Recibió el pago: {paymentReceiver}</div>}
-            {order.warehouse_note && !expanded && <div style={{ color: colors.textSecondary }}>Con nota interna</div>}
-          </div>}
-        </div>
-
-        <div style={{ color: colors.textSecondary, fontSize: '12px', textAlign: 'right', flexShrink: 0, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {items.map(i => `${i.name || i.title || i.product_name || '?'} ×${i.quantity}`).join(', ') || '—'}
-        </div>
-
-        <div style={{ color: colors.green, fontSize: '15px', fontWeight: 700, flexShrink: 0, minWidth: '80px', textAlign: 'right' }}>
-          {order.total_price ? `$${Number(order.total_price).toLocaleString('es-CL')}` : '—'}
-        </div>
-
-        <div style={{ color: colors.textSecondary, fontSize: '11px' }}>{expanded ? '▲' : '▼'}</div>
-      </div>
+    <article className={`order-card${selected ? ' is-selected' : ''}`}>
+      <header className="order-card__header">
+        <SelectBox checked={!!selected} onChange={onToggleSelect} colors={colors} label={`Seleccionar ${orderLabel}`} />
+        <button type="button" className="order-card__toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          <span className="order-card__identity">
+            <span className="order-card__customer">
+              {warehouseWithoutName && paymentReceiver ? `${paymentReceiver} (despachador)` : customerName || 'Cliente sin identificar'}
+            </span>
+            {warehouseWithoutName && paymentReceiver && <span className="order-card__meta">Cliente sin identificar</span>}
+            <span className="order-card__badges">
+              <span className="order-card__badge"><Package size={11} /> {orderLabel}</span>
+              <span className="order-card__badge" style={{ color: status.color, background: status.bg }}>{status.label}</span>
+              {scheduled && <span className="order-card__badge" title={order.delivery_note || undefined}>
+                <Calendar size={11} /> Entregar el {deliveryDay}/{deliveryMonth}
+              </span>}
+              {['draft', 'sent'].includes(order.status) && (
+                <span className="order-card__badge" style={{ color: colors.yellow, background: '#2e2100' }}>Pendiente</span>
+              )}
+              {(order.raw?.delivery_modified || order.delivery_modified) && <span className="order-card__badge">Modificado en reparto</span>}
+              {(order.raw?.customer_modified || order.customer_modified) && <span className="order-card__badge">Modificado por el cliente</span>}
+            </span>
+            <span className="order-card__meta">{order.customer_phone || order.phone_number || '—'} · {formatDateTime(order.created_at)}</span>
+            {order.warehouse_sale && <span className="order-card__meta">
+              {[order.status === 'paid' ? 'Entregado en bodega' : 'Venta en bodega',
+                DISPATCH_PAYMENT_LABELS[order.payment_method],
+                paymentReceiver && !warehouseWithoutName && `Recibió el pago: ${paymentReceiver}`,
+                order.warehouse_note && !expanded && 'Con nota interna'].filter(Boolean).join(' · ')}
+            </span>}
+          </span>
+          <span className="order-card__summary" title={productSummary}>{productSummary || '—'}</span>
+          <span className="order-card__total">{order.total_price == null ? '—' : `$${Number(order.total_price).toLocaleString('es-CL')}`}</span>
+          <ChevronDown size={16} aria-hidden="true" className="order-card__chevron" />
+        </button>
+      </header>
 
       {expanded && (
-        <div style={{ borderTop: `1px solid ${colors.border}`, padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                <div style={{ color: colors.textSecondary, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Productos</div>
+        <div className="order-card__body">
+          <div className="order-card__details">
+            <section className="order-card__section">
+              <div className="order-card__section-header">
+                <h3>Productos</h3>
                 {!editMode && !['cancelled', 'failed'].includes(order.status) && (
-                  <button onClick={startEdit} style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'none', border: `1px solid ${colors.border}`, color: colors.textSecondary, borderRadius: '6px', padding: '2px 8px', fontSize: '11px', cursor: 'pointer' }}>
-                    {isPaid ? 'Editar pedido pagado' : '✏️ Editar'}
+                  <button type="button" onClick={startEdit} className="order-card__button order-card__button--small">
+                    <Pencil size={11} /> {isPaid ? 'Editar pedido pagado' : 'Editar'}
                   </button>
                 )}
               </div>
@@ -1932,7 +1912,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                 </div>
               ) : (
                 items.length > 0 ? items.map((item, i) => (
-                  <div key={i} style={{ color: colors.textPrimary, fontSize: '13px', display: 'flex', justifyContent: 'space-between', padding: '4px 0', borderBottom: `1px solid ${colors.bgSub}` }}>
+                  <div key={i} className="order-card__lot">
                     <span>{item.name || item.title || item.product_name}</span>
                     <span style={{ color: colors.textSecondary }}>× {item.quantity}{item.price ? ` · $${Number(item.price).toLocaleString('es-CL')}` : ''}</span>
                   </div>
@@ -1941,14 +1921,13 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
               {deliveryFee > 0 && <div style={{ color: colors.textSecondary, fontSize: '13px', paddingTop: '6px' }}>
                 Despacho · ${deliveryFee.toLocaleString('es-CL')}
               </div>}
-            </div>
-            <ExistingOrderBilling order={order} />
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                <div style={{ color: colors.textSecondary, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Envío</div>
+            </section>
+            <section className="order-card__section">
+              <div className="order-card__section-header">
+                <h3>Envío</h3>
                 {!addrEdit && (
-                  <button onClick={startAddrEdit} style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'none', border: `1px solid ${colors.border}`, color: colors.textSecondary, borderRadius: '6px', padding: '2px 8px', fontSize: '11px', cursor: 'pointer' }}>
-                    ✏️ {addr.address || addr.address1 ? 'Editar' : 'Agregar'}
+                  <button type="button" onClick={startAddrEdit} className="order-card__button order-card__button--small">
+                    <Pencil size={11} /> {addr.address || addr.address1 ? 'Editar' : 'Agregar'}
                   </button>
                 )}
               </div>
@@ -1973,14 +1952,15 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                         {addr.city}{addr.zip ? ` · CP ${addr.zip}` : ''}
                 </div>
               )}
-            </div>
+            </section>
+            <ExistingOrderBilling order={order} className="order-card__billing" />
           </div>
 
-          {order.warehouse_sale && order.warehouse_note && <div>
+          {order.warehouse_sale && order.warehouse_note && <div className="order-card__note">
             <div style={{ color: colors.textSecondary, fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 6 }}>Nota interna</div>
             <div style={{ color: colors.textPrimary, fontSize: 13, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{order.warehouse_note}</div>
           </div>}
-          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <div className="order-card__actions">
             {order.invoice_url && (
               <a href={order.invoice_url} target="_blank" rel="noreferrer" style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgAccent, color: colors.green, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', textDecoration: 'none', border: `1px solid ${colors.green}33` }}>
                 <ExternalLink size={12} /> Ver en Shopify
@@ -2027,19 +2007,28 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                 <RotateCcw size={12} /> Marcar como no pagado
               </button>
             )}
-            {!['cancelled', 'paid', 'entregado'].includes(order.status) && (
-              <button onClick={() => onStatusChange(order.id, 'cancelled')} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: '#2d1a1a', color: colors.red, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: '1px solid #5c262633', cursor: 'pointer' }}>
-                <XCircle size={12} /> Cancelar
+            <div className="order-card__actions-aside">
+              {onRepeat && items.length > 0 && <RepeatOrderButton onClick={onRepeat} />}
+              <button type="button" className="order-card__button" onClick={() => onGoToConversation?.(order.conversation_id)}>
+                <MessageSquare size={12} /> Ver conversación
               </button>
-            )}
-            <button onClick={() => onGoToConversation?.(order.conversation_id)} style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgHover, color: colors.textSecondary, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: 'none', cursor: 'pointer' }}>
-              <MessageSquare size={12} /> Ver conversación
-            </button>
+              {!['cancelled', 'paid', 'entregado'].includes(order.status) && (
+                <button type="button" className="order-card__button order-card__button--danger" onClick={() => onStatusChange(order.id, 'cancelled')}>
+                  <XCircle size={12} /> Cancelar
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
-    </div>
+    </article>
   );
+}
+
+function RepeatOrderButton({ onClick }) {
+  return <button type="button" className="order-card__button order-card__button--repeat" onClick={onClick}>
+    <RotateCcw size={13} /> Repetir pedido
+  </button>;
 }
 
 const DISPATCH_PAYMENT_LABELS = { transferencia: 'Transferencia', efectivo: 'Efectivo', mixto: 'Mixto', otro: 'Otro', tarjeta: 'Tarjeta' };
@@ -2151,7 +2140,7 @@ function DeliverySchedule({ source, id, currentDate, onSaved }) {
 }
 
 // ─── Card pedido Shopify ──────────────────────────────────────────
-function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch }) {
+function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch, onRepeat }) {
   const { colors } = useTheme();
   const [expanded, setExpanded]     = useState(false);
   const [editingAddr, setEditingAddr] = useState(false);
@@ -2306,6 +2295,7 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, o
                 <DeliverySchedule source="shopify" id={order.rawId} currentDate={order.raw?.delivery_date} onSaved={onAddressUpdated} />
               )}
               <DispatchAction source="shopify" id={order.rawId} order={order.raw} onDispatch={onDispatch} />
+              {onRepeat && order.items.length > 0 && <RepeatOrderButton onClick={onRepeat} />}
             </div>
           </div>
         </div>
@@ -2315,9 +2305,25 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, o
 }
 
 // ─── Modal nuevo pedido manual ────────────────────────────────────
-function NewOrderModal({ colors, onClose, onSaved }) {
+function NewOrderModal({ colors, repeatFrom, onClose, onSaved }) {
   const EMPTY_ITEM = { productId: '', name: '', quantity: 1, price: '' };
-  const [form, setForm] = useState({ customerName: '', phone: '', address: '', city: '', ...addressDetails(), status: 'nuevo' });
+  const [form, setForm] = useState(() => {
+    const raw = repeatFrom?.raw;
+    const shipping = raw?.shipping_address || {};
+    const address = shipping.address || shipping.address1 || raw?.shipping_address1 || '';
+    return {
+      customerName: raw?.customer_name || raw?.contact_name || '',
+      phone: String(raw?.customer_phone || raw?.phone_number || ''),
+      address,
+      city: shipping.city || raw?.shipping_city || '',
+      ...addressDetails({
+        address2: shipping.address2 ?? raw?.shipping_address2,
+        addressDescription: shipping.addressDescription ?? shipping.address_description ?? raw?.shipping_address_description,
+        manual_delivery_point: raw?.manual_delivery_point,
+      }),
+      status: 'nuevo',
+    };
+  });
   const [saleType, setSaleType] = useState('delivery');
   const [paymentMethod, setPaymentMethod] = useState('');
   const [warehouseNote, setWarehouseNote] = useState('');
@@ -2330,7 +2336,9 @@ function NewOrderModal({ colors, onClose, onSaved }) {
   const warehousePhoneValid = !form.phone.trim()
     || (/^\+?[\d\s().-]+$/.test(form.phone.trim()) && /^\d{8,15}$/.test(phoneDigits));
   const pricingPhone = warehouseSale ? (phoneDigits.replace(/^9\d{8}$/, '56$&') || null) : form.phone;
-  const [items, setItems] = useState([{ ...EMPTY_ITEM }]);
+  const [items, setItems] = useState(() => repeatFrom ? [] : [{ ...EMPTY_ITEM }]);
+  const repeatPending = useRef(Boolean(repeatFrom));
+  const repeatLabel = repeatFrom && (repeatFrom.orderName || repeatFrom.shopifyName || `#${repeatFrom.rawId}`);
   const [products, setProducts] = useState([]);
   const [productsLoading, setProductsLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -2362,20 +2370,37 @@ function NewOrderModal({ colors, onClose, onSaved }) {
   useEffect(() => {
     const seq = ++productsSeq.current;
     let cancelled = false;
+    const applyCatalog = catalog => {
+      if (cancelled || seq !== productsSeq.current) return;
+      setProducts(catalog);
+      if (!repeatPending.current) return;
+      repeatPending.current = false;
+      const originalItems = historicalItems(repeatFrom.raw.items);
+      const lines = repeatOrderProducts({ source: repeatFrom.source, items: originalItems }, catalog);
+      setItems(lines.map(({ item, options }) => {
+        const product = options.length === 1 ? options[0] : null;
+        return {
+          productId: product ? String(product.id) : '',
+          name: product?.title ?? item.catalogTitle,
+          quantity: item.quantity ?? '',
+          price: product ? String(product.promotion_price ?? product.price ?? '') : '',
+        };
+      }));
+    };
     const timer = setTimeout(async () => {
       setProductsLoading(true);
       try {
         const phone = form.phone.replace(/\D/g, '').length >= 9 ? form.phone.trim() : '';
         const res = await api.get('/products/order-options', { params: { phone } });
-        if (!cancelled && seq === productsSeq.current) setProducts(res.data?.products || []);
+        applyCatalog(res.data?.products || []);
       } catch (_) {
-        if (!cancelled && seq === productsSeq.current) setProducts([]);
+        applyCatalog([]);
       } finally {
         if (!cancelled && seq === productsSeq.current) setProductsLoading(false);
       }
     }, form.phone.trim() ? 250 : 0);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [form.phone]);
+  }, [form.phone, repeatFrom]);
 
   const fetchSuggestions = (field, text) => {
     clearTimeout(suggestTimer.current);
@@ -2459,7 +2484,7 @@ function NewOrderModal({ colors, onClose, onSaved }) {
     ...(!item.productId || item.unitPriceEdited ? { unitPrice: item.price } : {}),
     discount: item.discount, discountType: item.discountType,
   }));
-  const ready = items.every(item => item.name.trim() && String(item.price).trim() !== '' && Number(item.quantity) > 0);
+  const ready = items.length > 0 && items.every(item => item.name.trim() && String(item.price).trim() !== '' && Number(item.quantity) > 0);
   const pricing = useManualOrderPricing(pricingPhone, pricingItems, ready && (!warehouseSale || warehousePhoneValid), !warehouseSale);
   const billing = useBillingSelection(!warehouseSale && /^[+\d\s().-]+$/.test(form.phone) && /^\d{9,15}$/.test(form.phone.replace(/\D/g, '')) ? form.phone : null);
 
@@ -2503,16 +2528,22 @@ function NewOrderModal({ colors, onClose, onSaved }) {
 
   return (
     <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: '20px' }}>
-      <div style={{ backgroundColor: colors.bgPanel, borderRadius: '16px', width: '100%', maxWidth: '520px', maxHeight: '90vh', display: 'flex', flexDirection: 'column', border: `1px solid ${colors.border}` }}>
+      <div role="dialog" aria-modal="true" aria-labelledby="manual-order-title"
+        style={{ backgroundColor: colors.bgPanel, borderRadius: '16px', width: '100%', maxWidth: '520px', maxHeight: '90dvh', display: 'flex', flexDirection: 'column', border: `1px solid ${colors.border}` }}>
 
         {/* Header */}
         <div style={{ padding: '18px 20px', borderBottom: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h2 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: colors.textPrimary }}>Nuevo pedido</h2>
+          <h2 id="manual-order-title" style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: colors.textPrimary }}>
+            {repeatLabel ? `Repetir pedido ${repeatLabel}` : 'Nuevo pedido'}
+          </h2>
           <button onClick={onClose} disabled={saving} aria-label="Cerrar nuevo pedido" style={{ background: 'none', border: 'none', color: colors.textSecondary, cursor: 'pointer', padding: '4px' }}><X size={18} /></button>
         </div>
 
         {/* Body */}
         <div style={{ overflowY: 'auto', padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+          {repeatLabel && <p style={{ margin: 0, fontSize: '13px', color: colors.textSecondary }}>
+            Revisa la dirección, las cantidades y los precios vigentes antes de crear el pedido.
+          </p>}
           <div>
             <label htmlFor="new-order-sale-type" style={{ fontSize: '11px', color: colors.textSecondary, display: 'block', marginBottom: '5px' }}>Tipo de pedido</label>
             <select id="new-order-sale-type" style={inp} value={saleType} onChange={e => { setSaleType(e.target.value); setError(''); }}>
@@ -2594,10 +2625,18 @@ function NewOrderModal({ colors, onClose, onSaved }) {
           <div>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
               <label style={{ fontSize: '11px', color: colors.textSecondary }}>Productos *</label>
-              <button onClick={addItem} style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'none', border: `1px solid ${colors.border}`, borderRadius: '6px', padding: '3px 8px', color: colors.textSecondary, cursor: 'pointer', fontSize: '11px' }}>
+              <button onClick={addItem} disabled={Boolean(repeatLabel && productsLoading && !items.length)} style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'none', border: `1px solid ${colors.border}`, borderRadius: '6px', padding: '3px 8px', color: colors.textSecondary, cursor: 'pointer', fontSize: '11px' }}>
                 <Plus size={11} /> Agregar
               </button>
             </div>
+            {repeatLabel && productsLoading && !items.length && (
+              <p role="status" style={{ fontSize: 12, color: colors.textSecondary }}>Buscando los productos en el catálogo…</p>
+            )}
+            {repeatLabel && items.some(item => !item.productId && item.price === '') && (
+              <p role="status" style={{ fontSize: 12, color: colors.warning }}>
+                Revisa los productos sin precio. Selecciona una opción del catálogo o ingresa el precio manualmente.
+              </p>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {items.map((item, idx) => (
@@ -2623,11 +2662,11 @@ function NewOrderModal({ colors, onClose, onSaved }) {
                   </div>
                   {/* Cantidad */}
                   <input style={{ ...inp, width: '56px', textAlign: 'center', flexShrink: 0 }}
-                    type="number" min="1" value={item.quantity}
+                    type="number" min="1" aria-label={`Cantidad de la línea ${idx + 1}`} value={item.quantity}
                     onChange={e => updateItem(idx, { quantity: e.target.value })} />
                   {/* Precio */}
                   <input style={{ ...inp, width: '90px', flexShrink: 0 }}
-                    type="number" min="0" value={item.productId && !item.unitPriceEdited ? (products.find(p => String(p.id) === item.productId)?.promotion_price ?? products.find(p => String(p.id) === item.productId)?.price ?? item.price) : item.price}
+                    type="number" min="0" aria-label={`Precio unitario de la línea ${idx + 1}`} value={item.productId && !item.unitPriceEdited ? (products.find(p => String(p.id) === item.productId)?.promotion_price ?? products.find(p => String(p.id) === item.productId)?.price ?? item.price) : item.price}
                     onChange={e => updateItem(idx, { price: e.target.value, unitPriceEdited: true })}
                     placeholder="Precio" />
                   {items.length > 1 && (
