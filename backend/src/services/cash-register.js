@@ -12,7 +12,7 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = []) {
     const stops = route.optimized_route?.length ? route.optimized_route : route.orders || [];
     for (const stop of stops) {
       const key = `${stop.source}_${stop.id}`;
-      if (warehouseKeys.has(key) || route.stop_statuses?.[key] !== 'entregado') continue;
+      if (warehouseKeys.has(key) || !['entregado', 'partial'].includes(route.stop_statuses?.[key])) continue;
       const at = route.stop_times?.[key] || route.completed_at || route.sent_at || route.created_at;
       // One receipt per order, even if an old route repeats a delivered stop.
       if (delivered.has(key) && new Date(delivered.get(key).at) >= new Date(at)) continue;

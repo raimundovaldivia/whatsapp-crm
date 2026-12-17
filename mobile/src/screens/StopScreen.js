@@ -5,7 +5,7 @@ import {
   Linking, Alert, ActivityIndicator, Platform, ScrollView,
 } from 'react-native';
 import {
-  updateStopStatus, getRoute, getSellCatalog, getModules, getOrderItems, setOrderItems,
+  correctStopPayment, updateStopStatus, getRoute, getSellCatalog, getModules, getOrderItems, setOrderItems,
   getEnRouteNotificationStatus, sendEnRouteNotification, updateStopAddress,
 } from '../services/api';
 import DeliveryPinMap from '../components/DeliveryPinMap';
@@ -24,10 +24,12 @@ const ATTEMPT_LABEL = {
 export default function StopScreen({ route: navRoute, navigation }) {
   // onComplete es opcional y legacy: RouteScreen se refresca sola al volver.
   const { stop, routeId, stopKey, stopNumber, stopLabel, totalStops, onComplete, isFirstPurchase } = navRoute.params;
+  const { recordedStatus, recordedPayment } = navRoute.params;
+  const alreadyDelivered = ['entregado', 'partial'].includes(recordedStatus);
   const alertedStopKey = useRef(null);
   const [loading, setLoading] = useState(false);
-  const [done,    setDone]    = useState(false);
-  const [status,  setStatus]  = useState(null);
+  const [done,    setDone]    = useState(alreadyDelivered);
+  const [status,  setStatus]  = useState(recordedStatus);
   // Al entregar hay que registrar cómo pagó el cliente: se pregunta acá mismo,
   // con botones grandes, en vez de un Alert encadenado.
   const [askingPayment, setAskingPayment] = useState(false);
@@ -40,7 +42,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
   const [outcomeMode, setOutcomeMode] = useState(null); // choose | cancel | postpone | other
   const [outcomeReason, setOutcomeReason] = useState('');
   const [postponeDate,   setPostponeDate]   = useState(null); // YYYY-MM-DD
-  const [paidWith,      setPaidWith]      = useState(null);
+  const [paidWith,      setPaidWith]      = useState(recordedPayment);
   const [splitPayment,  setSplitPayment]  = useState(false);
   const [splitCash,     setSplitCash]     = useState('');
   // Nota que el repartidor puede dejar en la parada (ej: "dejé con conserje").
@@ -80,10 +82,10 @@ export default function StopScreen({ route: navRoute, navigation }) {
   const [enRouteSent,      setEnRouteSent]      = useState(false);
 
   useEffect(() => {
-    if (isFirstPurchase !== true || !stopKey || alertedStopKey.current === stopKey) return;
+    if (alreadyDelivered || isFirstPurchase !== true || !stopKey || alertedStopKey.current === stopKey) return;
     alertedStopKey.current = stopKey;
     Alert.alert('Cliente nuevo', 'Este es su primer pedido con nosotros.', [{ text: 'Entendido' }]);
-  }, [isFirstPurchase, stopKey]);
+  }, [alreadyDelivered, isFirstPurchase, stopKey]);
 
   useEffect(() => {
     getSellCatalog()
@@ -400,7 +402,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
           : ac.reason === 'ventana_24h' ? '⏳ El cliente no ha escrito en 24 h: el cobro quedó en "Por cobrar" para mandarlo desde el CRM.'
           : ac.reason === 'cobrado_recien' ? 'ℹ️ Ya se le cobró hace poco; no se repite.'
           : '⚠️ No se pudo enviar el cobro automático; quedó en "Por cobrar".';
-        Alert.alert('Entrega registrada', detail, [{ text: 'OK', onPress: () => navigation.goBack() }]);
+        Alert.alert('Entrega registrada', detail);
         return;
       }
       const followup = resp?.customerFollowup;
@@ -413,7 +415,9 @@ export default function StopScreen({ route: navRoute, navigation }) {
         Alert.alert('Seguimiento del cliente', detail, [{ text: 'OK', onPress: () => navigation.goBack() }]);
         return;
       }
-      setTimeout(() => navigation.goBack(), 1400);
+      if (!['entregado', 'partial'].includes(newStatus)) {
+        setTimeout(() => navigation.goBack(), 1400);
+      }
     } catch (err) {
       if (err.response?.status === 401) return; // la app vuelve al login sola
       const msg = err.response?.data?.error
@@ -422,6 +426,31 @@ export default function StopScreen({ route: navRoute, navigation }) {
     } finally {
       setLoading(false);
     }
+  }
+
+  function confirmPaymentCorrection() {
+    const method = paidWith === 'efectivo' ? 'transferencia' : 'efectivo';
+    const label = method === 'efectivo' ? 'Efectivo' : 'Transferencia';
+    Alert.alert(
+      `Cambiar a ${label.toLowerCase()}`,
+      method === 'efectivo'
+        ? 'Si recibiste el pago en efectivo, el pedido quedará pagado y saldrá de Por cobrar.'
+        : 'El pedido quedará por cobrar hasta que se verifique la transferencia.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Guardar', onPress: async () => {
+          setLoading(true);
+          try {
+            const result = await correctStopPayment(routeId, stopKey, paidWith, method);
+            setPaidWith(result.paymentMethod);
+          } catch (err) {
+            Alert.alert('No se pudo corregir el pago', err.response?.data?.error || err.message);
+          } finally {
+            setLoading(false);
+          }
+        } },
+      ],
+    );
   }
 
   /** Opciones rápidas para reprogramar (fecha local del teléfono). */
@@ -611,7 +640,18 @@ export default function StopScreen({ route: navRoute, navigation }) {
           {paidWith === 'prepaid' && <Text style={s.donePay}>Pagado antes de la entrega</Text>}
           {paidWith === 'transferencia' && <Text style={s.donePay}>🏦 Por transferencia — queda pendiente el comprobante</Text>}
           {paidWith === 'mixto' && <Text style={s.donePay}>💵🏦 Pago mixto registrado — la transferencia queda pendiente de conciliación</Text>}
-          <Text style={s.doneSub}>Volviendo a la ruta...</Text>
+          {['entregado', 'partial'].includes(status) ? (
+            <>
+              {['efectivo', 'transferencia'].includes(paidWith) && (
+                <TouchableOpacity style={s.partialActionBtn} onPress={confirmPaymentCorrection} disabled={loading}>
+                  {loading ? <ActivityIndicator color={C.muted} /> : <Text style={s.partialActionTitle}>Cambiar método de pago</Text>}
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity style={s.partialActionBtn} onPress={() => navigation.goBack()} disabled={loading}>
+                <Text style={s.partialActionTitle}>Volver a la ruta</Text>
+              </TouchableOpacity>
+            </>
+          ) : <Text style={s.doneSub}>Volviendo a la ruta...</Text>}
         </View>
       ) : partialMode ? (
         <View style={s.payBox}>
@@ -788,7 +828,10 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
           <TouchableOpacity
             style={[s.payBtn, s.payTransfer, loading && s.btnDisabled]}
-            onPress={() => submit(deliveryStatus, 'transferencia')}
+            onPress={() => Alert.alert('Confirmar transferencia', 'Si el cliente pagó en efectivo, elige Efectivo. Registrar transferencia puede generar un aviso de cobro.', [
+              { text: 'Volver', style: 'cancel' },
+              { text: 'Confirmar', onPress: () => submit(deliveryStatus, 'transferencia') },
+            ])}
             disabled={loading}
             activeOpacity={0.85}>
             {loading ? <ActivityIndicator color="#fff" /> : (

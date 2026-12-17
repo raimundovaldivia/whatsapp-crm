@@ -221,6 +221,8 @@ export default function RouteScreen({ route: navRoute, navigation }) {
       stop: { ...stop, note: notes[stopKey] || '' },
       routeId,
       stopKey,
+      recordedStatus: stateOf(stop),
+      recordedPayment: payments[stopKey],
       isFirstPurchase: route?.firstPurchaseStopKeys?.includes(stopKey) === true,
       stopNumber: stop.stopNumber,
       stopLabel:  stopLabel(stop.stopNumber, labelMode),

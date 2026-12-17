@@ -249,6 +249,14 @@ export async function updateStopStatus(routeId, stopKey, status, paymentMethod, 
   return res.data;
 }
 
+export async function correctStopPayment(routeId, stopKey, previousPaymentMethod, paymentMethod) {
+  const client = await getClient();
+  const res = await client.patch(`/api/delivery/routes/${routeId}/correct-stop-payment`, {
+    stopKey, previousPaymentMethod, paymentMethod,
+  });
+  return res.data;
+}
+
 /** Corrige la dirección del pedido y de la parada asignada al repartidor. */
 export async function updateStopAddress(routeId, stopKey, location) {
   const client = await getClient();
