@@ -360,8 +360,8 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     setTimeout(() => setToast(null), 3000);
   };
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async ({ keepList = false } = {}) => {
+    if (!keepList) setLoading(true);
     try {
       const [botRes, shopifyRes, scheduledRes] = await Promise.all([
         api.get('/orders'),
@@ -383,7 +383,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       setOrdersLoaded(false);
       showToast('Error cargando pedidos', 'error');
     } finally {
-      setLoading(false);
+      if (!keepList) setLoading(false);
     }
   }, []);
 
@@ -396,7 +396,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
         id: order.raw.id,
         zoneId: zoneId || null,
       });
-      await load();
+      await load({ keepList: true });
     } catch (error) {
       showToast(error.response?.data?.error || 'No se pudo guardar la zona', 'error');
     } finally {
@@ -1444,62 +1444,66 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
         ) : (
           <>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {paginated.map(order => (
-                <div key={order._key} style={orderCardTheme}>
-                {order.source === 'bot'
-                  ? <BotOrderCard key={order._key} order={order.raw}
-                      onStatusChange={handleStatusChange}
-                      onUnmarkPaid={handleUnmarkPaid}
-                      onDispatch={handleDispatch}
-                      onResendLink={handleResendLink}
-                      onSyncShopify={handleSyncShopify}
-                      onGoToConversation={(convId) => openConvDrawer(convId, order.raw?.customer_name || order.raw?.contact_name, order.raw?.customer_phone || order.raw?.phone_number)}
-                      syncing={syncing === order.rawId}
-                      selected={selected.has(order._key)}
-                      onToggleSelect={() => toggleSelect(order._key)}
-                      onItemsUpdated={load}
-                      onRepeat={paymentsMode ? undefined : () => setNewOrder({ repeatFrom: order })}
-                    />
-                  : <ShopifyOrderCard key={order._key} order={order}
-                      selected={selected.has(order._key)}
-                      onToggleSelect={() => toggleSelect(order._key)}
-                      onAddressUpdated={load}
-                      onDispatch={handleDispatch}
-                      onRepeat={paymentsMode ? undefined : () => setNewOrder({ repeatFrom: order })}
-                    />}
-                  <div className="order-row__extras">
-                    {deliveryZones.length > 0 && !order.raw.warehouse_sale && (
-                      <label>
-                        Zona de despacho
-                        <select
-                          aria-label={`Zona de despacho del pedido ${order.orderName || order.shopifyName || order.rawId}`}
-                          value={order.raw.delivery_zone_override || ''}
-                          disabled={savingZone}
-                          onChange={event => saveDeliveryZone(order, event.target.value)}
-                        >
-                          <option value="">
-                            {order.raw.delivery_zone_override ? 'Usar zona de la dirección' : order.raw.delivery_zone?.name || 'Sin zona'}
-                          </option>
-                          {deliveryZones.map(({ name, sectors }) => (
-                            <optgroup key={name} label={name}>
-                              {sectors.map(sector => <option key={sector.id} value={sector.id}>{sector.name}</option>)}
-                            </optgroup>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    <button type="button" onClick={() => setReturnOrder(order)}>Registrar devolución o cambio</button>
-                    {(order.raw.delivery_follow_up?.repeated || order.raw.delivery_follow_up?.pending) && (
-                      <span style={{ color: colors.warning }}>
+              {paginated.map(order => {
+                const cardActions = {
+                  onReturn: () => setReturnOrder(order),
+                  onRepeat: paymentsMode ? undefined : () => setNewOrder({ repeatFrom: order }),
+                  deliveryZone: deliveryZones.length > 0 && !order.raw.warehouse_sale ? (
+                    <label className="order-card__zone">
+                      Zona de despacho
+                      <select
+                        aria-label={`Zona de despacho del pedido ${order.orderName || order.shopifyName || order.rawId}`}
+                        value={order.raw.delivery_zone_override || ''}
+                        disabled={savingZone}
+                        onChange={event => saveDeliveryZone(order, event.target.value)}
+                      >
+                        <option value="">
+                          {order.raw.delivery_zone_override ? 'Usar zona de la dirección' : order.raw.delivery_zone?.name || 'Sin zona'}
+                        </option>
+                        {deliveryZones.map(({ name, sectors }) => (
+                          <optgroup key={name} label={name}>
+                            {sectors.map(sector => <option key={sector.id} value={sector.id}>{sector.name}</option>)}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null,
+                };
+                const followUp = order.raw.delivery_follow_up;
+                return (
+                  <div key={order._key} style={orderCardTheme}>
+                    {order.source === 'bot'
+                      ? <BotOrderCard order={order.raw}
+                          {...cardActions}
+                          onStatusChange={handleStatusChange}
+                          onUnmarkPaid={handleUnmarkPaid}
+                          onDispatch={handleDispatch}
+                          onResendLink={handleResendLink}
+                          onSyncShopify={handleSyncShopify}
+                          onGoToConversation={(convId) => openConvDrawer(convId, order.raw?.customer_name || order.raw?.contact_name, order.raw?.customer_phone || order.raw?.phone_number)}
+                          syncing={syncing === order.rawId}
+                          selected={selected.has(order._key)}
+                          onToggleSelect={() => toggleSelect(order._key)}
+                          onItemsUpdated={load}
+                        />
+                      : <ShopifyOrderCard order={order}
+                          {...cardActions}
+                          selected={selected.has(order._key)}
+                          onToggleSelect={() => toggleSelect(order._key)}
+                          onAddressUpdated={load}
+                          onDispatch={handleDispatch}
+                        />}
+                    {(followUp?.repeated || followUp?.pending) && (
+                      <div className="order-row__notice" style={{ color: colors.warning }}>
                         {[
-                          order.raw.delivery_follow_up.repeated && `${order.raw.dispatch_count} salidas a reparto`,
-                          order.raw.delivery_follow_up.pending && 'Entrega pendiente',
+                          followUp.repeated && `${order.raw.dispatch_count} salidas a reparto`,
+                          followUp.pending && 'Entrega pendiente',
                         ].filter(Boolean).join(' · ')}
-                      </span>
+                      </div>
                     )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Paginación */}
@@ -1664,7 +1668,7 @@ function SelectBox({ checked, onChange, colors, label = 'Seleccionar pedido' }) 
 }
 
 // ─── Card pedido Bot ──────────────────────────────────────────────
-function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated, onRepeat }) {
+function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated, onRepeat, onReturn, deliveryZone }) {
   const { colors } = useTheme();
   const [expanded,   setExpanded]   = useState(false);
   const [editMode,   setEditMode]   = useState(false);
@@ -1952,6 +1956,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                         {addr.city}{addr.zip ? ` · CP ${addr.zip}` : ''}
                 </div>
               )}
+              {deliveryZone}
             </section>
             <ExistingOrderBilling order={order} className="order-card__billing" />
           </div>
@@ -2009,6 +2014,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
             )}
             <div className="order-card__actions-aside">
               {onRepeat && items.length > 0 && <RepeatOrderButton onClick={onRepeat} />}
+              <RegisterReturnButton onClick={onReturn} />
               <button type="button" className="order-card__button" onClick={() => onGoToConversation?.(order.conversation_id)}>
                 <MessageSquare size={12} /> Ver conversación
               </button>
@@ -2028,6 +2034,12 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
 function RepeatOrderButton({ onClick }) {
   return <button type="button" className="order-card__button order-card__button--repeat" onClick={onClick}>
     <RotateCcw size={13} /> Repetir pedido
+  </button>;
+}
+
+function RegisterReturnButton({ onClick }) {
+  return <button type="button" className="order-card__button" onClick={onClick}>
+    <RotateCcw size={12} aria-hidden="true" /> Registrar devolución o cambio
   </button>;
 }
 
@@ -2140,7 +2152,7 @@ function DeliverySchedule({ source, id, currentDate, onSaved }) {
 }
 
 // ─── Card pedido Shopify ──────────────────────────────────────────
-function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch, onRepeat }) {
+function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch, onRepeat, onReturn, deliveryZone }) {
   const { colors } = useTheme();
   const [expanded, setExpanded]     = useState(false);
   const [editingAddr, setEditingAddr] = useState(false);
@@ -2290,12 +2302,16 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, o
                 </div>
               )}
 
+              {deliveryZone}
               <div style={{ color: colors.tealSoft }}>🛍️ Canal: Shopify</div>
               {!order.raw.delivered_at && !['cancelled', 'entregado', 'en_camino', 'asignado_ruta'].includes(order.crmStatus) && order.fulfillmentStatus !== 'FULFILLED' && !order.raw?.cancelled_at && (
                 <DeliverySchedule source="shopify" id={order.rawId} currentDate={order.raw?.delivery_date} onSaved={onAddressUpdated} />
               )}
               <DispatchAction source="shopify" id={order.rawId} order={order.raw} onDispatch={onDispatch} />
-              {onRepeat && order.items.length > 0 && <RepeatOrderButton onClick={onRepeat} />}
+              <div className="order-card__actions-aside">
+                {onRepeat && order.items.length > 0 && <RepeatOrderButton onClick={onRepeat} />}
+                <RegisterReturnButton onClick={onReturn} />
+              </div>
             </div>
           </div>
         </div>
