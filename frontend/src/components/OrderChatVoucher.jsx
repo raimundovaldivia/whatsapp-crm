@@ -28,12 +28,14 @@ export default function OrderChatVoucher({ messageId, onUpdated }) {
     try {
       const data = await paymentProofsAPI.getChatVoucher(messageId);
       setContext(data);
+      const extractedAmount = data.suggestedFields?.amount ?? data.proof?.extracted_amount;
+      const extractedReference = data.suggestedFields?.reference ?? data.proof?.extracted_reference;
       const matches = data.orders.filter(order => !order.paid && order.balance > 0
-        && order.balance === Number(data.proof?.extracted_amount));
+        && order.balance === Number(extractedAmount));
       const suggestedId = data.proof?.order_id ?? (matches.length === 1 ? matches[0].id : null);
       setOrderId(suggestedId ? String(suggestedId) : '');
-      setAmount(data.proof?.extracted_amount || '');
-      setReference(data.proof?.extracted_reference || '');
+      setAmount(extractedAmount ?? '');
+      setReference(extractedReference ?? '');
     } catch (err) {
       setError(err.response?.data?.error || 'No se pudieron cargar los pedidos.');
     } finally {
@@ -104,6 +106,9 @@ export default function OrderChatVoucher({ messageId, onUpdated }) {
           {selected && selected.proofCount > Number(linked) && <span>Este pedido ya tiene otros vouchers.</span>}
           {linked && (
             <>
+              {(!amount || !reference) && (
+                <span>Completa los datos que falten mirando el comprobante.</span>
+              )}
               <label>
                 Monto de la transferencia
                 <input type="number" value={amount} onChange={e => setAmount(e.target.value)} min="1" step="1"
