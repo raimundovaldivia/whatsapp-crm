@@ -121,16 +121,26 @@ async function ensureDispatchAddressColumns(client) {
   await client.query(`
     DO $$ BEGIN
       IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'contacts'::regclass
-          AND attname IN ('address2', 'address_description') AND NOT attisdropped) < 2 THEN
+          AND attname IN ('address2', 'address_description', 'manual_delivery_point') AND NOT attisdropped) < 3 THEN
         ALTER TABLE contacts
           ADD COLUMN IF NOT EXISTS address2 TEXT,
-          ADD COLUMN IF NOT EXISTS address_description TEXT;
+          ADD COLUMN IF NOT EXISTS address_description TEXT,
+          ADD COLUMN IF NOT EXISTS manual_delivery_point JSONB;
       END IF;
       IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'shopify_orders'::regclass
-          AND attname IN ('shipping_address2', 'shipping_address_description') AND NOT attisdropped) < 2 THEN
+          AND attname IN ('shipping_address2', 'shipping_address_description', 'manual_delivery_point') AND NOT attisdropped) < 3 THEN
         ALTER TABLE shopify_orders
           ADD COLUMN IF NOT EXISTS shipping_address2 TEXT,
-          ADD COLUMN IF NOT EXISTS shipping_address_description TEXT;
+          ADD COLUMN IF NOT EXISTS shipping_address_description TEXT,
+          ADD COLUMN IF NOT EXISTS manual_delivery_point JSONB;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'orders'::regclass
+          AND attname = 'manual_delivery_point' AND NOT attisdropped) THEN
+        ALTER TABLE orders ADD COLUMN IF NOT EXISTS manual_delivery_point JSONB;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'order_returns'::regclass
+          AND attname = 'manual_delivery_point' AND NOT attisdropped) THEN
+        ALTER TABLE order_returns ADD COLUMN IF NOT EXISTS manual_delivery_point JSONB;
       END IF;
     END $$;
   `);
