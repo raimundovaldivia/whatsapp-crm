@@ -9,7 +9,7 @@ async function fixture() {
   await db.exec(`CREATE TABLE broadcast_campaigns (
     id BIGINT PRIMARY KEY, organization_id INT, status TEXT, server_managed BOOLEAN,
     sending_provider TEXT, sending_channel_id INT, completed_at TIMESTAMPTZ,
-    scheduled_for TIMESTAMPTZ, pacing_settings JSONB);
+    scheduled_for TIMESTAMPTZ, pacing_settings JSONB, test_mode BOOLEAN NOT NULL DEFAULT FALSE);
     CREATE TABLE broadcast_jobs (id SERIAL, campaign_id BIGINT, organization_id INT,
       position INT, item JSONB, state TEXT DEFAULT 'pending', available_at TIMESTAMPTZ DEFAULT NOW(),
       claimed_at TIMESTAMPTZ, result JSONB);
@@ -42,6 +42,26 @@ test('resume only pending jobs; repeat clicks are idempotent; worker never resen
     assert.deepEqual(sent.map(item => item.phone), ['56922222222']);
     assert.equal(sent[0].templateName, 'reenganche');
     assert.equal((await db.query('SELECT status FROM broadcast_campaigns')).rows[0].status, 'completed');
+  } finally { await db.close(); }
+});
+
+test('stopped campaigns release pending phones and cannot resume over an active reservation', async () => {
+  const { db, pool } = await fixture();
+  try {
+    await db.exec(`INSERT INTO broadcast_campaigns
+      (id, organization_id, status, server_managed, sending_provider)
+      VALUES (2, 1, 'interrupted', TRUE, 'kapso');
+      INSERT INTO broadcast_jobs (campaign_id, organization_id, position, item)
+      VALUES (2, 1, 1, '{"phone":"56922222222","templateName":"reenganche"}');`);
+    const options = { pool, orgId: 1, campaignId: 1, resolveSender: async () => {} };
+    assert.equal((await resumeCampaign(options)).pending, 1);
+    await assert.rejects(resumeCampaign({ ...options, campaignId: 2 }),
+      error => error.status === 409 && /otra campaña/.test(error.message));
+    await db.exec("UPDATE broadcast_campaigns SET status='interrupted' WHERE id=1; UPDATE broadcast_jobs SET state='processing' WHERE campaign_id=1 AND position=2;");
+    await assert.rejects(resumeCampaign({ ...options, campaignId: 2 }),
+      error => error.status === 409 && /otra campaña/.test(error.message));
+    await db.exec("UPDATE broadcast_jobs SET state='done' WHERE campaign_id=1 AND position=2;");
+    assert.equal((await resumeCampaign({ ...options, campaignId: 2 })).pending, 1);
   } finally { await db.close(); }
 });
 
