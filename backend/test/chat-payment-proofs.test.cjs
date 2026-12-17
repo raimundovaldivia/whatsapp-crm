@@ -42,9 +42,27 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   await assert.rejects(apply(1, 4, 'link'), { status: 404 });
   const linked = await apply(1, 1, 'link');
   assert.equal((await apply(1, 1, 'link')).id, linked.id);
+  const readVoucher = async mediaId => {
+    assert.equal(mediaId, 'one');
+    return { is_payment_proof: true, amount: 16000, currency: 'CLP', reference: '00123456' };
+  };
+  const suggested = await getContext(pool, 1, 1, readVoucher);
+  assert.deepEqual(suggested.suggestedFields, { amount: 16000, reference: '00123456' });
+  assert.equal(suggested.proof.extracted_amount, null);
+  await db.query('UPDATE payment_proofs SET extracted_amount=10000 WHERE id=$1', [linked.id]);
+  assert.deepEqual((await getContext(pool, 1, 1, readVoucher)).suggestedFields,
+    { amount: '10000', reference: '00123456' });
+  assert.deepEqual((await getContext(pool, 1, 1, async () => null)).suggestedFields,
+    { amount: '10000', reference: null });
+  assert.deepEqual((await getContext(pool, 1, 2, async () => ({
+    is_payment_proof: false, amount: 16000, reference: '00123456',
+  }))).suggestedFields, { amount: null, reference: null });
+  await assert.rejects(getContext(pool, 2, 1, readVoucher), { status: 404 });
   assert.equal((await getContext(pool, 1, 1)).orders.find(row => row.id === 1).balance, 27500);
   const partial = await apply(1, 1, 'verify', 10000, 'OP-1234');
   assert.equal(partial.verification_method, 'chat_installment');
+  assert.deepEqual((await getContext(pool, 1, 1, () => assert.fail('Verified proof reread'))).suggestedFields,
+    { amount: '10000', reference: 'OP-1234' });
   await apply(1, 1, 'verify', 10000, 'OP-1234');
   assert.equal((await getContext(pool, 1, 1)).orders.find(row => row.id === 1).balance, 17500);
   await rejectDuplicate();
