@@ -7,8 +7,27 @@ const normalize = value => String(value || '').normalize('NFD')
 const legacyTray = /^(?:🥚\s*)?huevos de campo tamano (jumbo|xl|l|m)(?: (blancos|cafes|mixtos))? bandeja (?:de )?(20|30)(?: unidades)?(?: (blancos|cafes|mixtos))?$/u;
 const catalogTray = /^huevos (jumbo|xl|l|m) (?:blancos|cafes|mixtos) bandeja de (20|30)$/;
 
+export function historicalItems(raw) {
+  let items = raw;
+  if (typeof raw === 'string') {
+    try { items = JSON.parse(raw); } catch { return []; }
+  }
+  if (!Array.isArray(items)) return [];
+  return items.flatMap(item => {
+    const name = String(item?.name || item?.title || item?.product_name || '').trim();
+    const variant = String(item?.variantTitle || item?.variant_title || '').trim();
+    const quantity = Number(item?.quantity);
+    return [{
+      name: name || 'Producto sin nombre',
+      catalogTitle: name && variant && variant.toLowerCase() !== 'default title' ? `${name} ${variant}` : name,
+      productId: item?.product_id ?? item?.productId,
+      quantity: Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null,
+    }];
+  });
+}
+
 export function repeatOrderProducts(order, products) {
-  const available = products.filter(product => ![0, '0'].includes(product.stock));
+  const available = products.filter(product => product.active !== false && ![0, '0'].includes(product.stock));
   return order.items.map(item => {
     const title = normalize(item.catalogTitle);
     const exact = title ? available.filter(product => normalize(product.title) === title) : [];
