@@ -67,6 +67,34 @@ test('existing production databases can read both order lists after an upgrade a
   }
 });
 
+test('existing databases can store delivery pins without running full setup', async t => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const { ensureDispatchAddressColumns } = require('../src/db/setup');
+  const engine = new PGlite();
+  t.after(() => engine.close());
+
+  const tables = ['contacts', 'shopify_orders', 'orders', 'order_returns'];
+  for (const table of tables) {
+    await engine.exec(`CREATE TABLE ${table} (id INT PRIMARY KEY); INSERT INTO ${table} VALUES (1);`);
+  }
+
+  const start = () => prepareDatabase(() => assert.fail('Must skip full setup'), { SKIP_DATABASE_SETUP: '1' },
+    () => ensureDispatchAddressColumns(engine));
+  const readPin = async table => (await engine.query(`SELECT manual_delivery_point FROM ${table} WHERE id = 1`)).rows[0].manual_delivery_point;
+  const pin = { lat: -29.907, lng: -71.246 };
+
+  await assert.rejects(() => readPin('orders'), /column "manual_delivery_point" does not exist/);
+  await start();
+
+  for (const table of tables) {
+    assert.equal(await readPin(table), null);
+    await engine.query(`UPDATE ${table} SET manual_delivery_point = $1::jsonb WHERE id = 1`, [JSON.stringify(pin)]);
+  }
+
+  await start();
+  for (const table of tables) assert.deepEqual(await readPin(table), pin);
+});
+
 test('the repurchase column can be added to an existing database without running full setup', async () => {
   const { PGlite } = require('@electric-sql/pglite');
   const { load } = require('./helpers.cjs');
