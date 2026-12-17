@@ -92,6 +92,8 @@ banco, número de operación o referencia. Fotos de productos, huevos, personas,
 domicilios, paquetes, boletas de compra sin pago bancario u objetos NO son
 comprobantes de transferencia. Si tienes dudas, responde false.
 
+Lee el monto transferido y devuelve su valor numérico en el formato indicado. Copia el número de operación tal como aparece, incluidos sus ceros iniciales. No uses el número de cuenta, el RUT ni un saldo como sustituto. Si un campo falta o no es legible, devuelve null para ese campo.
+
 Si NO es comprobante de pago, devuelve is_payment_proof: false y el resto null.`,
         },
       ],

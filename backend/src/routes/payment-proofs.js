@@ -9,6 +9,7 @@
 const express       = require('express');
 const router        = express.Router();
 const db            = require('../db/database');
+const { analyzePaymentProof } = require('../services/analyzePaymentProof');
 const { getPaymentProofMedia } = require('../services/payment-proof-media');
 const paymentAccounts = require('../services/payment-accounts');
 const chatProofs = require('../services/chat-payment-proofs');
@@ -49,6 +50,26 @@ router.post('/accounts/installments', requireRole('owner', 'admin', 'supervisor'
 
 const canReviewProofs = requireRole('owner', 'admin', 'supervisor');
 
+// La lectura es opcional: el formulario debe abrir aunque el proveedor tarde o falle.
+async function readChatVoucher(orgId, messageId, mediaId) {
+  const timeout = AbortSignal.timeout(12000);
+  const read = async () => {
+    const stored = await db.getMessageMediaBlob(orgId, messageId);
+    if (!stored && mediaId.startsWith('resel-history:')) return null;
+    const media = stored
+      ? { data: stored.data, contentType: stored.content_type }
+      : await getPaymentProofMedia(orgId, mediaId, await db.getWhatsappConfig(orgId));
+    const mime = media.contentType?.split(';')[0].trim().toLowerCase();
+    if (timeout.aborted || !['image/jpeg', 'image/png', 'image/gif', 'image/webp'].includes(mime)) return null;
+    return analyzePaymentProof(media.data, mime);
+  };
+
+  return Promise.race([
+    read().catch(() => null),
+    new Promise(resolve => timeout.addEventListener('abort', () => resolve(null), { once: true })),
+  ]);
+}
+
 router.get('/chat/:messageId', canReviewProofs, async (req, res) => {
   try {
     const messageId = Number(req.params.messageId);
@@ -56,7 +77,9 @@ router.get('/chat/:messageId', canReviewProofs, async (req, res) => {
       return res.status(400).json({ error: 'Mensaje inválido.' });
     }
     res.set('Cache-Control', 'no-store');
-    res.json(await chatProofs.getContext(db.getPool(), req.orgId, messageId));
+    const context = await chatProofs.getContext(db.getPool(), req.orgId, messageId,
+      mediaId => readChatVoucher(req.orgId, messageId, mediaId));
+    res.json(context);
   } catch (err) {
     res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudieron consultar los pedidos.' });
   }
