@@ -68,6 +68,7 @@ function contactToCustomer(c) {
     firstName:   (c.name || '').split(' ')[0],
     email:       c.email,
     phone:       c.phone,
+    clientType:  c.client_type || 'personal',
     ...(Object.hasOwn(c, 'reported_gender') ? { reportedGender: c.reported_gender } : {}),
     ordersCount,
     totalSpent,
