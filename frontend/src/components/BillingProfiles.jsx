@@ -69,7 +69,7 @@ export function OrderBillingDetails({ profile }) {
   );
 }
 
-export function ExistingOrderBilling({ order }) {
+export function ExistingOrderBilling({ order, className }) {
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -77,7 +77,7 @@ export function ExistingOrderBilling({ order }) {
   const phone = order.customer_phone;
   const selection = useBillingSelection(!order.billing_snapshot && Object.hasOwn(order, 'billing_snapshot') ? phone : null);
   const profile = saved || order.billing_snapshot;
-  if (profile) return <OrderBillingDetails profile={profile} />;
+  if (profile) return <div className={className}><OrderBillingDetails profile={profile} /></div>;
   if (!selection.profiles.length) return null;
 
   async function save(event) {
@@ -96,9 +96,11 @@ export function ExistingOrderBilling({ order }) {
     }
   }
 
-  if (!editing) return <button type="button" onClick={() => setEditing(true)}>Vincular perfil de facturación</button>;
+  if (!editing) return <div className={className}>
+    <button type="button" onClick={() => setEditing(true)}>Vincular perfil de facturación</button>
+  </div>;
   return (
-    <form onSubmit={save} aria-label="Vincular perfil de facturación">
+    <form className={className} onSubmit={save} aria-label="Vincular perfil de facturación">
       <OrderBillingSelect selection={selection} />
       {error && <p role="alert">{error}</p>}
       <button type="submit" disabled={saving || !selection.id}>{saving ? 'Guardando…' : 'Vincular perfil'}</button>

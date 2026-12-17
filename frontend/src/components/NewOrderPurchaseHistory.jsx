@@ -2,29 +2,10 @@ import { useEffect, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import { ordersAPI } from '../utils/api.js';
 import { crmOrderLabel } from '../utils/order-reference.js';
-import { repeatOrderProducts } from '../utils/repeat-order-products.mjs';
+import { historicalItems, repeatOrderProducts } from '../utils/repeat-order-products.mjs';
 
 const excludedStatuses = new Set(['CANCELLED', 'CANCELED', 'CANCELADO', 'VOIDED', 'REFUNDED', 'ANULADO']);
 const orderDate = new Intl.DateTimeFormat('es-CL', { dateStyle: 'medium', timeZone: 'America/Santiago' });
-
-function historicalItems(raw) {
-  let items = raw;
-  if (typeof raw === 'string') {
-    try { items = JSON.parse(raw); } catch { return []; }
-  }
-  if (!Array.isArray(items)) return [];
-  return items.flatMap(item => {
-    const name = String(item?.name || item?.title || item?.product_name || '').trim();
-    const variant = String(item?.variantTitle || item?.variant_title || '').trim();
-    const quantity = Number(item?.quantity);
-    return [{
-      name: name || 'Producto sin nombre',
-      catalogTitle: name && variant && variant.toLowerCase() !== 'default title' ? `${name} ${variant}` : name,
-      productId: item?.product_id ?? item?.productId,
-      quantity: Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null,
-    }];
-  });
-}
 
 function recentOrders(history) {
   return [
