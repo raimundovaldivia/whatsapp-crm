@@ -187,7 +187,7 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
       whatsappChannelId: channel.id,
       markAsRead,
       prepareMedia,
-      scheduleResponse: fn => require('../services/webhook-inbox').defer(`${org.id}:${channel.id}:${parsed.from}${parsed.type === 'sticker' ? ':sticker' : ''}`, fn),
+      scheduleResponse: (fn, onGrouped, messageId) => require('../services/webhook-inbox').defer(`${org.id}:${channel.id}:${parsed.from}${parsed.type === 'sticker' ? ':sticker' : ''}`, fn, onGrouped, messageId),
     });
   }
 }));

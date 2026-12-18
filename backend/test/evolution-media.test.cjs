@@ -77,7 +77,10 @@ test('voice transcript reaches the sales pipeline and history; reply stays on it
   assert.equal(h.saved[0].type, 'audio');
   assert.ok(h.saved[0].mediaId.startsWith('evolution:9:'));
   assert.equal(h.pipelineCalls[0][2], '🎤 Quiero dos cajas para mañana');
-  assert.equal(h.queries[0][1][2], 1);
+  assert.equal(h.queries.find(([sql]) => sql.startsWith('UPDATE messages SET content'))[1][2], 1);
+  const executionEvents = h.queries.filter(([sql]) => sql.includes('UPDATE bot_message_executions'))
+    .map(([, values]) => JSON.parse(values[2])[0]);
+  assert.equal(executionEvents.find(event => event.stage === 'provider_accepted').whatsappMessageId, 'OUT1');
   assert.equal(h.sent[0][2], config);
   assert.equal(h.saved[1].whatsappMessageId, 'OUT1');
 });

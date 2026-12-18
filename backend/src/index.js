@@ -209,6 +209,10 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureBroadcastEvolutionClaims(pool);
   await ensureCustomerStatisticsSchema(pool);
   await ensureWarehouseSalesSchema(pool);
+  if (process.env.SKIP_DATABASE_SETUP === '1') {
+    await pool.query(require('./services/bot-execution').BOT_EXECUTION_SCHEMA);
+  }
+  console.log('[BotExecution] Esquema de ejecuciones listo.');
   if (process.env.SKIP_DATABASE_SETUP === '1') await ensureBillingProfilesSchema(pool);
   await ensureMessageReactionsColumn(pool);
   await ensureMessageReplyQuoteColumn(pool);

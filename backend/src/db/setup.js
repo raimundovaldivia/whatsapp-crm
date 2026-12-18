@@ -1,3 +1,4 @@
+const { BOT_EXECUTION_SCHEMA } = require('../services/bot-execution');
 const { Pool } = require('pg');
 
 const addMessageReactionsColumn = "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reactions JSONB NOT NULL DEFAULT '{}'::jsonb";
@@ -421,6 +422,7 @@ async function setupDatabase() {
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_provider TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_model TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS prompt_version TEXT;
+      ${BOT_EXECUTION_SCHEMA}
       ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_status_check;
       ALTER TABLE messages ADD CONSTRAINT messages_status_check
         CHECK(status IN ('pending','sent','delivered','read','failed'));

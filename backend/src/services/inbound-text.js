@@ -1,4 +1,5 @@
 const db = require('../db/database');
+const { createBotExecution } = require('./bot-execution');
 const pipeline = require('./pipeline');
 const { resumeDivaOnInbound } = require('./conversation-mode');
 const { notifyAdminHumanPendingReply } = require('./notifications');
@@ -22,206 +23,233 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
     sentBy: 'client',
     type: parsed.type || 'text',
     mediaId: parsed.mediaId || null,
+    botExecution: { organizationId: org.id, provider: whatsappConfig?.provider || 'evolution' },
   });
   if (!savedMsg) return;
-  const optedOut = await recordMarketingOptOut(db, org.id, conversation, parsed.text);
+  const execution = createBotExecution(db, org.id, savedMsg.id, parsed.messageId);
+  return execution.run(async () => {
+    const optedOut = await recordMarketingOptOut(db, org.id, conversation, parsed.text);
 
-  if (parsed.attribution) {
-    await db.saveWhatsappAttribution({
-      organizationId: org.id,
-      conversationId: conversation.id,
-      messageId: savedMsg.id,
-      whatsappMessageId: parsed.messageId,
-      provider: whatsappConfig?.provider || (whatsappChannelId ? 'evolution' : 'meta'),
-      attribution: parsed.attribution,
-    });
-  }
-
-  if (parsed.adReferral) {
-    await db.saveAdAttribution({
-      organizationId: org.id,
-      conversationId: conversation.id,
-      messageId: savedMsg.id,
-      referral: parsed.adReferral,
-    }).catch(error => console.warn('[Ads] No se pudo guardar la atribución:', error.message));
-  }
-
-  await db.updateConversationLastMessage(conversation.id, parsed.text, true);
-  if (db.updateLastInbound) await db.updateLastInbound(conversation.id);
-  if (markAsRead) await markAsRead().catch(() => {});
-
-  let updatedConv = await db.getConversationById(conversation.id);
-  io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: savedMsg, conversation: updatedConv });
-  if (optedOut) return;
-  if (typeof deliveryInboundNotifications.notifyAssignedDriversForInbound === 'function') {
-    deliveryInboundNotifications.notifyAssignedDriversForInbound(org.id, updatedConv, parsed.text).catch(() => {});
-  }
-
-  // El mensaje entrante siempre llega al CRM, incluso con el bot apagado.
-  if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return;
-
-  const isSticker = parsed.type === 'sticker';
-  if (isSticker && updatedConv.agent_mode !== 'ai') return;
-  if (updatedConv.campaign_manual_hold) {
-    await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
-    return;
-  }
-
-  if (updatedConv.agent_mode !== 'ai') {
-    const recentHistory = await db.getLastMessages(conversation.id, 20).catch(() => []);
-    if (!(updatedConv.agent_mode === 'coordinating' && updatedConv.last_escalation_at) && isTerminalConversationReply(parsed.text, recentHistory)) {
-      await db.setAgentMode(conversation.id, 'ai');
-      if (typeof db.clearLastEscalation === 'function') await db.clearLastEscalation(conversation.id).catch(() => {});
-      io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
-      return;
-    }
-    const resumed = await resumeDivaOnInbound(conversation, db);
-    if (!resumed) {
-      if (updatedConv.agent_mode === 'human') {
-        await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
-      }
-      return;
-    }
-    io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
-  }
-
-  let prepared = null;
-  if (prepareMedia) {
-    if (!await require('./commercial').permitted(org.id, 'sales_ai')) return;
-    prepared = await prepareMedia();
-    if (prepared.text) {
-      parsed.text = prepared.text;
-      await db.getPool().query(`UPDATE messages SET content=$1 WHERE id=$2 AND conversation_id IN
-        (SELECT id FROM conversations WHERE organization_id=$3)`, [parsed.text, savedMsg.id, org.id]);
-      await db.updateConversationLastMessage(conversation.id, parsed.text);
-      io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: { ...savedMsg, content: parsed.text }, conversation: await db.getConversationById(conversation.id) });
-    }
-  }
-  const respond = async () => {
-    if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return;
-    const beforeResponse = await db.getConversationById(conversation.id);
-    if (!beforeResponse || beforeResponse.agent_mode !== 'ai') return;
-    let textToProcess = parsed.text;
-    if (scheduleResponse && !isSticker) {
-      const messages = await db.getLastMessages(conversation.id, 20);
-      let trailing = [];
-      for (const message of messages) {
-        if (message.direction === 'inbound') trailing.push(message); else trailing = [];
-      }
-      const recent = trailing.filter(message => !message.created_at || new Date(message.created_at).getTime() >= Date.now() - 120000);
-      textToProcess = recent.filter(message => message.type !== 'sticker').map(message => message.content).filter(Boolean).join('\n') || parsed.text;
-    }
-  let result;
-  if (isSticker) {
-    if (beforeResponse.pipeline_state !== 'collecting_order') return;
-    if (await db.getSetting(org.id, 'bot_sales_enabled') === 'false') return;
-    const [draft, history] = await Promise.all([
-      db.getOrderDraft(conversation.id),
-      db.getLastMessages(conversation.id, 30, { includeQueued: true, excludeStickers: true }),
-    ]);
-    if (!draft._reviewed_order || !checkout.shouldRequestStickerConfirmation(history, savedMsg.id)) return;
-    if (!await require('./commercial').permitted(org.id, 'sales_ai')) return;
-    result = { response: checkout.STICKER_REVIEW_REPLY, agentType: 'orders' };
-  } else {
-    let replyTo = null;
-    if (!prepared?.fallback && parsed.quotedMessageId) {
-      const quoted = await db.getMessageByWhatsappId(org.id, parsed.quotedMessageId).catch(error => {
-        console.warn('[Inbound] No se pudo recuperar el mensaje citado:', error.message);
-        return null;
+    if (parsed.attribution) {
+      await db.saveWhatsappAttribution({
+        organizationId: org.id,
+        conversationId: conversation.id,
+        messageId: savedMsg.id,
+        whatsappMessageId: parsed.messageId,
+        provider: whatsappConfig?.provider || (whatsappChannelId ? 'evolution' : 'meta'),
+        attribution: parsed.attribution,
       });
-      if (quoted && String(quoted.conversation_id) === String(conversation.id) && quoted.content) {
-        replyTo = { messageId: savedMsg.id, direction: quoted.direction, text: quoted.content };
+    }
+
+    if (parsed.adReferral) {
+      await db.saveAdAttribution({
+        organizationId: org.id,
+        conversationId: conversation.id,
+        messageId: savedMsg.id,
+        referral: parsed.adReferral,
+      }).catch(error => console.warn('[Ads] No se pudo guardar la atribución:', error.message));
+    }
+
+    await db.updateConversationLastMessage(conversation.id, parsed.text, true);
+    if (db.updateLastInbound) await db.updateLastInbound(conversation.id);
+    if (markAsRead) await markAsRead().catch(() => {});
+
+    let updatedConv = await db.getConversationById(conversation.id);
+    await execution.record('mode_checked', { mode: updatedConv.agent_mode, state: updatedConv.pipeline_state });
+    io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: savedMsg, conversation: updatedConv });
+    if (optedOut) return execution.record('skipped', { reason: 'OPTED_OUT' });
+    if (typeof deliveryInboundNotifications.notifyAssignedDriversForInbound === 'function') {
+      deliveryInboundNotifications.notifyAssignedDriversForInbound(org.id, updatedConv, parsed.text).catch(() => {});
+    }
+
+    // El mensaje entrante siempre llega al CRM, incluso con el bot apagado.
+    if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return execution.record('skipped', { reason: 'DIVA_DISABLED' });
+
+    const isSticker = parsed.type === 'sticker';
+    if (isSticker && updatedConv.agent_mode !== 'ai') return execution.record('skipped', { reason: 'TEAM_HANDLING' });
+    if (updatedConv.campaign_manual_hold) {
+      await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
+      return execution.record('skipped', { reason: 'CAMPAIGN_MANUAL_HOLD' });
+    }
+
+    if (updatedConv.agent_mode !== 'ai') {
+      const recentHistory = await db.getLastMessages(conversation.id, 20).catch(() => []);
+      if (!(updatedConv.agent_mode === 'coordinating' && updatedConv.last_escalation_at) && isTerminalConversationReply(parsed.text, recentHistory)) {
+        await db.setAgentMode(conversation.id, 'ai');
+        if (typeof db.clearLastEscalation === 'function') await db.clearLastEscalation(conversation.id).catch(() => {});
+        io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
+        return execution.record('skipped', { reason: 'TERMINAL_REPLY' });
+      }
+      const resumed = await resumeDivaOnInbound(conversation, db);
+      if (!resumed) {
+        if (updatedConv.agent_mode === 'human') {
+          await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
+        }
+        return execution.record('skipped', { reason: 'TEAM_HANDLING', mode: updatedConv.agent_mode });
+      }
+      io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
+    }
+
+    let prepared = null;
+    if (prepareMedia) {
+      if (!await require('./commercial').permitted(org.id, 'sales_ai')) return execution.record('skipped', { reason: 'COMMERCIAL_ACCESS' });
+      await execution.record('preparing_media');
+      prepared = await prepareMedia();
+      if (prepared.text) {
+        parsed.text = prepared.text;
+        await db.getPool().query(`UPDATE messages SET content=$1 WHERE id=$2 AND conversation_id IN
+          (SELECT id FROM conversations WHERE organization_id=$3)`, [parsed.text, savedMsg.id, org.id]);
+        await db.updateConversationLastMessage(conversation.id, parsed.text);
+        io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: { ...savedMsg, content: parsed.text }, conversation: await db.getConversationById(conversation.id) });
       }
     }
-    result = prepared?.fallback
-      ? { response: prepared.fallback, agentType: 'system' }
-      : await pipeline.processMessage(org.id, conversation.id, textToProcess, null, replyTo ? { replyTo } : undefined);
-  }
-  if (result.skipped || result.duplicate || !result.response) return;
+    const respond = async () => {
+      if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return execution.record('skipped', { reason: 'DIVA_DISABLED' });
+      const beforeResponse = await db.getConversationById(conversation.id);
+      if (!beforeResponse || beforeResponse.agent_mode !== 'ai') return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_RESPONSE', mode: beforeResponse?.agent_mode });
+      let textToProcess = parsed.text;
+      if (scheduleResponse && !isSticker) {
+        const messages = await db.getLastMessages(conversation.id, 20);
+        let trailing = [];
+        for (const message of messages) {
+          if (message.direction === 'inbound') trailing.push(message); else trailing = [];
+        }
+        const recent = trailing.filter(message => !message.created_at || new Date(message.created_at).getTime() >= Date.now() - 120000);
+        textToProcess = recent.filter(message => message.type !== 'sticker').map(message => message.content).filter(Boolean).join('\n') || parsed.text;
+      }
+      await execution.record('processing');
+      let result;
+      if (isSticker) {
+        if (beforeResponse.pipeline_state !== 'collecting_order') return execution.record('skipped', { reason: 'NO_PENDING_STICKER_CONFIRMATION' });
+        if (await db.getSetting(org.id, 'bot_sales_enabled') === 'false') return execution.record('skipped', { reason: 'SALES_DISABLED' });
+        const [draft, history] = await Promise.all([
+          db.getOrderDraft(conversation.id),
+          db.getLastMessages(conversation.id, 30, { includeQueued: true, excludeStickers: true }),
+        ]);
+        if (!draft._reviewed_order || !checkout.shouldRequestStickerConfirmation(history, savedMsg.id)) return execution.record('skipped', { reason: 'NO_PENDING_STICKER_CONFIRMATION' });
+        if (!await require('./commercial').permitted(org.id, 'sales_ai')) return execution.record('skipped', { reason: 'COMMERCIAL_ACCESS' });
+        result = { response: checkout.STICKER_REVIEW_REPLY, agentType: 'orders' };
+      } else {
+        let replyTo = null;
+        if (!prepared?.fallback && parsed.quotedMessageId) {
+          const quoted = await db.getMessageByWhatsappId(org.id, parsed.quotedMessageId).catch(error => {
+            console.warn('[Inbound] No se pudo recuperar el mensaje citado:', error.message);
+            return null;
+          });
+          if (quoted && String(quoted.conversation_id) === String(conversation.id) && quoted.content) {
+            replyTo = { messageId: savedMsg.id, direction: quoted.direction, text: quoted.content };
+          }
+        }
+        result = prepared?.fallback
+          ? { response: prepared.fallback, agentType: 'system' }
+          : await pipeline.processMessage(org.id, conversation.id, textToProcess, execution.logger, replyTo ? { replyTo } : undefined);
+      }
+      await execution.result(result);
+      if (result.skipped || result.duplicate || !result.response) {
+        return execution.record('skipped', { reason: result.reason || (result.duplicate ? 'DUPLICATE' : 'NO_RESPONSE') });
+      }
 
-  const outboundDecision = isSticker ? {} : await pipelineOutbound.evaluatePipelineResult({
-    orgId: org.id,
-    conversationId: conversation.id,
-    userMessage: textToProcess,
-    result,
-  });
-  if (outboundDecision.escalate) {
-    const responseWasReplaced = outboundDecision.response !== result.response;
-    await pipelineOutbound.coordinateConversation({
-      orgId: org.id,
-      conversationId: conversation.id,
-      conversation: beforeResponse,
-      userMessage: textToProcess,
-      reason: outboundDecision.reason,
-      botWasGoingToSay: outboundDecision.botWasGoingToSay,
-      io,
-    });
-    result.response = outboundDecision.response;
-    result.agentType = 'orchestrator';
-    result.productMedia = null;
-    if (responseWasReplaced) {
-      result.aiProvider = null;
-      result.aiModel = null;
-      result.promptVersion = 'escalation-ack-v1';
+      const outboundDecision = isSticker ? {} : await pipelineOutbound.evaluatePipelineResult({
+        orgId: org.id,
+        conversationId: conversation.id,
+        userMessage: textToProcess,
+        result,
+      });
+      if (outboundDecision.escalate) {
+        await execution.record('escalated', { reason: outboundDecision.code });
+        const responseWasReplaced = outboundDecision.response !== result.response;
+        await pipelineOutbound.coordinateConversation({
+          orgId: org.id,
+          conversationId: conversation.id,
+          conversation: beforeResponse,
+          userMessage: textToProcess,
+          reason: outboundDecision.reason,
+          botWasGoingToSay: outboundDecision.botWasGoingToSay,
+          io,
+        });
+        result.response = outboundDecision.response;
+        result.agentType = 'orchestrator';
+        result.productMedia = null;
+        if (responseWasReplaced) {
+          result.aiProvider = null;
+          result.aiModel = null;
+          result.promptVersion = 'escalation-ack-v1';
+        }
+      }
+
+      const beforeSend = await db.getConversationById(conversation.id);
+      if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return execution.record('skipped', { reason: 'DIVA_DISABLED' });
+      if (!beforeSend || beforeSend.agent_mode === 'human') return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_SEND', mode: beforeSend?.agent_mode });
+      const queued = await require('./outbound-message-queue').deferOutsideHours({
+        orgId: org.id, conversationId: conversation.id, text: result.response, sentBy: 'ai', sendingProvider: whatsappConfig.provider || 'meta',
+        inboundMessageId: savedMsg.id, inboundTimestamp: parsed.timestamp, handoff: outboundDecision.escalate,
+        agentType: result.agentType, aiProvider: result.aiProvider, aiModel: result.aiModel, promptVersion: result.promptVersion, productMedia: result.productMedia, io,
+      });
+      if (!queued) await execution.record('sending');
+      const sentResult = queued ? null : await provider.sendTextMessage(parsed.from, result.response, whatsappConfig, { botReply: true });
+      const sentMessageId = provider.messageId(sentResult);
+      if (queued) {
+        await execution.record('deferred_outside_hours', { outboundMessageId: queued.id });
+      } else {
+        await execution.record(sentMessageId ? 'provider_accepted' : 'provider_unconfirmed', { whatsappMessageId: sentMessageId });
+      }
+      const outMsg = queued || await db.saveMessage({
+        conversationId: conversation.id,
+        whatsappMessageId: sentMessageId,
+        direction: 'outbound',
+        content: result.response,
+        sentBy: 'ai',
+        agentType: result.agentType,
+        aiProvider: result.aiProvider,
+        aiModel: result.aiModel,
+        promptVersion: result.promptVersion,
+      });
+      if (!queued) {
+        await execution.record(outMsg ? 'response_saved' : 'response_record_unconfirmed', { outboundMessageId: outMsg?.id });
+        await db.updateConversationLastMessage(conversation.id, result.response);
+      }
+
+      updatedConv = await db.getConversationById(conversation.id);
+      io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: outMsg, conversation: updatedConv });
+
+      if (!queued && result.productMedia) {
+        await require('./product-media-delivery').sendSuggested({
+          suggestion: result.productMedia,
+          orgId: org.id,
+          conversation: updatedConv || conversation,
+          config: whatsappConfig,
+          io,
+          agentType: result.agentType,
+        });
+      }
+
+      if (result.orderCreated) {
+        io?.to(`org_${org.id}`).emit(`order_created_${org.id}`, {
+          conversationId: conversation.id,
+          order: result.orderCreated,
+        });
+      }
+      if (result.adminNotice) {
+        notifyAdmin(org.id, { body: result.adminNotice, kind: 'order', conversationId: conversation.id }).catch(() => {});
+      }
+      if (result.orderUpdated || result.orderCancelled) {
+        const changed = result.orderUpdated || result.orderCancelled;
+        io?.to(`org_${org.id}`).emit(`order_updated_${org.id}`, {
+          conversationId: conversation.id,
+          orderId: changed.orderId,
+          event: result.orderUpdated ? 'updated' : 'cancelled',
+        });
+      }
+      await execution.record('completed', { deferred: Boolean(queued) });
+    };
+    if (scheduleResponse) {
+      await execution.record('queued');
+      await scheduleResponse(() => execution.run(respond),
+        messageId => execution.record('grouped', { nextMessageId: messageId }), savedMsg.id);
+    } else {
+      await respond();
     }
-  }
-
-  const beforeSend = await db.getConversationById(conversation.id);
-  if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return;
-  if (!beforeSend || beforeSend.agent_mode === 'human') return;
-  const queued = await require('./outbound-message-queue').deferOutsideHours({
-    orgId: org.id, conversationId: conversation.id, text: result.response, sentBy: 'ai', sendingProvider: whatsappConfig.provider || 'meta',
-    inboundMessageId: savedMsg.id, inboundTimestamp: parsed.timestamp, handoff: outboundDecision.escalate,
-    agentType: result.agentType, aiProvider: result.aiProvider, aiModel: result.aiModel, promptVersion: result.promptVersion, productMedia: result.productMedia, io,
   });
-  const sentResult = queued ? null : await provider.sendTextMessage(parsed.from, result.response, whatsappConfig, { botReply: true });
-  const outMsg = queued || await db.saveMessage({
-    conversationId: conversation.id,
-    whatsappMessageId: provider.messageId(sentResult),
-    direction: 'outbound',
-    content: result.response,
-    sentBy: 'ai',
-    agentType: result.agentType,
-    aiProvider: result.aiProvider,
-    aiModel: result.aiModel,
-    promptVersion: result.promptVersion,
-  });
-  if (!queued) await db.updateConversationLastMessage(conversation.id, result.response);
-
-  updatedConv = await db.getConversationById(conversation.id);
-  io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: outMsg, conversation: updatedConv });
-
-  if (!queued && result.productMedia) {
-    await require('./product-media-delivery').sendSuggested({
-      suggestion: result.productMedia,
-      orgId: org.id,
-      conversation: updatedConv || conversation,
-      config: whatsappConfig,
-      io,
-      agentType: result.agentType,
-    });
-  }
-
-  if (result.orderCreated) {
-    io?.to(`org_${org.id}`).emit(`order_created_${org.id}`, {
-      conversationId: conversation.id,
-      order: result.orderCreated,
-    });
-  }
-  if (result.adminNotice) {
-    notifyAdmin(org.id, { body: result.adminNotice, kind: 'order', conversationId: conversation.id }).catch(() => {});
-  }
-  if (result.orderUpdated || result.orderCancelled) {
-    const changed = result.orderUpdated || result.orderCancelled;
-    io?.to(`org_${org.id}`).emit(`order_updated_${org.id}`, {
-      conversationId: conversation.id,
-      orderId: changed.orderId,
-      event: result.orderUpdated ? 'updated' : 'cancelled',
-    });
-  }
-  };
-  if (scheduleResponse) scheduleResponse(respond);
-  else await respond();
 }
 
 module.exports = { processInboundText };

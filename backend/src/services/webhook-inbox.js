@@ -10,10 +10,12 @@ function track(promise) {
   work.getStore()?.pending.push(promise);
   return promise;
 }
-function defer(key, fn) {
+function defer(key, fn, onGrouped, messageId) {
   const context = work.getStore();
   if (!context) throw new Error('Pipeline fuera del worker durable');
-  context.deferred.set(key, fn);
+  const previous = context.deferred.get(key);
+  context.deferred.set(key, { fn, onGrouped });
+  return previous?.onGrouped?.(messageId);
 }
 function streamInfo(provider, body, event) {
   const value = body?.entry?.[0]?.changes?.[0]?.value;
@@ -102,7 +104,7 @@ async function processNext() {
           await fn({ body: job.payload, headers: job.headers, params: job.params }, res);
         }
         // Persist every message first; run only latest response for each conversation.
-        for (const fn of context.deferred.values()) await fn();
+        for (const { fn } of context.deferred.values()) await fn();
         while (context.pending.length) await Promise.all(context.pending.splice(0));
       });
       await pool.query("UPDATE webhook_inbox SET status='completed',updated_at=NOW() WHERE id=ANY($1::bigint[]) AND status='processing'", [ids]);
