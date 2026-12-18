@@ -1,5 +1,5 @@
 const db = require('../db/database');
-const { checkSendWindow } = require('./broadcast-send-window');
+const { checkSendWindow, sendWindowLabel } = require('./broadcast-send-window');
 const { DISCONNECTED_CODE, DISCONNECTED_MESSAGE } = require('./broadcast-evolution-disconnect');
 const DIRECT_INTERVAL_SECONDS = 60;
 const DIRECT_BATCH_SIZE = 10;
@@ -27,7 +27,7 @@ async function sendingMethods(orgId) {
       phoneEnding: String(c.phone_number || '').replace(/\D/g, '').slice(-4),
       available: c.status === 'connected' && !c.connection_warning, connectionStatus: c.status,
       warning: c.connection_warning || null, checkedAt: c.checked_at, intervalSeconds: DIRECT_INTERVAL_SECONDS,
-      batchSize: DIRECT_BATCH_SIZE, batchPauseSeconds: DIRECT_BATCH_PAUSE_SECONDS,
+      batchSize: DIRECT_BATCH_SIZE, batchPauseSeconds: DIRECT_BATCH_PAUSE_SECONDS, sendWindowLabel: sendWindowLabel(),
     })),
   ];
 }

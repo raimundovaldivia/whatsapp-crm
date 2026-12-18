@@ -1,0 +1,120 @@
+.reengagement-campaign {
+  display: grid;
+  gap: 10px;
+  padding: 12px clamp(10px, 2vw, 20px);
+  color: var(--campaign-text);
+}
+
+.reengagement-campaign__section {
+  min-width: 0;
+  border: 1px solid var(--campaign-border);
+  border-radius: 10px;
+  background: var(--campaign-panel);
+  padding: 12px;
+}
+
+.reengagement-campaign__heading,
+.reengagement-campaign__row,
+.reengagement-campaign__hours,
+.reengagement-campaign__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reengagement-campaign__heading {
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.reengagement-campaign__heading h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.reengagement-campaign__heading h3 span {
+  display: inline-block;
+  margin-inline-start: 8px;
+  color: var(--campaign-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.reengagement-campaign__channels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 8px;
+}
+
+.reengagement-campaign__channels button {
+  overflow-wrap: anywhere;
+}
+
+.reengagement-campaign__channels button:disabled:not([aria-pressed='true']) {
+  opacity: .65;
+}
+
+.reengagement-campaign__hours {
+  color: var(--campaign-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.reengagement-campaign__schedule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px 20px;
+  color: var(--campaign-muted);
+  font-size: 12px;
+}
+
+.reengagement-campaign__date {
+  display: grid;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.reengagement-campaign__date input {
+  width: min(230px, 100%);
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--campaign-border);
+  border-radius: 6px;
+  background: var(--campaign-card);
+  color: var(--campaign-text);
+}
+
+.reengagement-campaign__pacing {
+  min-width: 0;
+}
+
+.reengagement-campaign__pacing > label {
+  margin-bottom: 0 !important;
+}
+
+.reengagement-campaign__note,
+.reengagement-campaign__phones {
+  margin: 10px 0 0;
+  color: var(--campaign-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.reengagement-campaign__phones summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.reengagement-campaign__actions {
+  justify-content: flex-end;
+}
+
+.reengagement-campaign__template {
+  margin-top: 8px;
+}
+
+.reengagement-campaign__template select {
+  max-width: 100%;
+}

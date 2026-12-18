@@ -3066,12 +3066,18 @@ async function sendBulk(req, res) {
           results.push({ phone: item.phone, success: false, skipped: true, error });
           continue;
         }
-        const permit = await require('../services/broadcast-sender').claimDirectSlot(req.orgId, sendingChannelId, pacing, campaignId);
-        if (!permit.allowed) {
+        const deferSend = async permit => {
           await releaseEvolutionRecipient(getPool(), req.orgId, item.phone, evolutionClaim);
           evolutionClaim = null;
-          return res.status(429).json({ rateLimited: true, retryAfterSeconds: permit.retryAfterSeconds, outsideSendWindow: Boolean(permit.outsideSendWindow), error: permit.outsideSendWindow ? 'Fuera del horario de envío: 08:00 a 22:30, hora de Chile' : 'Pausa entre mensajes directos' });
-        }
+          return res.status(429).json({
+            rateLimited: true,
+            retryAfterSeconds: permit.retryAfterSeconds,
+            outsideSendWindow: Boolean(permit.outsideSendWindow),
+            error: permit.outsideSendWindow ? 'Fuera del horario de envío de Evolution' : 'Pausa entre mensajes directos',
+          });
+        };
+        const permit = await require('../services/broadcast-sender').claimDirectSlot(req.orgId, sendingChannelId, pacing, campaignId);
+        if (!permit.allowed) return await deferSend(permit);
         nextSendDelaySeconds = permit.nextSendDelaySeconds;
         // Diva handles structured combo selections and applies their campaign price.
         const hasCombo = require('../services/campaign-offers').offerListFrom(item)
@@ -3082,6 +3088,9 @@ async function sendBulk(req, res) {
           if (!paused) throw new Error('No se pudo reservar el chat para atención personal');
         }
         savedContent = String(item.message).trim();
+        // The job may have crossed the cutoff during recipient or pacing preparation.
+        const window = await require('../services/broadcast-send-window').checkSendWindow(getPool());
+        if (!window.allowed) return await deferSend(window);
         evolutionAttempted = true;
         sentResult = await require('../services/evolution-whatsapp').sendTextMessage(item.phone, savedContent, wc);
         if (!sentResult?.messageId && !sentResult?.key?.id) {
