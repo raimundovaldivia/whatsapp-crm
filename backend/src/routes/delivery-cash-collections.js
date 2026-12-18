@@ -10,6 +10,7 @@ const today = "(NOW() AT TIME ZONE 'America/Santiago')::date";
 const managers = requireRole('owner', 'admin', 'supervisor', 'coordinador');
 const drivers = requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor');
 const error = (status, message) => Object.assign(new Error(message), { status });
+const collectionIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const routeDate = "(COALESCE(r.started_at, r.sent_at, r.created_at) AT TIME ZONE 'America/Santiago')::date";
 const activeToday = `r.status IN ('draft','sent','in_progress') AND r.driver_user_id IS NOT NULL AND ${routeDate} = ${today}`;
 
@@ -19,6 +20,12 @@ function orderReference(input) {
   if (!['bot','shopify'].includes(source) || !/^[1-9]\d{0,29}$/.test(key)
       || (source === 'bot' && Number(key) > 2147483647)) throw error(400, 'Pedido inválido.');
   return { source, key, stopKey: `${source}_${key}` };
+}
+
+function readDestination(value) {
+  const destination = typeof value === 'string' ? value.trim() : '';
+  if (!destination || destination.length > 300) throw error(400, 'Confirma la dirección o el pin.');
+  return destination;
 }
 
 async function getOrder(client, orgId, ref, lock = false) {
@@ -119,9 +126,10 @@ router.get('/options', managers, handle(async (pool, req) => {
 router.post('/', managers, handle(async (client, req) => {
   const ref = orderReference(req.body);
   const routeId = req.body.routeId == null ? null : Number(req.body.routeId);
-  const destination = typeof req.body.destination === 'string' ? req.body.destination.trim() : '';
-  if ((routeId !== null && (!Number.isInteger(routeId) || routeId < 1 || routeId > 2147483647))
-      || !destination || destination.length > 300) throw error(400, 'Confirma la dirección o el pin.');
+  const destination = readDestination(req.body.destination);
+  if (routeId !== null && (!Number.isInteger(routeId) || routeId < 1 || routeId > 2147483647)) {
+    throw error(400, 'Ruta inválida.');
+  }
   if (routeId !== null) {
     const { rows: [route] } = await client.query(
       `SELECT r.id FROM delivery_routes r WHERE r.id=$1 AND r.organization_id=$2 AND ${activeToday} FOR UPDATE`,
@@ -153,10 +161,26 @@ router.post('/', managers, handle(async (client, req) => {
   return { collection };
 }, { transaction: true }));
 
+router.patch('/:id/destination', managers, handle(async (pool, req) => {
+  const { id } = req.params;
+  if (!collectionIdPattern.test(id)) throw error(400, 'Cobro inválido.');
+  const destination = readDestination(req.body?.destination);
+  const { rows: [collection] } = await pool.query(
+    `UPDATE delivery_cash_collections c SET destination=$3
+       WHERE c.organization_id=$1 AND c.id=$2 AND c.status='pending'
+         AND (c.route_id IS NULL OR EXISTS (
+           SELECT 1 FROM delivery_routes r WHERE r.id=c.route_id
+             AND r.organization_id=c.organization_id AND r.status='cancelled'
+         ))
+       RETURNING c.*`, [req.orgId, id, destination]);
+  if (!collection) throw error(409, 'El cobro ya no está disponible para editar. Actualiza los pedidos pendientes.');
+  return { collection };
+}));
+
 router.patch('/:id', drivers, handle(async (client, req) => {
   const id = req.params.id;
   const amount = req.body.amount;
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+  if (!collectionIdPattern.test(id)
       || !Number.isSafeInteger(amount) || amount < 0 || amount > 2147483647)
     throw error(400, 'Ingresa un monto válido.');
   const constraints = req.role === 'repartidor' ? req.userId : null;
