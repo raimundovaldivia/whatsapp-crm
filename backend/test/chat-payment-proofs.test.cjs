@@ -34,7 +34,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
     "(3,1,2,'entregado',27500,'transferencia',NOW(),NULL,NULL)," +
     "(4,2,3,'paid',27500,'transferencia',NOW(),NULL,NULL);"
   );
-  await ensureOrderInstallments(db);
+  await ensureOrderInstallments({ query: db.exec.bind(db) });
   const apply = (id, orderId, action, amount, reference) =>
     updateFromChat(pool, 1, 7, id, { action, orderId, amount, reference });
   assert.deepEqual((await getContext(pool, 1, 1)).orders.map(row => row.id).sort(), [1,2]);
