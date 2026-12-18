@@ -24,12 +24,14 @@ async function latestForConversation(pool, orgId, conversationId) {
   return rows[0] || null;
 }
 
-/** Última oferta enviada por cada producto de la conversación (una vigente por producto). */
+/** Conserva cada descuento y el último precio fijo por producto de la conversación. */
 async function activeForConversation(pool, orgId, conversationId) {
   const { rows } = await pool.query(
     `SELECT DISTINCT ON (offer_key, member.product_id) po.*, member.product_id AS eligible_product_id,
             pr.title AS product_title, sent_message.content AS campaign_message_content,
-            CASE WHEN po.scope ? 'combo_groups' THEN 'combo:' || lower(trim(po.scope->>'combo_name')) ELSE 'product' END AS offer_key
+            CASE WHEN po.scope ? 'discount_pct' THEN 'discount:' || po.id
+                 WHEN po.scope ? 'combo_groups' THEN 'combo:' || lower(trim(po.scope->>'combo_name'))
+                 ELSE 'product' END AS offer_key
        FROM campaign_offers po
        CROSS JOIN LATERAL jsonb_array_elements_text(
          CASE WHEN po.scope ? 'combo_groups' THEN '[null]'::jsonb
@@ -74,21 +76,22 @@ async function createDraft(pool, orgId, conversationId, fields) {
   return rows[0];
 }
 
-/** Tras un envío aceptado: esta oferta pasa a `sent` y las pendientes anteriores a `superseded`. */
+/** Activa la oferta enviada. Solo los precios fijos y combos conservan su regla de reemplazo. */
 async function markSent(pool, orgId, offerId, messageId, now = new Date()) {
   const { rows: [current] } = await pool.query(
     `SELECT ${COLUMNS} FROM campaign_offers WHERE organization_id = $1 AND id = $2`, [orgId, offerId]);
   if (!current) throw new Error('Oferta no encontrada');
-  await pool.query(
-    `UPDATE campaign_offers SET status = 'superseded', superseded_at = $3::timestamptz
-      WHERE organization_id = $1 AND conversation_id = $2 AND status = 'sent' AND id <> $4
-        AND (scope->>'discount_target' = 'order'
-          OR CASE WHEN $7::boolean THEN product_id IS NOT NULL
-               WHEN $6::text IS NOT NULL THEN scope ? 'combo_groups' AND lower(trim(scope->>'combo_name')) = lower(trim($6))
-               ELSE product_id = $5 AND scope->'product_ids' IS NULL AND scope->'combo_groups' IS NULL END)`,
-    [orgId, current.conversation_id, now.toISOString(), offerId, current.product_id,
-      combos.groupsOf(current) ? current.scope.combo_name : null, rules.isOrderDiscount(current)],
-  );
+  if (!rules.isDiscountOffer(current)) {
+    await pool.query(
+      `UPDATE campaign_offers SET status = 'superseded', superseded_at = $3::timestamptz
+        WHERE organization_id = $1 AND conversation_id = $2 AND status = 'sent' AND id <> $4
+          AND NOT COALESCE(scope ? 'discount_pct', false)
+          AND CASE WHEN $6::text IS NOT NULL THEN scope ? 'combo_groups' AND lower(trim(scope->>'combo_name')) = lower(trim($6))
+                   ELSE product_id = $5 AND scope->'product_ids' IS NULL AND scope->'combo_groups' IS NULL END`,
+      [orgId, current.conversation_id, now.toISOString(), offerId, current.product_id,
+        combos.groupsOf(current) ? current.scope.combo_name : null],
+    );
+  }
   const { rows } = await pool.query(
     `UPDATE campaign_offers SET status = 'sent', sent_at = $3::timestamptz, message_id = $4::integer
       WHERE organization_id = $1 AND id = $2 RETURNING ${COLUMNS}`,

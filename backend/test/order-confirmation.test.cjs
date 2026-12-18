@@ -316,6 +316,10 @@ function fixture(options = {}) {
       },
       generateOrderResponse: async () => options.response || '¿Todo correcto?',
     },
+    ...(options.campaignOffers && { './campaign-offers-store': {
+      ...require('../src/services/campaign-offers-store'),
+      activeForConversation: async () => options.campaignOffers,
+    } }),
     './order-pricing': require('../src/services/order-pricing'),
     './order-quote': require('../src/services/order-quote'),
     './promotion-context': require('../src/services/promotion-context'),
@@ -947,4 +951,39 @@ test('solicitar retiro conserva el borrador y deriva sin crear un despacho', asy
   const saved = f.calls.states.at(-1)[2];
   assert.equal(saved.fulfillment_mode, 'pickup');
   assert.deepEqual(saved.items, initial.items);
+});
+
+test('Diva cotiza y guarda Jumbo de 120 y queso con el mejor descuento vigente por producto', async () => {
+  const jumbo = 'Huevos Jumbo · Caja de 120';
+  const cheese = 'Queso fresco · 700 g';
+  const history = [];
+  const offer = (id, pct, productIds, expires_at = '2099-01-03') => ({
+    id, status: 'sent', sent_at: `2026-12-17T19:0${id}:00Z`, expires_at,
+    scope: productIds ? { discount_target: 'products', discount_pct: pct, product_ids: productIds }
+      : { discount_target: 'order', discount_pct: pct },
+  });
+  const f = fixture({
+    history,
+    products: [
+      { id: 42, title: jumbo, price: 44400, stock: 10, active: true },
+      { id: 43, title: cheese, price: 10000, stock: 10, active: true },
+    ],
+    draft: { ...draft(), items: [{ product_name: jumbo, quantity: 1 }, { product_name: cheese, quantity: 1 }] },
+    campaignOffers: [offer(1, 30, ['42']), offer(2, 20), offer(3, 15, ['42']), offer(4, 60, null, '2026-12-17')],
+  });
+  const turn = message => f.pipeline.processMessage(7, 91, message, null, { now: '2026-12-18T15:00:00Z' });
+  const review = await turn('Estos son mis datos');
+  assert.match(review.response, /Jumbo.*31\.080/);
+  assert.match(review.response, /Queso.*8\.000/);
+  assert.match(review.response, /Total: \$39\.080/);
+  assert.equal(f.calls.orders.length, 0);
+  history.push({ direction: 'outbound', content: review.response });
+  const confirmation = await turn('Sí, todo correcto');
+  assert.match(confirmation.response, /Total: \$39\.080/);
+  assert.equal(f.calls.orders.length, 1);
+  const [order] = f.calls.orders;
+  assert.equal(order.totalPrice, 39080);
+  assert.deepEqual(order.items.map(({ price, campaign_group_id }) => [price, campaign_group_id]), [
+    [31080, 1], [8000, 2],
+  ]);
 });
