@@ -7,6 +7,9 @@ const normalize = value => String(value || '').normalize('NFD')
 const legacyTray = /^(?:🥚\s*)?huevos de campo tamano (jumbo|xl|l|m)(?: (blancos|cafes|mixtos))? bandeja (?:de )?(20|30)(?: unidades)?(?: (blancos|cafes|mixtos))?$/u;
 const catalogTray = /^huevos (jumbo|xl|l|m) (?:blancos|cafes|mixtos) bandeja de (20|30)$/;
 
+const legacyBusinessBox = /^b2b huevos (cafe(?:s)?|blancos?|mixtos?) (jumbo|xl|l|m|s)(?: caja (?:de )?(\d{2,3}))?$/;
+const catalogBox = /^huevos (jumbo|xl|l|m|s) (?:cafes?|blancos?|mixtos?) caja de (\d{2,3})(?: huevos)?$/;
+
 export function historicalItems(raw) {
   let items = raw;
   if (typeof raw === 'string') {
@@ -44,6 +47,22 @@ export function repeatOrderProducts(order, products) {
         return format?.[1] === size && format[2] === units &&
           (!color || eggColor(product) === (color === 'cafes' ? 'cafe' : color));
       });
+    }
+    const businessBox = !options.length && title.match(legacyBusinessBox);
+    if (businessBox) {
+      const [, colorName, size, units] = businessBox;
+      const color = eggColor({ title: colorName });
+      options = available.filter(product => {
+        if (!product.is_business && !(product.customer_type === 'empresa' && product.special_price)) return false;
+        const format = normalize(product.title).match(catalogBox);
+        return format?.[1] === size && eggColor(product) === color && (!units || format[2] === units);
+      });
+
+      const sameBox = order.source === 'bot' && options.find(product => String(product.id) === String(item.productId));
+      if (sameBox) return { item, options: [sameBox] };
+
+      // El nombre anterior no indica cuántos huevos trae la caja.
+      if (!units && options.length) return { item, options, confirmFormat: true };
     }
     return { item, options };
   });

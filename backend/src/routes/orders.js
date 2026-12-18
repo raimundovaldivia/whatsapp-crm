@@ -320,7 +320,7 @@ router.get('/history/:phone', async (req, res) => {
              COALESCE(shipping_address2, raw_json->'shippingAddress'->>'address2') AS shipping_address2,
              shipping_address_description, shipping_city, manual_delivery_point, payment_method, payment_marked_at,
              payment_cash_amount, payment_transfer_amount, payment_record_source,
-             crm_status, delivered_at
+             crm_status, delivered_at, delivery_date::text AS delivery_date
       FROM shopify_orders
       WHERE organization_id = $1
         AND customer_phone = ANY($2::text[])
@@ -331,7 +331,7 @@ router.get('/history/:phone', async (req, res) => {
     const { rows: botOrders } = await pool.query(`
       SELECT id, customer_name, total_price, status, created_at, items, shipping_address, manual_delivery_point,
              payment_method, payment_marked_at, payment_cash_amount,
-             payment_transfer_amount, payment_record_source, delivered_at
+             payment_transfer_amount, payment_record_source, delivered_at, delivery_date::text AS delivery_date
       FROM orders
       WHERE organization_id = $1
         AND customer_phone = ANY($2::text[])

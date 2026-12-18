@@ -287,6 +287,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       address,
       city,
       ...details,
+      deliveryDate: order.delivery_date,
       note: order.delivery_note || (order._source === 'bot' ? order.notes : '') || '',
       updateContact: true,
       items: items.map((item, index) => ({
@@ -1140,7 +1141,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       else uncertainItems.push(`${title} × ${quantity} (revisar cantidad)`);
     }
     if (!Object.keys(items).length) {
-      setOrderError(`No se pudieron cargar los productos de ${label}. Revisa sus cantidades y disponibilidad en el catálogo.`);
+      setOrderError(`No se pudo repetir ${label}. ${uncertainItems.join(' · ')}`);
       return;
     }
     if (Object.keys(orderItems).length && !window.confirm(`¿Reemplazar los productos de la nueva orden con los de ${label}?`)) return;
@@ -2189,6 +2190,12 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                                 {items.map(it => `${it.quantity}x ${it.name || it.title}`).join(' · ')}
                               </div>
                             )}
+                            {o.delivery_date && (
+                              <div style={{ fontSize:'11px', color:colors.textSecondary, marginTop:'6px' }}>
+                                <strong>Fecha de entrega</strong>{' '}
+                                <time dateTime={o.delivery_date}>{o.delivery_date.split('-').reverse().join('-')}</time>
+                              </div>
+                            )}
                             {(o.delivery_note || (!isShopify && o.notes)) && (
                               <div style={{ fontSize:'11px', color:isDark?'#fcd58a':'#8a5707', backgroundColor:isDark?'#33270f':'#fff7df', border:`1px solid #f59e0b44`, borderRadius:'7px', marginTop:'6px', padding:'5px 7px', display:'flex', alignItems:'flex-start', gap:'5px' }}>
                                 <StickyNote size={12} style={{ marginTop:'1px', flexShrink:0 }} />
@@ -2331,6 +2338,12 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                       details={historyEdit} onDetailsChange={data => setHistoryEdit(current => ({ ...current, ...addressDetails(data) }))}
                       onAddressChange={value => setHistoryEdit(current => ({ ...current, address:value }))}
                       onCityChange={value => setHistoryEdit(current => ({ ...current, city:value }))} colors={colors} />
+                    <div style={{ marginTop:'13px', fontSize:'12px', color:colors.textSecondary }}>
+                      <strong>Fecha de entrega</strong>{' '}
+                      {historyEdit.deliveryDate
+                        ? <time dateTime={historyEdit.deliveryDate} style={{ color:colors.textPrimary }}>{historyEdit.deliveryDate.split('-').reverse().join('-')}</time>
+                        : 'Sin fecha registrada'}
+                    </div>
                     <div style={{ marginTop:'13px' }}>
                       <div style={{ fontSize:'11px', fontWeight:800, color:colors.textSecondary, textTransform:'uppercase', letterSpacing:'.5px', marginBottom:'6px' }}>Nota para el despacho</div>
                       <textarea value={historyEdit.note} onChange={e => setHistoryEdit(current => ({ ...current, note:e.target.value }))}

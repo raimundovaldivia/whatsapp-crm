@@ -2415,8 +2415,8 @@ function NewOrderModal({ colors, repeatFrom, onClose, onSaved }) {
       repeatPending.current = false;
       const originalItems = historicalItems(repeatFrom.raw.items);
       const lines = repeatOrderProducts({ source: repeatFrom.source, items: originalItems }, catalog);
-      setItems(lines.map(({ item, options }) => {
-        const product = options.length === 1 ? options[0] : null;
+      setItems(lines.map(({ item, options, confirmFormat }) => {
+        const product = options.length === 1 && !confirmFormat ? options[0] : null;
         return {
           productId: product ? String(product.id) : '',
           name: product?.title ?? item.catalogTitle,
