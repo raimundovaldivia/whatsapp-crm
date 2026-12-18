@@ -476,6 +476,7 @@ const STEPS = ['select', 'optimize', 'assign', 'done'];
 function NuevoReparto({ colors }) {
   const [step,           setStep]           = useState('select');
   const [cashCollections, setCashCollections] = useState([]);
+  const [loadingCashCollections, setLoadingCashCollections] = useState(true);
   const [cashAssignments, setCashAssignments] = useState({});
   const [orders,         setOrders]         = useState([]);
   const [loadingOrders,  setLoadingOrders]  = useState(true);
@@ -498,11 +499,15 @@ function NuevoReparto({ colors }) {
   const [reschedId,     setReschedId]     = useState(null);     // `${source}_${id}` con el selector de fecha abierto
   const [reschedDate,   setReschedDate]   = useState('');       // YYYY-MM-DD elegida
   const [locationOrder, setLocationOrder] = useState(null);
+  const [cashLocation, setCashLocation] = useState(null);
+  const [reviewOnly, setReviewOnly] = useState(false);
   const [locationNotice, setLocationNotice] = useState('');
 
   const loadCashCollections = useCallback(() => {
+    setLoadingCashCollections(true);
     api.get('/delivery/cash-collections/pending').then(response => setCashCollections(response.data.collections || []))
-      .catch(err => setError(err.response?.data?.error || 'No se pudieron cargar los cobros pendientes.'));
+      .catch(err => setError(err.response?.data?.error || 'No se pudieron cargar los cobros pendientes.'))
+      .finally(() => setLoadingCashCollections(false));
   }, []);
 
   useEffect(() => {
@@ -569,25 +574,37 @@ function NuevoReparto({ colors }) {
     } catch (e) { alert(e.response?.data?.error || e.message); }
   }
 
-  function toggleOrder(o) {
-    const k = `${o.source}_${o.id}`;
-    setSelected(prev => {
-      const n = new Set(prev);
-      n.has(k) ? n.delete(k) : n.add(k);
-      return n;
+  function toggleStop(key) {
+    setSelected(previous => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
     });
   }
 
   const selectedOrders = orders.filter(o => selected.has(`${o.source}_${o.id}`));
   const selectedCashCollections = cashCollections.filter(collection => selected.has(collection.id));
   const selectedCount = selectedOrders.length + selectedCashCollections.length;
+  const pendingCount = orders.length + cashCollections.length;
+  const allSelected = pendingCount > 0 && selectedCount === pendingCount;
+  const selectionBusy = loadingOrders || optimizing || sending || step !== 'select';
+
+  function toggleAllStops() {
+    setSelected(allSelected
+      ? new Set()
+      : new Set([...orders.map(deliveryStopKey), ...cashCollections.map(visit => visit.id)]));
+  }
+
   const pendingLoad = summarizeRouteLoad(orders);
   const selectedLoad = selectedOrders.length === orders.length
     ? pendingLoad
     : summarizeRouteLoad(selectedOrders);
   const outsideOrders = orders.filter(o => o.coverage?.status === 'outside');
   const reviewOrders = orders.filter(o => ['outside', 'unlocated'].includes(o.coverage?.status));
-  const selectedForReview = reviewOrders.filter(o => selected.has(`${o.source}_${o.id}`)).length;
+  const selectedForReview = reviewOrders.filter(o => selected.has(deliveryStopKey(o))).length;
+  const showingReview = reviewOnly && reviewOrders.length > 0;
+  const visibleOrders = showingReview ? reviewOrders : orders;
 
   async function handleOptimize(routeOrders = selectedOrders, addressChanged = false) {
     if ((!routeOrders.length && !selectedCashCollections.length) || optimizing) return;
@@ -782,6 +799,7 @@ function NuevoReparto({ colors }) {
     // Recargar pedidos
     loadCashCollections();
     setCashAssignments({});
+    setReviewOnly(false);
     setLoadingOrders(true);
     api.get('/delivery/orders')
       .then(r => {
@@ -828,15 +846,24 @@ function NuevoReparto({ colors }) {
   return (
     <div style={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
       {/* Columna izquierda: selección de pedidos */}
-      <div style={{ width: '360px', borderRight: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+      <div style={{ width: 'min(360px, 100%)', borderRight: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
         <div style={{ padding: '16px', borderBottom: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ color: colors.textPrimary, fontWeight: 700, fontSize: '14px' }}>
-            Pedidos pendientes {loadingOrders ? '' : `(${orders.length + cashCollections.length})`}
+            Pedidos pendientes {loadingOrders ? '' : `(${pendingCount})`}
           </span>
-          <span style={{ color: colors.textMuted, fontSize: '12px' }}>
+          <span aria-live="polite" style={{ color: colors.textSecondary, fontSize: '12px' }}>
             {selectedCount} seleccionados
           </span>
         </div>
+
+        {!loadingOrders && pendingCount > 0 && (
+          <div style={{ padding: '8px 16px', borderBottom: `1px solid ${colors.border}` }}>
+            <button type="button" disabled={selectionBusy || loadingCashCollections} onClick={toggleAllStops}
+              style={{ ...ui.btn(colors, 'secondary'), fontSize: 12, minHeight: 34 }}>
+              {allSelected ? 'Deseleccionar todo' : 'Seleccionar todo'}
+            </button>
+          </div>
+        )}
 
         {!loadingOrders && orders.length > 0 && (
           <div aria-live="polite" style={{ padding: '9px 16px', borderBottom: `1px solid ${colors.border}`, fontSize: '12px', display: 'grid', gap: '5px' }}>
@@ -866,7 +893,13 @@ function NuevoReparto({ colors }) {
         {reviewOrders.length > 0 && (
           <div style={{ margin: '10px 12px 0', padding: '9px 11px', backgroundColor: '#3a180d', border: '1px solid #ef444466', borderRadius: '9px', color: '#fecaca', fontSize: '11px', lineHeight: 1.45 }}>
             <strong>📍 {reviewOrders.length} dirección{reviewOrders.length === 1 ? '' : 'es'} por revisar.</strong>{' '}
-            {outsideOrders.length ? `${outsideOrders.length} fuera del rango configurado. ` : ''}{selectedForReview} de {reviewOrders.length} seleccionadas para despacho. Verifica la ubicación antes de despachar.
+            {outsideOrders.length ? `${outsideOrders.length} fuera del rango configurado. ` : ''}{selectedForReview} de {reviewOrders.length} seleccionadas para despacho.
+            <div style={{ marginTop: 5 }}>
+              <button type="button" disabled={selectionBusy} onClick={() => setReviewOnly(value => !value)}
+                style={{ ...ui.btn(colors, 'secondary'), fontSize: 12, minHeight: 32 }}>
+                {showingReview ? 'Ver todos los pedidos' : 'Revisar direcciones'}
+              </button>
+            </div>
           </div>
         )}
 
@@ -887,23 +920,25 @@ function NuevoReparto({ colors }) {
           </div>
         ) : (
           <div style={{ flex: 1, overflowY: 'auto' }}>
-            {cashCollections.map(visit => <label key={visit.id} style={{ display:'flex', gap:10, cursor:'pointer',
-              padding:'12px 16px', borderBottom:`1px solid ${colors.border}`, color:colors.textPrimary }}>
-              <input type="checkbox" checked={selected.has(visit.id)}
-                onChange={() => setSelected(previous => {
-                  const next = new Set(previous);
-                  if (next.has(visit.id)) next.delete(visit.id); else next.add(visit.id);
-                  return next;
-                })} />
-              <span><strong>{visit.customer_name} · {CLP(visit.scheduled_balance)}</strong><br />
-                <span style={{ color:colors.textSecondary }}>Cobro en efectivo · {visit.order_label}<br />{visit.destination}</span>
-              </span>
-            </label>)}
-            {orders.map(o => {
+            {!showingReview && cashCollections.map(visit => (
+              <div key={visit.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10,
+                padding: '12px 16px', borderBottom: `1px solid ${colors.border}`, color: colors.textPrimary }}>
+                <input type="checkbox" checked={selected.has(visit.id)} disabled={selectionBusy}
+                  aria-label={`Seleccionar cobro de ${visit.customer_name}`}
+                  onChange={() => toggleStop(visit.id)} style={{ marginTop: 4 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <strong style={{ fontSize: 13 }}>{visit.customer_name} · {CLP(visit.scheduled_balance)}</strong>
+                  <div style={{ color: colors.textSecondary, fontSize: 12 }}>Cobro en efectivo · {visit.order_label}</div>
+                  <DeliveryLocationEditor order={{ fullAddress: visit.destination, customerName: visit.customer_name }}
+                    colors={colors} disabled={selectionBusy} onEdit={() => setCashLocation(visit)} />
+                </div>
+              </div>
+            ))}
+            {visibleOrders.map(o => {
               const k       = `${o.source}_${o.id}`;
               const checked = selected.has(k);
               return (
-                <div key={k} onClick={() => toggleOrder(o)} style={{
+                <div key={k} onClick={() => { if (!selectionBusy) toggleStop(k); }} style={{
                   display: 'flex', alignItems: 'flex-start', gap: '10px',
                   padding: '12px 16px', cursor: 'pointer',
                   borderBottom: `1px solid ${colors.border}`,
@@ -1215,6 +1250,10 @@ function NuevoReparto({ colors }) {
       </div>
       {locationOrder && <DeliveryLocationDialog order={locationOrder} colors={colors}
         onSaved={step === 'assign' ? saveOptimizedLocation : applyLocation} onClose={() => setLocationOrder(null)} />}
+      {cashLocation && <DeliveryLocationDialog cashCollectionId={cashLocation.id} colors={colors}
+        order={{ fullAddress: cashLocation.destination, customerName: cashLocation.customer_name }}
+        onSaved={collection => setCashCollections(previous => previous.map(visit => visit.id === collection.id ? collection : visit))}
+        onClose={() => setCashLocation(null)} />}
     </div>
   );
 }
