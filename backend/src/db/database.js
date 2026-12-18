@@ -1405,11 +1405,9 @@ async function cancelScheduledOrder(id, orgId) {
 
 // ─── MESSAGES ─────────────────────────────────────────────────────
 
-async function saveMessage({ conversationId, whatsappMessageId, direction, content, type = 'text', status = null, sentBy = 'ai', agentType = null, mediaId = null, aiProvider = null, aiModel = null, promptVersion = null, replyQuote = null }) {
+async function saveMessage({ conversationId, whatsappMessageId, direction, content, type = 'text', status = null, sentBy = 'ai', agentType = null, mediaId = null, aiProvider = null, aiModel = null, promptVersion = null, replyQuote = null, botExecution = null }) {
   status = status || (direction === 'outbound' && (type === 'template' || content?.startsWith('[Template:')) ? 'pending' : 'sent');
-  try {
-    return await queryOne(
-      `INSERT INTO messages (conversation_id, whatsapp_message_id, direction, content, type, status, sent_by, agent_type, media_id, ai_provider, ai_model, prompt_version, reply_quote)
+  const insert = `INSERT INTO messages (conversation_id, whatsapp_message_id, direction, content, type, status, sent_by, agent_type, media_id, ai_provider, ai_model, prompt_version, reply_quote)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        ON CONFLICT (whatsapp_message_id) DO UPDATE SET
          sent_by = EXCLUDED.sent_by, agent_type = EXCLUDED.agent_type,
@@ -1418,10 +1416,24 @@ async function saveMessage({ conversationId, whatsappMessageId, direction, conte
        WHERE messages.conversation_id = EXCLUDED.conversation_id
          AND messages.direction = 'outbound' AND EXCLUDED.direction = 'outbound'
          AND messages.sent_by = 'human' AND EXCLUDED.sent_by = 'ai'
-       RETURNING *`,
-      [conversationId, whatsappMessageId || null, direction, content, type, status, sentBy, agentType, mediaId || null, aiProvider, aiModel, promptVersion, replyQuote]
-    );
+       RETURNING *`;
+  const values = [conversationId, whatsappMessageId || null, direction, content, type, status, sentBy, agentType, mediaId || null, aiProvider, aiModel, promptVersion, replyQuote];
+  try {
+    if (botExecution && direction === 'inbound') {
+      return await queryOne(`WITH saved AS (${insert}), execution AS (
+        INSERT INTO bot_message_executions (message_id, organization_id, provider, events)
+        SELECT saved.id, c.organization_id, $15,
+          jsonb_build_array(jsonb_build_object('stage', 'received', 'at', clock_timestamp()))
+        FROM saved JOIN conversations c ON c.id = saved.conversation_id
+        WHERE c.organization_id = $14
+      ) SELECT * FROM saved`, [...values, botExecution.organizationId, botExecution.provider]);
+    }
+    return await queryOne(insert, values);
   } catch (err) {
+    if (botExecution && err.code === '42P01' && /bot_message_executions/.test(err.message || '')) {
+      console.warn('[BotExecution] Registro no disponible durante la actualización de la base');
+      return saveMessage({ conversationId, whatsappMessageId, direction, content, type, status, sentBy, agentType, mediaId, aiProvider, aiModel, promptVersion, replyQuote });
+    }
     if (err.code === '23505') return null; // fallback por si acaso
     // Compatibilidad durante despliegues graduales: si una instancia empieza
     // a atender antes de que setup.js agregue la trazabilidad, no se pierde el

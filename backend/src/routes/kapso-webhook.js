@@ -20,6 +20,7 @@ const { recordMarketingOptOut } = require('../services/marketing-opt-out');
 const { notifyAdminHandoff, notifyAdminHumanPendingReply, notifyAgentsNewMessage, notifyAgentsPayment } = require('../services/notifications');
 const secretary = require('../services/admin-secretary');
 const { analyzePaymentProof }   = require('../services/analyzePaymentProof');
+const { createBotExecution } = require('../services/bot-execution');
 const { createBotLogger }       = require('../services/bot-logger');
 const mediaCache                = require('../services/media-cache');
 const { handleAgentCommand, hasActiveCampaign } = require('../services/agent-commands');
@@ -37,8 +38,8 @@ function setSocketIO(socketIO) { io = socketIO; }
 
 // Debounce and exclusion live in PostgreSQL streams. The worker persists
 // each message in the batch before running its latest scheduled response.
-function schedulePipeline(orgId, conversationId, fn) {
-  require('../services/webhook-inbox').defer(orgId + ':' + conversationId, fn);
+function schedulePipeline(orgId, conversationId, fn, onGrouped, messageId) {
+  return require('../services/webhook-inbox').defer(orgId + ':' + conversationId, fn, onGrouped, messageId);
 }
 
 async function preserveInboundMedia(orgId, message, parsed, whatsappConfig, service = kapsoService) {
@@ -232,6 +233,7 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
 
   if (!parsed.text) return;
 
+  let execution;
   try {
     // 1. Obtener/crear conversación
     const conversation = await db.upsertConversation(org.id, parsed.from, parsed.contactName);
@@ -248,6 +250,7 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
       type:              parsed.type === 'audio' ? 'audio' : 'text',
       sentBy:            'client',
       mediaId:           parsed.mediaUrl || parsed.mediaId,
+      botExecution:      { organizationId: org.id, provider },
     });
 
     // Si el mensaje ya estaba en DB (otro webhook / otra instancia lo procesó primero),
@@ -256,6 +259,7 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
       console.log(`[KapsoWebhook] ⚠️ Mensaje duplicado ignorado: ${parsed.messageId}`);
       return;
     }
+    execution = createBotExecution(db, org.id, savedMsg.id, parsed.messageId);
     if (parsed.type === 'audio') await preserveInboundMedia(org.id, savedMsg, parsed, whatsappConfig, service);
 
     if (parsed.attribution) {
@@ -277,7 +281,8 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
     // 3. Emitir al CRM en tiempo real (el mensaje siempre aparece inmediatamente)
     const updatedConv = await db.getConversationById(conversation.id);
     io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: savedMsg, conversation: updatedConv });
-    if (optedOut) return;
+    await execution.record('mode_checked', { mode: updatedConv.agent_mode, state: updatedConv.pipeline_state });
+    if (optedOut) return execution.record('skipped', { reason: 'OPTED_OUT' });
 
     // 3b. Notificar a agentes con new_messages habilitado (sin await para no bloquear)
     notifyAgentsNewMessage(org.id, updatedConv, parsed.text).catch(() => {});
@@ -291,12 +296,12 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
         await db.setAgentMode(conversation.id, 'ai');
         if (typeof db.clearLastEscalation === 'function') await db.clearLastEscalation(conversation.id).catch(() => {});
         io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
-        return;
+        return execution.record('skipped', { reason: 'TERMINAL_REPLY' });
       }
       const resumed = await resumeDivaOnInbound(conversation, db);
       if (!resumed) {
         await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
-        return;
+        return execution.record('skipped', { reason: 'TEAM_HANDLING', mode: updatedConv.agent_mode });
       }
       io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
       console.log(`[KapsoWebhook] 🔁 Conv ${conversation.id} inicia un hilo nuevo y vuelve a Diva`);
@@ -309,8 +314,16 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
     const capturedConvId = conversation.id;
     const capturedUnsupported = parsed.unsupported === true;
 
-    schedulePipeline(org.id, capturedConvId, async () => {
+    await execution.record('queued');
+    await schedulePipeline(org.id, capturedConvId, () => execution.run(async () => {
       const log = createBotLogger(org.name, capturedFrom);
+      const pipelineLog = { ...log };
+      for (const name of Object.keys(execution.logger)) {
+        pipelineLog[name] = (...args) => {
+          execution.logger[name](...args);
+          log[name](...args);
+        };
+      }
       // Leer de la DB los mensajes del cliente que llegaron seguidos (pueden ser
       // varios durante el debounce: "Buenas tardes" + "¿Mañana reparten?").
       // Se procesan JUNTOS como un solo texto — así el bot responde una vez a
@@ -337,17 +350,22 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
 
       try {
         io?.to(`org_${org.id}`).emit(`bot_typing_${org.id}`, { conversationId: capturedConvId, typing: true });
+        await execution.record('processing');
         const tPipeline = Date.now();
         const result = capturedUnsupported
           ? { response: 'Recibí un mensaje que WhatsApp no pudo interpretar. ¿Puedes reenviarlo como texto, foto o audio?', agentType: 'system' }
-          : await pipeline.processMessage(org.id, capturedConvId, textToProcess, log);
+          : await pipeline.processMessage(org.id, capturedConvId, textToProcess, pipelineLog);
+        await execution.result(result);
         io?.to(`org_${org.id}`).emit(`bot_typing_${org.id}`, { conversationId: capturedConvId, typing: false });
 
-        if (result.skipped) { log.done(); return; }
+        if (result.skipped) {
+          log.done();
+          return execution.record('skipped', { reason: result.reason || 'NO_RESPONSE' });
+        }
         if (result.duplicate) {
           log.step('duplicate', 'pedido ya creado por otro proceso — respuesta silenciada');
           log.done();
-          return;
+          return execution.record('skipped', { reason: 'DUPLICATE' });
         }
 
         log.response(result.response, Date.now() - tPipeline);
@@ -376,11 +394,15 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
             orgId: org.id, conversationId: capturedConvId, text: ackText, sentBy: 'ai', agentType: 'orchestrator', sendingProvider: activeProvider, io,
             inboundMessageId: savedMsg.id, inboundTimestamp: parsed.timestamp, handoff: true,
           });
-          if (queuedAck) return;
+          if (queuedAck) return execution.record('deferred_outside_hours', { outboundMessageId: queuedAck.id });
           let ackSent = null;
           try {
+            await execution.record('sending');
             ackSent = await service.sendTextMessage(capturedFrom, ackText, whatsappConfig);
+            const whatsappMessageId = ackSent?.messages?.[0]?.id;
+            await execution.record(whatsappMessageId ? 'provider_accepted' : 'provider_unconfirmed', { whatsappMessageId });
           } catch (e) {
+            await execution.failed(e);
             if (!e.is24hWindow) console.warn('[KapsoWebhook] no se pudo enviar acuse de escalación:', e.message);
           }
           const ackMsg = await db.saveMessage({
@@ -392,6 +414,7 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
             agentType:         'orchestrator',
             status:            ackSent ? 'sent' : 'failed',
           });
+          await execution.record(ackMsg ? 'response_saved' : 'response_record_unconfirmed', { outboundMessageId: ackMsg?.id });
           await db.updateConversationLastMessage(capturedConvId, ackText);
           const convNow = await db.getConversationById(capturedConvId);
           io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: ackMsg, conversation: convNow });
@@ -405,6 +428,7 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
         });
         if (outboundDecision.escalate) {
           log.step(outboundDecision.code, outboundDecision.reason);
+          await execution.record('escalated', { reason: outboundDecision.code });
           await escalateWithAck(
             outboundDecision.response,
             outboundDecision.reason,
@@ -424,13 +448,19 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
         let windowExpired = false;
         const tSend = Date.now();
         try {
-          if (!queued) {
+          if (queued) {
+            await execution.record('deferred_outside_hours', { outboundMessageId: queued.id });
+          } else {
+            await execution.record('sending');
             sentResult = await service.sendTextMessage(capturedFrom, result.response, whatsappConfig);
+            const whatsappMessageId = sentResult?.messages?.[0]?.id;
+            await execution.record(whatsappMessageId ? 'provider_accepted' : 'provider_unconfirmed', { whatsappMessageId });
             log.sent(Date.now() - tSend);
           }
         } catch (sendErr) {
           if (sendErr.is24hWindow) {
             windowExpired = true;
+            await execution.record('blocked', { reason: 'WHATSAPP_WINDOW_EXPIRED' });
             log.windowExpired(capturedFrom);
             io?.to(`org_${org.id}`).emit(`window_expired_${org.id}`, { conversationId: capturedConvId, phone: capturedFrom });
           } else {
@@ -453,7 +483,10 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
           promptVersion:     result.promptVersion,
         });
 
-        if (!queued) await db.updateConversationLastMessage(capturedConvId, result.response);
+        if (!queued) {
+          await execution.record(outMsg ? 'response_saved' : 'response_record_unconfirmed', { outboundMessageId: outMsg?.id, blocked: windowExpired });
+          await db.updateConversationLastMessage(capturedConvId, result.response);
+        }
 
         if (result.orderCreated) {
           io?.to(`org_${org.id}`).emit(`order_created_${org.id}`, {
@@ -492,6 +525,7 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
           });
         }
 
+        await execution.record('completed', { deferred: Boolean(queued), blocked: windowExpired });
         log.done();
 
       } catch (err) {
@@ -504,9 +538,10 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
         log.done();
         throw err;
       }
-    });
+    }), messageId => execution.record('grouped', { nextMessageId: messageId }), savedMsg.id);
 
   } catch (outerErr) {
+    await execution?.failed(outerErr);
     console.error('[KapsoWebhook] Error procesando mensaje entrante:', outerErr.message);
     throw outerErr;
   }

@@ -45,6 +45,7 @@ function load(file, deps = {}, extra = {}) {
       if (name.endsWith('/customer-delivery-location')) return require(path.join(root, 'src/services/customer-delivery-location.js'));
       if (name === '../utils/address-details') return require(path.join(root, 'src/utils/address-details.js'));
       if (name === './business-date' || name === '../services/business-date') return require(path.join(root, 'src/services/business-date.js'));
+      if (name === './bot-execution' || name === '../services/bot-execution') return load('src/services/bot-execution.js', deps, extra);
       if (name === './pipeline-outbound') return load('src/services/pipeline-outbound.js', deps, extra);
       if (name === './outbound-text-policy') return require(path.join(root, 'src/services/outbound-text-policy.js'));
       if (name === './outbound-policy') return require(path.join(root, 'src/services/outbound-policy.js'));
