@@ -66,7 +66,7 @@ function isBareAffirmative(value = '') {
     return !approvalWords.includes(nextWord) || !nextWord.startsWith(normalize(line));
   });
   const text = normalize(completed.join(' ')).replace(/[,.!;:¡\p{Emoji_Modifier}]+/gu, ' ').replace(/\s+/g, ' ').trim();
-  const approval = '(?:si+|sip|yes|claro|dale|ok(?:ay|ey|a)?|bueno|perfecto|(?:es )?correcto|confirmo(?: (?:el|mi|este) (?:pedido|resumen)(?: de prueba)?)?|adelante|procede|listo|vamos?|por supuesto|de acuerdo|(?:esta )?todo (?:correcto|bien)|esta (?:correcto|bien)|necesito (?:que )?me lo envien|👍)';
+  const approval = '(?:si+|sip|yes|claro|dale|ok(?:ay|ey|a)?|bueno|perfecto|(?:es )?correcto|confirmo(?: (?:el|mi|este) (?:pedido|resumen)(?: de prueba)?)?|confirmado|adelante|procede|listo|vamos?|por supuesto|de acuerdo|(?:esta )?todo (?:correcto|bien)|esta (?:correcto|bien)|necesito (?:que )?me lo envien|👍)';
   const courtesy = '(?:(?:lo|la|los|las) espero|(?:aca|aqui) estoy|estoy en casa|(?:muchas )?gracias|por favor|porfa|😊)';
   return new RegExp(`^${approval}(?: (?:${approval}|${courtesy}))*$`, 'u').test(text);
 }
@@ -199,4 +199,3 @@ module.exports = {
   isWholesaleInquiry,
   _sameItem: sameItem,
 };
-

@@ -693,7 +693,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     campaignProductOffers: sentCampaignOffers,
     limitedCampaignOffers: sentOffers.filter(offer => offer.scope?.shipping?.max_units != null),
     products, specialPrices, baseSpecialPrices, sentCampaignCombos, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
-    newEggBoxes,
+    newEggBoxes, promotionsEnabled, recoveryHistory: options.recoveryHistory,
     xlContext: personalOffer ? { ...xlContext, enabled: false, eligible: false } : xlContext,
     shippingRule: await require('./quantity-pricing').loadShipping(db, orgId, previousXlContext.enabled),
     personalOffer, boxOffer, customerPrices, now: nowCl,
@@ -2387,8 +2387,12 @@ REGLAS ABSOLUTAS:
     };
   }
 
-  // ── Si estamos en proceso de recopilación de datos ──────────────
-  if (currentState === 'collecting_order') {
+  // Un resumen abierto sigue siendo un pedido aunque el clasificador lo haya
+  // dejado en interés futuro. El cierre vuelve a validar el resumen completo.
+  const resumesReviewedOrder = orderDraft?._reviewed_order && orderDraft.items?.length
+    && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
+      || require('./egg-order-color').isColorOnlyReply(userMessage));
+  if (currentState === 'collecting_order' || (!activeOrder && resumesReviewedOrder)) {
     L.agent('orders', 0);
     return await handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto, orderCtx);
   }
@@ -3156,6 +3160,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       JSON.stringify((orderDraft.items || []).map(item => [item.product_name || item.name, item.quantity]))
     : '';
   const checkout = require('./order-checkout');
+  const eggOrderColor = require('./egg-order-color');
+  const correctsEggColor = !comboSelection && !orderCtx.keywordSelection && orderDraft.items.length
+    && eggOrderColor.isColorOnlyReply(userMessage);
   // Approval may reiterate instructions already reviewed without supplying
   // new order data for the model to reinterpret. Mixed corrections still extract.
   const preservesReviewedDraft = Boolean(orderDraft._reviewed_order)
@@ -3169,7 +3176,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   let extractedDraft;
   if (hasContactPhoneUpdate) {
     extractedDraft = { ...orderDraft, customer_phone: contactPhone };
-  } else if (preservesReviewedDraft || asksPrice || orderCtx.comboDeliveryPreference) {
+  } else if (preservesReviewedDraft || correctsEggColor || asksPrice || orderCtx.comboDeliveryPreference) {
     extractedDraft = JSON.parse(JSON.stringify(orderDraft));
   } else {
     extractedDraft = await ordersAgent.extractOrderData(extractHistory, orderDraft,
@@ -3363,7 +3370,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     });
   }
 
-  const colorQuestion = require('./egg-order-color').chooseColors({
+  const colorQuestion = eggOrderColor.chooseColors({
     products, previous: orderDraft, draft: updatedDraft, message: userMessage,
     affirmative: orderInputPolicy.isBareAffirmative(userMessage) || promotions.isBareAffirmative(userMessage) || orderInputPolicy.isApprovalFragment(userMessage),
   });
@@ -3449,7 +3456,24 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   ] } : promotionApplies && !comboOffer ? promotionContext : null;
   const offerShipping = campaignShipping.apply(priced, shippingPromotion, updatedDraft.city, orderCtx.deliveryZone);
   priced = offerShipping || require('./quantity-pricing').withShipping(priced, orderCtx.shippingRule);
-  if (orderCtx.adTrialOffer && !comboOffer && !promotionApplies) {
+  let appliedTrayMenu = false;
+  if (orderCtx.promotionsEnabled && !comboOffer && !updatedDraft.editing_order_id) {
+    const trayMenu = require('./tray-menu-offer');
+    if (trayMenu.cartFormat(priced, products)) {
+      const quoteMenu = messages => trayMenu.quote(priced, products, updatedDraft, messages, orderNow, orderCtx.shippingRule);
+      let offerQuote = quoteMenu(history);
+      if (!offerQuote && !orderCtx.recoveryHistory && history.length >= 16) {
+        const offerHistory = await db.getLastMessages(conversationId, 60, { excludeStickers: true }).catch(() => []);
+        offerQuote = quoteMenu(offerHistory);
+      }
+      if (offerQuote && offerQuote.total < priced.total) {
+        priced = offerQuote;
+        personalOfferDiscount = 0;
+        appliedTrayMenu = true;
+      }
+    }
+  }
+  if (orderCtx.adTrialOffer && !comboOffer && !promotionApplies && !appliedTrayMenu) {
     const phone = require('./customer-identity').normalizePhone(updatedDraft.customer_phone || conversation.phone_number);
     if (phone === orderCtx.adTrialOffer.phone) {
       priced = require('./ad-trial-offer').applyQuote(priced, products, orderCtx.adTrialOffer, updatedDraft, orderCtx.deliveryZone);
@@ -3981,4 +4005,3 @@ module.exports = {
   _customerNoteContext: customerNoteContext,
   _effectiveOrderNote: effectiveOrderNote,
 };
-

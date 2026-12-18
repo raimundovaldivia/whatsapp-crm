@@ -52,12 +52,24 @@ function requestedColors(text) {
   return [];
 }
 
+function colorReplyText(message) {
+  return splitJoinedColor(normalize(message))
+    .replace(/^\s*(?:perdon(?:a|ame|e)?|disculp(?:a|ame|e)|me equivoque|mejor(?!\s+si\b))\b[\s,:.]+/, '');
+}
+
+function isColorOnlyReply(message) {
+  const text = colorReplyText(message).replace(/\p{Extended_Pictographic}|\uFE0F/gu, '').trim();
+  return /^(?:(?:en|las?|los|ambas|todos|solo|las dos)\s+)*(?:mixt[oa]s?(?:\s*[,(:-]?\s*(?:cafes? y blanc[oa]s?|blanc[oa]s? y cafes?)\)?)?|cafes?(?: y blanc[oa]s?)?|blanc[oa]s?(?: y cafes?)?)(?:[ ,]+(?:por favor|gracias))?[.!]?$/.test(text);
+}
+
 function chooseColors({ products, previous, draft, message, affirmative }) {
   const formats = variants(products);
   if (!formats.size) return null;
-  const text = splitJoinedColor(normalize(message));
+  const text = colorReplyText(message);
   const pending = previous._egg_color_pending;
-  const isColorReply = /^\s*(?:(?:en|las?|los|ambas|todos|solo|las dos|una|1|dos|2)\s+)*(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/.test(text)
+  const isColorReply = isColorOnlyReply(message)
+    || Boolean(pending && /\b(?:para|el)\s+(?:hoy|manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\s+(?:solo\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)(?:\s+gracias)?[.!]?\s*$/.test(text))
+    || /^\s*(?:(?:en|las?|los|ambas|todos|solo|las dos|una|1|dos|2)\s+)*(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/.test(text)
     || /\b(?:bandejas?|huevos?|prefiero|quiero|dejame|anotame|de cada)\b/.test(text)
     || /^\s*(?:jumbo|xl|l|m|s|primera)\s+(?:en\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)\s*[.!]?\s*$/.test(text);
   const requested = isColorReply ? requestedColors(text) : [];
@@ -65,7 +77,7 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
   const namedGrades = new Set(text.match(/\b(?:jumbo|xl|l|m|s|primera)\b/g));
   const namedGrade = [...namedGrades][0];
   const namedUnits = text.match(/\b(?:20|30)\b/)?.[0];
-  const preserveItems = pending && !namedGrade && !namedUnits && !/\b(?:agrega\w*|quita\w*|elimina\w*|caja|en vez)\b/.test(text)
+  const preserveItems = (pending || isColorOnlyReply(message)) && !namedGrade && !namedUnits && !/\b(?:agrega\w*|quita\w*|elimina\w*|caja|en vez)\b/.test(text)
     && (requested.length || indifferent || affirmative || !draft.items?.length);
   const items = preserveItems ? previous.items : draft.items;
   const groups = new Map();
@@ -141,5 +153,4 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
   return null;
 }
 
-module.exports = { chooseColors, splitJoinedColor };
-
+module.exports = { chooseColors, splitJoinedColor, isColorOnlyReply };
