@@ -1480,7 +1480,8 @@ router.patch('/history-payment', async (req, res) => {
     const result = source === 'shopify'
       ? await client.query(
           `UPDATE shopify_orders
-              SET financial_status='paid', payment_method=$1,
+              SET payment_previous_status=financial_status,
+                  financial_status='paid', payment_method=$1,
                   payment_cash_amount=$2, payment_transfer_amount=$3,
                   payment_marked_at=NOW(), payment_marked_by=$4,
                   payment_record_source='manual_history', updated_at=NOW()
@@ -1489,7 +1490,10 @@ router.patch('/history-payment', async (req, res) => {
         )
       : await client.query(
           `UPDATE orders
-              SET status='paid', payment_method=$1,
+              SET payment_previous_status=status,
+                  delivered_at=CASE WHEN status='entregado'
+                    THEN COALESCE(delivered_at, updated_at, created_at, NOW()) ELSE delivered_at END,
+                  status='paid', payment_method=$1,
                   payment_cash_amount=$2, payment_transfer_amount=$3,
                   payment_marked_at=NOW(), payment_marked_by=$4,
                   payment_record_source='manual_history', updated_at=NOW()
@@ -1619,32 +1623,54 @@ function dispatchSummary(order) {
 
 const REVERSIBLE_ORDER_STATUSES = ['draft', 'sent', 'payment_received', 'nuevo', 'por_despachar', 'asignado_ruta', 'en_camino', 'no_entregado', 'entregado'];
 
-router.patch('/:id/unmark-paid', async (req, res) => {
-  const id = Number(req.params.id);
-  if (!/^[1-9]\d*$/.test(req.params.id) || id > 2147483647) {
+router.patch('/:id/unmark-paid', (req, res) => unmarkPaid(req, res, 'bot'));
+router.patch('/shopify/:id/unmark-paid', (req, res) => unmarkPaid(req, res, 'shopify'));
+
+async function unmarkPaid(req, res, source) {
+  const isBot = source === 'bot';
+  const rawId = req.params.id;
+  const id = isBot ? Number(rawId) : rawId;
+  const validId = isBot ? /^[1-9]\d*$/.test(rawId) && id <= 2147483647
+    : /^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(rawId);
+  if (!validId) {
     return res.status(400).json({ error: 'Pedido inválido.' });
   }
 
+  const table = isBot ? 'orders' : 'shopify_orders';
+  const key = isBot ? 'id' : 'shopify_order_id';
+  const statusColumn = isBot ? 'status' : 'financial_status';
+  const expectedMark = req.body?.paymentMark;
   let client;
   try {
     client = await getPool().connect();
     await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('chat-payment-proofs'), $1::integer)", [req.orgId]);
     const { rows: [order] } = await client.query(
-      'SELECT * FROM orders WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+      `SELECT *, payment_marked_at::text AS payment_mark
+         FROM ${table} WHERE ${key} = $1 AND organization_id = $2 FOR UPDATE`,
       [id, req.orgId]
     );
     if (!order) throw Object.assign(new Error('Pedido no encontrado.'), { status: 404 });
-    if (order.status !== 'paid') {
+    if (String(order[statusColumn]).toLowerCase() !== 'paid') {
       await client.query('COMMIT');
       return res.json({ success: true, data: dispatchSummary(order) });
+    }
+
+    const manualHistory = order.payment_record_source === 'manual_history' && typeof expectedMark === 'string';
+    if (expectedMark !== undefined && expectedMark !== order.payment_mark) {
+      throw Object.assign(new Error('El pago cambió. Actualiza Cobranza y vuelve a revisar el pedido.'), { status: 409 });
+    }
+    if ((!isBot && (!manualHistory || order.crm_status === 'cancelled')) || (isBot && order.shopify_order_id)) {
+      throw Object.assign(new Error('El pedido no admite restablecer el pago desde Cobranza.'), { status: 409 });
     }
 
     const { rows: [evidence] } = await client.query(
       `SELECT
          EXISTS (
            SELECT 1 FROM payment_proofs
-            WHERE organization_id = $2 AND order_id = $1
-              AND (status IN ('verified', 'pre_verified') OR bank_movement_id IS NOT NULL)
+            WHERE organization_id = $2 AND order_id = $5
+              AND (bank_movement_id IS NOT NULL OR (status IN ('verified', 'pre_verified')
+                AND (NOT $6::boolean OR verification_method IS DISTINCT FROM 'chat_installment')))
          ) AS has_proof,
          EXISTS (
            SELECT 1 FROM bank_movements bm
@@ -1652,7 +1678,7 @@ router.patch('/:id/unmark-paid', async (req, res) => {
               CASE WHEN jsonb_typeof(bm.matched_orders) = 'array' THEN bm.matched_orders ELSE '[]'::jsonb END
             ) AS matched
             WHERE bm.organization_id = $2 AND bm.status = 'matched'
-              AND matched->>'source' = 'bot' AND matched->>'id' = $1::int::text
+              AND matched->>'source' = $4 AND matched->>'id' = $1
          ) AS reconciled,
          EXISTS (
            SELECT 1 FROM delivery_routes
@@ -1667,30 +1693,36 @@ router.patch('/:id/unmark-paid', async (req, res) => {
                 SELECT 1 FROM jsonb_array_elements(
                   CASE WHEN jsonb_typeof(route.orders) = 'array' THEN route.orders ELSE '[]'::jsonb END
                 ) AS member
-                 WHERE member->>'source' = 'bot' AND member->>'id' = $1::int::text
+                 WHERE member->>'source' = $4 AND member->>'id' = $1
               )
             ORDER BY (route.status = 'in_progress') DESC, route.id DESC LIMIT 1
          ) AS route_status`,
-      [id, req.orgId, `bot_${id}`]
+      [String(id), req.orgId, `${source}_${id}`, source, isBot ? id : null, manualHistory]
     );
-    const recordedPayment = order.payment_record_source ||
-      (order.payment_marked_at && (!order.payment_previous_status || order.payment_method === 'efectivo'));
-    if (evidence.has_proof || evidence.reconciled || evidence.route_payment || order.shopify_order_id || recordedPayment) {
+    const recordedPayment = !manualHistory && (order.payment_record_source ||
+      (order.payment_marked_at && (!order.payment_previous_status || order.payment_method === 'efectivo')));
+    if (evidence.has_proof || evidence.reconciled || evidence.route_payment || recordedPayment) {
       throw Object.assign(new Error('Este pedido tiene un pago registrado. Revísalo en Pagos o Repartos antes de cambiar su estado.'), { status: 409 });
     }
 
     const previous = order.payment_previous_status;
     let status = 'nuevo';
-    if (order.delivered_at || previous === 'entregado') status = 'entregado';
+    if (!isBot) status = previous || 'pending';
+    else if (order.delivered_at || previous === 'entregado') status = 'entregado';
     else if (evidence.route_status) status = evidence.route_status === 'in_progress' ? 'en_camino' : 'asignado_ruta';
     else if (REVERSIBLE_ORDER_STATUSES.includes(previous) && !['en_camino', 'asignado_ruta'].includes(previous)) status = previous;
     else if (order.last_attempt_status === 'no_entregado') status = 'no_entregado';
     else if (order.delivery_date || ['en_camino', 'asignado_ruta'].includes(previous)) status = 'por_despachar';
 
     const { rows: [updated] } = await client.query(
-      `UPDATE orders SET status = $1, payment_previous_status = NULL, updated_at = NOW()
-        WHERE id = $2 AND organization_id = $3 RETURNING *`,
-      [status, id, req.orgId]
+      `UPDATE ${table}
+          SET ${statusColumn} = $1, payment_previous_status = NULL,
+              payment_marked_at = CASE WHEN $4::boolean THEN NULL ELSE payment_marked_at END,
+              payment_marked_by = CASE WHEN $4::boolean THEN NULL ELSE payment_marked_by END,
+              payment_record_source = CASE WHEN $4::boolean THEN NULL ELSE payment_record_source END,
+              updated_at = NOW()
+        WHERE ${key} = $2 AND organization_id = $3 RETURNING *`,
+      [status, id, req.orgId, manualHistory]
     );
     await client.query('COMMIT');
     return res.json({ success: true, data: dispatchSummary(updated) });
@@ -1701,7 +1733,7 @@ router.patch('/:id/unmark-paid', async (req, res) => {
   } finally {
     client?.release();
   }
-});
+}
 
 /**
  * PATCH /api/orders/:id/status

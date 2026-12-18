@@ -314,6 +314,32 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     }
   };
 
+  const resetPayment = async order => {
+    if (paymentRequestRef.current || loading) return;
+    if (!window.confirm(`¿Restablecer el pago de ${order.label}? Se quitará la marcación manual del pedido.`)) return;
+    const sessionToken = authSession.token;
+    paymentRequestRef.current = true;
+    setSavingPayment(new Set([orderKey(order)]));
+    setPaymentNotice('');
+    setError('');
+    try {
+      const sourcePath = order.source === 'shopify' ? 'shopify/' : '';
+      await api.patch(`/orders/${sourcePath}${encodeURIComponent(order.id)}/unmark-paid`, {
+        paymentMark: order.payment_mark,
+      });
+      if (!authSession.isCurrent(sessionToken)) return;
+      setPaymentNotice(`Se restableció el pago de ${order.label}.`);
+      await load({ preserveList: true });
+    } catch (err) {
+      if (authSession.isCurrent(sessionToken)) {
+        setError(err.response?.data?.error || 'No se pudo restablecer el pago. Actualiza Cobranza para comprobar su estado.');
+      }
+    } finally {
+      paymentRequestRef.current = false;
+      setSavingPayment(null);
+    }
+  };
+
   const sendReminders = async selection => {
     if (paymentRequestRef.current || loading || !selection.length || selection.length > MAX_REMINDER_ORDERS) return;
     const sessionToken = authSession.token;
@@ -548,7 +574,13 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const orderPaymentAction = order => {
     const status = paymentStatus(order);
     if (status === 'paid') {
-      return <span style={{ color:colors.success, whiteSpace:'nowrap' }}>✓ Pagado</span>;
+      return <div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:6 }}>
+        <span style={{ color:colors.success, whiteSpace:'nowrap' }}>✓ Pagado</span>
+        {order.can_reset_payment && <button type="button" style={inputStyle} disabled={busy || loading}
+          aria-label={`Restablecer pago de ${order.label}`} onClick={() => void resetPayment(order)}>
+          {savingPayment?.has(orderKey(order)) ? 'Guardando…' : 'Restablecer pago'}
+        </button>}
+      </div>;
     }
     if (status === 'closed') return <span style={{ color:colors.textSecondary }}>Anulado o reembolsado</span>;
     const canInstallment = Array.isArray(order.installments) && ['transferencia', 'mixto'].includes(order.payment_method) && order.balance > 0;
