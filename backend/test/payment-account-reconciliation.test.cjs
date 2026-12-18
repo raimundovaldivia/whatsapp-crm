@@ -330,6 +330,7 @@ test('manual installments reduce the monthly balance and collection, and the las
   t.after(() => engine.close());
   await engine.exec(
     "INSERT INTO organizations(id,name,slug) VALUES (1,'A','a'),(2,'B','b');" +
+    "INSERT INTO users(id,organization_id,email,password_hash,name,role) VALUES (9,1,'caja@fixture.invalid','test-only','Caja','admin');" +
     "INSERT INTO orders(id,organization_id,customer_phone,items,total_price,status,payment_method,created_at,delivered_at,collection_phone) " +
     "VALUES (942,1,'56911223344','[]',90000,'entregado','transferencia','2026-11-22','2026-11-22','56911223344');" +
     "INSERT INTO shopify_orders(organization_id,shopify_order_id,total_price,crm_status,financial_status,payment_method,shopify_created_at,delivered_at) " +
@@ -340,22 +341,20 @@ test('manual installments reduce the monthly balance and collection, and the las
   const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
   const collection = load('src/services/payment-collection.js', { '../db/database': db });
   const pool = db.getPool();
-  const first = { source: 'bot', id: '942', amount: 30000, method: 'transferencia', requestId: 'a72193d4-4206-4d02-a0d0-cea000000001' };
+  const first = { source: 'bot', id: '942', amount: 30000, method: 'transferencia', receivedOn: '2026-11-25', receivedBy: 9, requestId: 'a72193d4-4206-4d02-a0d0-cea000000001' };
   await assert.rejects(recordInstallment(pool, 2, null, first), { status: 404 });
   await assert.rejects(recordInstallment(pool, 1, null, { ...first, amount: 5.5 }), { status: 400 });
   assert.deepEqual(await recordInstallment(pool, 1, null, first), { balance: 60000, paid: false });
   assert.deepEqual(await recordInstallment(pool, 1, null, first), { alreadyRecorded: true });
   await assert.rejects(recordInstallment(pool, 1, null, { ...first, amount: 2 }), { status: 409 });
-  const second = { ...first, requestId: 'a72193d4-4206-4d02-a0d0-cea000000002', method: 'efectivo' };
+  const second = { ...first, requestId: 'a72193d4-4206-4d02-a0d0-cea000000002', method: 'efectivo', receivedOn: '2026-12-07' };
   await assert.rejects(recordInstallment(pool, 1, null, { ...second, amount: 60001 }), { status: 409 });
-  await engine.exec("UPDATE order_installments SET created_at='2026-11-25T12:00:00Z'");
   assert.equal((await db.getCollectionState(1, '56911223344')).orders[0].total_price, 60000);
   const november = await getAccounts(1, '2026-11');
   assert.equal(november.summary.payments, 30000);
   assert.equal(november.summary.receivable, 60000);
 
   assert.deepEqual(await recordInstallment(pool, 1, null, { ...second, amount: 60000 }), { balance: 0, paid: true });
-  await engine.exec("UPDATE order_installments SET created_at='2026-12-07T12:00:00Z' WHERE method='efectivo'");
   assert.equal(await db.getCollectionState(1, '56911223344'), null);
   const december = await getAccounts(1, '2026-12');
   const order = december.accounts.flatMap(account => account.orders).find(order => order.source === 'bot');
@@ -363,12 +362,13 @@ test('manual installments reduce the monthly balance and collection, and the las
   assert.equal(order.balance, 0);
   assert.equal(order.paid_amount, 90000);
   assert.equal(order.payment_parts.length, 2);
+  assert.equal(order.installments[1].received_by_name, 'Caja');
   assert.equal(december.summary.cash_payments, 65000);
   assert.equal(december.summary.transfer_payments, 0);
   assert.equal(december.summary.receivable, 10000);
   assert.equal((await collection.getPendingCharges(1)).find(order => order.source === 'shopify').total_price, 10000);
-  await assert.rejects(recordInstallment(pool, 1, null, { ...first, source: 'shopify', amount: 15000 }), { status: 409 });
-  assert.equal((await recordInstallment(pool, 1, null, { ...first, source: 'shopify', amount: 4000 })).balance, 6000);
+  await assert.rejects(recordInstallment(pool, 1, null, { ...first, source: 'shopify', receivedOn: '2026-12-07', amount: 15000 }), { status: 409 });
+  assert.equal((await recordInstallment(pool, 1, null, { ...first, source: 'shopify', receivedOn: '2026-12-07', amount: 4000 })).balance, 6000);
   assert.equal((await collection.getPendingCharges(1)).find(order => order.source === 'shopify').total_price, 6000);
   assert.equal((await getAccounts(1, '2026-11')).summary.receivable, 60000);
 

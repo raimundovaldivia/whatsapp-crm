@@ -4,7 +4,7 @@ function validDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
     && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
 }
-function summarize(routes, orders, expenses, from, to, warehousePayments = [], cashCollections = []) {
+function summarize(routes, orders, expenses, from, to, warehousePayments = [], cashCollections = [], installments = []) {
   const orderMap = new Map(orders.map(o => [`${o.source}_${o.id}`, o]));
   const warehouseKeys = new Set(warehousePayments.map(order => `bot_${order.id}`));
   const delivered = new Map();
@@ -73,6 +73,19 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
       driver: driver.driver, driverId: driver.driverId, cash, approximateDate: false,
     });
   }
+  const transferInstallments = [];
+  for (const installment of installments) {
+    const { id, source, order_id, order_name, customer_name, day, method, amount, received_by, received_by_name } = installment;
+    const orderLabel = order_name || (source === 'bot' ? `#DR-${order_id}` : `#${order_id}`);
+    const row = { key: `installment_${id}`, day, customer: customer_name || 'Cliente',
+      label: `${orderLabel} · Abono`, driver: received_by_name, driverId: received_by, amount: Number(amount) };
+    if (method === 'efectivo') {
+      driverFor(received_by, received_by_name).cash += row.amount;
+      receipts.push({ ...row, cash: row.amount, approximateDate: false });
+    } else {
+      transferInstallments.push(row);
+    }
+  }
   const daily = new Map();
   const getDay = day => { if (!daily.has(day)) daily.set(day, { day, cash: 0, expenses: 0 }); return daily.get(day); };
   receipts.forEach(row => { getDay(row.day).cash += row.cash; });
@@ -88,10 +101,10 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
   return { receipts: receipts.sort((a,b) => b.day.localeCompare(a.day)), unresolved,
     cash: receipts.reduce((sum, row) => sum + row.cash, 0),
     expenses: expenses.reduce((sum, row) => sum + Number(row.amount), 0),
-    expenseCount: expenses.length, byDay: [...daily.values()].sort((a,b) => a.day.localeCompare(b.day)), byDriver };
+    expenseCount: expenses.length, transferInstallments, byDay: [...daily.values()].sort((a,b) => a.day.localeCompare(b.day)), byDriver };
 }
 async function report(pool, orgId, from, to) {
-  const [routes, orders, expenses, movements, warehousePayments, cashCollections] = await Promise.all([
+  const [routes, orders, expenses, movements, warehousePayments, cashCollections, installments] = await Promise.all([
     // Read all marked routes: an old route can have a delivery during this period.
     pool.query(`SELECT id,orders,optimized_route,stop_statuses,stop_payments,stop_payment_amounts,
       stop_extras,stop_times,completed_at,sent_at,created_at,driver_user_id,driver_name FROM delivery_routes
@@ -120,8 +133,16 @@ async function report(pool, orgId, from, to) {
     pool.query(`SELECT id, order_label, customer_name, collected_amount, receiver_id, receiver_name, resolved_at
       FROM delivery_cash_collections WHERE organization_id=$1 AND status='collected'
       AND (resolved_at AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date`, [orgId,from,to]),
+    pool.query(`SELECT i.id, i.source, i.order_id, i.method, i.amount, i.received_by, i.received_by_name,
+        TO_CHAR(i.received_on, 'YYYY-MM-DD') AS day,
+        COALESCE(o.customer_name, s.customer_name) AS customer_name, s.shopify_name AS order_name
+      FROM order_installments i
+      LEFT JOIN orders o ON i.source='bot' AND o.organization_id=i.organization_id AND o.id::text=i.order_id
+      LEFT JOIN shopify_orders s ON i.source='shopify' AND s.organization_id=i.organization_id AND s.shopify_order_id=i.order_id
+      WHERE i.organization_id=$1 AND i.received_on BETWEEN $2::date AND $3::date
+      ORDER BY i.received_on DESC, i.id DESC`, [orgId, from, to]),
   ]);
-  const result=summarize(routes.rows, orders.rows, expenses.rows, from, to, warehousePayments.rows, cashCollections.rows);
+  const result=summarize(routes.rows, orders.rows, expenses.rows, from, to, warehousePayments.rows, cashCollections.rows, installments.rows);
   const days=new Map(result.byDay.map(row=>[row.day,{...row,adjustments:0}]));
   const drivers=new Map(result.byDriver.map(row=>[row.driverId == null ? `name:${row.driver}` : `id:${row.driverId}`,{...row}]));
   for(const movement of movements.rows){
