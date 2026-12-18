@@ -987,3 +987,52 @@ test('Diva cotiza y guarda Jumbo de 120 y queso con el mejor descuento vigente p
     [31080, 1], [8000, 2],
   ]);
 });
+
+test('un teléfono nuevo conserva las dos Jumbo cafés de 30 y permite confirmar', async () => {
+  const coffeeTitle = 'Huevos Jumbo cafés · Bandeja de 30';
+  const history = [
+    { direction: 'inbound', content: 'Hola, para hoy quiero huevos Jumbo cafés' },
+    { direction: 'inbound', content: 'Sería posible 2 bandejas de 30?' },
+  ];
+  const phoneMessage = 'Y telefono de contacto es 911111112';
+  const original = { ...draft(), items: [{ product_name: coffeeTitle, quantity: 2 }] };
+  const f = fixture({
+    history, draft: original,
+    products: ['blancos', 'mixtos', 'cafés'].map((color, i) => ({
+      id: i + 50, sku: 'JUMBO30-' + i, title: 'Huevos Jumbo ' + color + ' · Bandeja de 30',
+      price: 15990, stock: 20, active: true,
+    })),
+    settings: { catalog_quantity_prices: JSON.stringify({ 'JUMBO30-2': { totals: [15990, 28911] } }) },
+    extract: async (previous, count) => {
+      if (count === 1) return previous;
+      class Anthropic {
+        constructor() {
+          this.messages = { create: async () => ({ content: [{ text: JSON.stringify({
+            customer_phone: '911111112',
+            items: [{ product_name: 'Huevos Jumbo Bandeja de 30', quantity: 2 }],
+          }) }] }) };
+        }
+      }
+      const extractor = load('src/services/agents/orders.js', { '@anthropic-ai/sdk': Anthropic });
+      return extractor.extractOrderData(history, previous);
+    },
+  });
+  const review = await f.pipeline.processMessage(7, 91, history.at(-1).content);
+  assert.match(review.response, /28\.911/);
+  history.push({ direction: 'outbound', content: review.response }, { direction: 'inbound', content: phoneMessage });
+  const withPhone = await f.pipeline.processMessage(7, 91, phoneMessage);
+  assert.doesNotMatch(withPhone.response || '', /¿cu[aá]l prefieres|falta.*color/i);
+  const updated = f.calls.states.at(-1)[2];
+  assert.equal(updated.customer_phone, '56911111112');
+  assert.equal(updated.items[0].name, coffeeTitle, withPhone.response);
+  assert.equal(String(updated.items[0].product_id), '52');
+  assert.equal(updated.total, 28911);
+  assert.equal(f.calls.orders.length, 0);
+
+  history.push({ direction: 'outbound', content: withPhone.response }, { direction: 'inbound', content: 'Sí gracias' });
+  await f.pipeline.processMessage(7, 91, 'Sí gracias');
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.orders[0].items[0].quantity, 2);
+  assert.equal(String(f.calls.orders[0].items[0].product_id), '52');
+  assert.equal(f.calls.orders[0].totalPrice, 28911);
+});
