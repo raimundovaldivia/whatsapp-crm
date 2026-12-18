@@ -187,7 +187,7 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
       });
       if (!queued) await execution.record('sending');
       const sentResult = queued ? null : await provider.sendTextMessage(parsed.from, result.response, whatsappConfig, { botReply: true });
-      const sentMessageId = provider.messageId(sentResult);
+      const sentMessageId = queued ? null : provider.messageId(sentResult);
       if (queued) {
         await execution.record('deferred_outside_hours', { outboundMessageId: queued.id });
       } else {
