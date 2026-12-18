@@ -51,10 +51,8 @@ async function ensureDeliveryCashCollections(client) {
 }
 
 async function ensurePaymentResetColumns(client) {
-  await client.query(`
-    ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT;
-    ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT;
-  `);
+  await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT');
+  await client.query('ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT');
 }
 
 async function ensureOrderInstallments(client) {
