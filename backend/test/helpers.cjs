@@ -34,6 +34,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === '../services/solution-catalog' || name === './solution-catalog') return load('src/services/solution-catalog.js', deps, extra);
       if (name === '../services/conversation-mode' || name === './conversation-mode') return require(path.join(root, 'src/services/conversation-mode.js'));
       if (name === '../middleware/commercial-access') return load('src/middleware/commercial-access.js', deps, extra);
+      if (name === '../middleware/webhook-auth') return load('src/middleware/webhook-auth.js', deps, extra);
       if (name === './scheduled-orders') return load('src/services/scheduled-orders.js', { ...deps, '@anthropic-ai/sdk': class { constructor() { this.messages = { create: async () => { throw new Error('AI not mocked'); } }; } } }, extra);
       if (name === './response-guardrail') return load('src/services/response-guardrail.js', deps, extra);
       if (name === './broadcast-purchases' || name === '../services/broadcast-purchases') return require(path.join(root, 'src/services/broadcast-purchases.js'));
@@ -71,6 +72,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === './purchase-feedback') return require(path.join(root, 'src/services/purchase-feedback.js'));
       if (name === './personal-offers') return require(path.join(root, 'src/services/personal-offers.js'));
       if (name === './promotion-context') return require(path.join(root, 'src/services/promotion-context.js'));
+      if (name === './tray-menu-offer') return load('src/services/tray-menu-offer.js', deps, extra);
       if (name === './ad-follow-up-reply') return require(path.join(root, 'src/services/ad-follow-up-reply.js'));
       if (name === './egg-order-color') return require(path.join(root, 'src/services/egg-order-color.js'));
       if (name === './diez-rios-box-ad') return require(path.join(root, 'src/services/diez-rios-box-ad.js'));
@@ -107,6 +109,8 @@ function load(file, deps = {}, extra = {}) {
       if (['../services/delivery-items','./delivery-items','../services/delivery-attempts','./delivery-attempts','../services/merge-conversations','../services/meta-events'].includes(name)) return load('src/services/' + name.split('/').at(-1) + '.js', deps, extra);
       if (name === '../services/driver-whatsapp') return { route: async () => null };
       if (name === './order-returns') return load('src/routes/order-returns.js', deps, extra);
+      if (name === './delivery-cash-collections') return load('src/routes/delivery-cash-collections.js', deps, extra);
+      if (name === './whatsapp-history-import') return load('src/routes/whatsapp-history-import.js', deps, extra);
       if (name === './conversation-reviews') return require('express').Router();
       if (name === './campaign-combos') return require(path.join(root, 'src/services/campaign-combos.js'));
       if (name === './campaign-shipping') return require(path.join(root, 'src/services/campaign-shipping.js'));
@@ -133,4 +137,5 @@ function response() {
 }
 const noop = (_req,_res,next)=>next();
 module.exports = { load, handler, response, noop };
+
 

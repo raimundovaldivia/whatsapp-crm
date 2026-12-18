@@ -106,7 +106,7 @@ test('las variantes de teléfono no incluyen valores vacíos ni pierden el núme
 test('la cotización manual aplica la promoción del teléfono y respeta las tarifas pactadas y los ajustes', async () => {
   const { orderOptions, quoteOrder, verify, summary } = require('../src/services/manual-order-pricing');
   const tray = { id: 7, sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', price: 9990, stock: 100, active: true };
-  const box = { id: 8, sku: 'DR-EGG-BOX-XL-100', title: 'CAJA XL DE 100', price: 32550, stock: 100, active: true };
+  const box = { id: 8, sku: 'DR-EGG-BOX-XL-120', title: 'CAJA XL DE 120', price: 39060, stock: 100, active: true };
   let member = true;
   let customerType = 'personal';
   let hasOverride = false;
@@ -132,10 +132,10 @@ test('la cotización manual aplica la promoción del teléfono y respeta las tar
   const phone = '+56 9 1111 1111';
   const input = { items: [{ productId: 7, quantity: 1 }, { productId: 7, quantity: 1 }, { productId: 8, quantity: 1 }] };
   const products = await orderOptions(db, 1, phone);
-  assert.deepEqual(products.map(product => product.promotion_price), [9000, 24500]);
+  assert.deepEqual(products.map(product => product.promotion_price), [9000, 29400]);
   const quote = await quoteOrder(db, 1, phone, input);
-  assert.equal(quote.total, 40500);
-  assert.deepEqual(quote.items.map(line => line.line_total), [8000, 8000, 24500]);
+  assert.equal(quote.total, 45400);
+  assert.deepEqual(quote.items.map(line => line.line_total), [8000, 8000, 29400]);
   assert.match(summary(quote), /promoción del anuncio/);
 
   const adjusted = await quoteOrder(db, 1, phone, { items: [{ productId: 7, quantity: 2, unitPrice: 8000, discount: 1000, discountType: 'fixed' }] });
@@ -155,3 +155,4 @@ test('la cotización manual aplica la promoción del teléfono y respeta las tar
   assert.ok(regular.total > quote.total);
   assert.throws(() => verify(regular, quote.signature), { status: 409 });
 });
+

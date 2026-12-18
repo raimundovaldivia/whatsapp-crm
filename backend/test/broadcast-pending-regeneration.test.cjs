@@ -9,11 +9,13 @@ test('redrafts only pending campaign recipients with their effective offers and 
     await db.exec(`
       CREATE TABLE broadcast_campaigns (
         id INT PRIMARY KEY, organization_id INT, test_mode BOOLEAN, status TEXT,
-        server_managed BOOLEAN, sending_provider TEXT, pacing_settings JSONB
+        server_managed BOOLEAN, sending_provider TEXT, pacing_settings JSONB, sending_channel_id INT,
+        template_name TEXT, scheduled_for TIMESTAMPTZ
       );
       CREATE TABLE broadcast_jobs (id BIGINT PRIMARY KEY, campaign_id INT,
         organization_id INT, position INT, item JSONB, state TEXT);
-      INSERT INTO broadcast_campaigns VALUES (1,1,FALSE,'interrupted',TRUE,'evolution','{"generationMode":"instruction"}');
+      INSERT INTO broadcast_campaigns (id, organization_id, test_mode, status, server_managed, sending_provider, pacing_settings)
+      VALUES (1,1,FALSE,'interrupted',TRUE,'evolution','{"generationMode":"instruction"}');
       INSERT INTO broadcast_jobs VALUES
         (1,1,1,1,'{"phone":"56911111111","message":"Enviado"}','done'),
         (2,1,1,2,'{"phone":"56922222222","message":"Salida anterior","offers":[{"product_id":"1","offer_price":8000}]}','pending'),
@@ -49,3 +51,4 @@ test('redrafts only pending campaign recipients with their effective offers and 
     assert.deepEqual(await pendingMessages(db, 1, 1), pending);
   } finally { await db.close(); }
 });
+

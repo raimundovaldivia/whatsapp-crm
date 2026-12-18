@@ -87,6 +87,7 @@ test('direct route never falls back to Kapso, enforces opt-out and pauses before
     },
     '../services/commercial': { permitted: async () => true },
     '../services/broadcast-sender': { resolveSender: async () => ({ provider: 'evolution' }), claimDirectSlot: async () => ({ allowed, retryAfterSeconds: 300 }) },
+    '../services/broadcast-send-window': { checkSendWindow: async () => ({ allowed: true }) },
     '../services/broadcast-evolution-claims': { reserveEvolutionRecipient: async () => 'claim', releaseEvolutionRecipient: async () => {} },
     '../services/evolution-whatsapp': { sendTextMessage: async (_phone, text) => { sends++; assert.equal(text, 'Hola'); return unconfirmed ? {} : { messageId: 'direct-1' }; } },
     '../services/kapso-whatsapp': { sendTemplate: () => { throw new Error('Must not use Kapso'); } },
@@ -107,7 +108,7 @@ test('direct route never falls back to Kapso, enforces opt-out and pauses before
   assert.equal(res.body.results[0].skipped, true);
   assert.equal(sends, 0);
   optedOut = false; allowed = true; res = response(); await send(req, res);
-  assert.equal(res.body.results[0].success, true);
+  assert.equal(res.body.results[0].success, true, JSON.stringify(res.body.results));
   assert.equal(sends, 1);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(channelUsed, 3);
@@ -224,6 +225,7 @@ test('Evolution checks campaign history across sender lines and atomically reser
       '../services/commercial': { permitted: async () => true },
       '../services/campaign-journeys': { activeJourneyForPhone: async () => null },
       '../services/broadcast-sender': { resolveSender: async () => ({}), claimDirectSlot: async () => ({allowed:true}) },
+      '../services/broadcast-send-window': { checkSendWindow: async () => ({ allowed: true }) },
       '../services/broadcast-evolution-claims': claims,
       '../services/evolution-whatsapp': {sendTextMessage: async () => { sends++; return {messageId:'ev-1'}; }},
     });
@@ -238,7 +240,7 @@ test('Evolution checks campaign history across sender lines and atomically reser
     } }, result);
     const first = response(), second = response();
     await Promise.all([concurrent(3, first), concurrent(4, second)]);
-    assert.deepEqual([first.body.sent, second.body.sent].sort(), [0, 1]);
+    assert.deepEqual([first.body.sent, second.body.sent].sort(), [0, 1], JSON.stringify([first.body, second.body]));
     assert.deepEqual([first.body.skipped, second.body.skipped].sort(), [0, 1]);
     assert.equal(sends, 1);
 
@@ -294,3 +296,4 @@ test('Evolution checks campaign history across sender lines and atomically reser
     assert.equal(res.body.skipped, 1);
   } finally { await engine.close(); }
 });
+

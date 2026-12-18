@@ -41,7 +41,7 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
       (19, 7, 'admin', NULL), (20, 7, 'repartidor', 17);
     CREATE TABLE orders (
       id SERIAL PRIMARY KEY, organization_id INTEGER, customer_name TEXT, customer_phone TEXT,
-      shipping_address TEXT, items TEXT, total_price TEXT, status TEXT, created_at TIMESTAMP,
+      shipping_address TEXT, manual_delivery_point JSONB, items TEXT, total_price TEXT, status TEXT, created_at TIMESTAMP,
       delivered_at TIMESTAMP, payment_marked_at TIMESTAMP, payment_method TEXT,
       payment_cash_amount NUMERIC, payment_transfer_amount NUMERIC, payment_record_source TEXT,
       CONSTRAINT orders_payment_method_check
@@ -70,7 +70,8 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
     await handler(router, 'post', '/')({ orgId, body: { ...payload, ...overrides } }, res);
     return res;
   }
-  assert.equal((await submit({})).code, 400);
+  const missingPayment = await submit({});
+  assert.equal(missingPayment.code, 400, JSON.stringify(missingPayment.body));
   assert.equal((await submit({ phone: 'foo 987654321', paymentMethod: 'efectivo' })).code, 400);
   for (const paymentMethod of [undefined, 'transferencia']) {
     assert.equal((await submit({ phone: '987654321', paymentMethod })).code, 400);
@@ -116,3 +117,4 @@ test('la venta en bodega exige el medio de pago y queda entregada con o sin tel√
   assert.equal(summary.body.data.ventasTotal, 34000);
   assert.equal(summary.body.data.pedidosTotal, 4);
 });
+
