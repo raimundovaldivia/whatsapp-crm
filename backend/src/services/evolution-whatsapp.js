@@ -50,7 +50,7 @@ function client(config) {
 const profilePictures = new Map();
 const PROFILE_PICTURE_CACHE_LIMIT = 5000;
 
-function profilePictureCdnUrl(value) {
+function whatsappCdnUrl(value) {
   if (typeof value !== 'string') return null;
   try {
     const url = new URL(value);
@@ -81,7 +81,7 @@ async function fetchProfilePicture(phone, config) {
         { number },
         { timeout: 4000, maxRedirects: 0 },
       );
-      const url = profilePictureCdnUrl(data?.profilePictureUrl);
+      const url = whatsappCdnUrl(data?.profilePictureUrl);
       entry.expiresAt = Date.now() + (url ? 10 * 60_000 : 2 * 60_000);
       return url;
     } catch {
@@ -329,13 +329,73 @@ async function downloadMessageMedia(parsed, config) {
   return { data, contentType };
 }
 
+function archivedMedia(event, entry, messageId) {
+  const kind = eventName({ event });
+  if (kind && kind !== 'messages.upsert') return null;
+  if (entry?.key?.id !== messageId || typeof entry.key.fromMe !== 'boolean') return null;
+  const jid = entry.key.remoteJid;
+  if (typeof jid !== 'string' || !/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/i.test(jid)) return null;
+
+  // Do not recover view-once media from the archive.
+  let message = entry.message;
+  for (let depth = 0; message && depth < 5; depth++) {
+    if (message.viewOnceMessage || message.viewOnceMessageV2 || message.viewOnceMessageV2Extension) return null;
+    const nested = message.ephemeralMessage?.message || message.documentWithCaptionMessage?.message;
+    if (!nested) break;
+    message = nested;
+  }
+  const type = ['imageMessage', 'audioMessage', 'videoMessage', 'documentMessage', 'stickerMessage']
+    .find(key => message?.[key]);
+  const original = message?.[type];
+  if (!original) return null;
+
+  // This envelope causes Evolution to fetch the encrypted file. Only pass
+  // WhatsApp CDN URLs or direct paths that stay on the WhatsApp CDN.
+  const { url, directPath, ...media } = original;
+  const safeUrl = whatsappCdnUrl(url);
+  if (safeUrl) media.url = safeUrl;
+  if (typeof directPath === 'string' && /^\/v\/[^\\\s]+$/.test(directPath)) media.directPath = directPath;
+  if (!media.url && !media.directPath) return null;
+  return { messageId, mimeType: media.mimetype, mediaMessage: { key: entry.key, message: { [type]: media } } };
+}
+
+async function recoverMediaEnvelope(database, orgId, channelId, messageId) {
+  const match = { key: { id: messageId } };
+  const { rows } = await database.getPool().query(`
+    SELECT payload->>'event' AS event, payload->'data' AS data
+    FROM webhook_inbox
+    WHERE provider = 'evolution' AND organization_id = $1 AND params->>'channelId' = $2
+      AND (payload @> $3::jsonb OR payload @> $4::jsonb)
+    ORDER BY id DESC LIMIT 8`,
+  [orgId, String(channelId), JSON.stringify({ data: match }), JSON.stringify({ data: [match] })]);
+  for (const row of rows) {
+    const entries = Array.isArray(row.data) ? row.data : [row.data];
+    for (const entry of entries) {
+      const media = archivedMedia(row.event, entry, messageId);
+      if (media) return media;
+    }
+  }
+  return null;
+}
+
 async function downloadMediaReference(orgId, ref, mimeType) {
   const match = /^evolution:(\d+):([A-Za-z0-9_-]+)$/.exec(ref);
   if (!match) throw new Error('Referencia Evolution inválida');
-  const channel = await require('../db/database').getWhatsappChannel(orgId, Number(match[1]));
+  const database = require('../db/database');
+  const channelId = Number(match[1]);
+  const channel = await database.getWhatsappChannel(orgId, channelId);
   if (!channel || channel.provider !== 'evolution') throw new Error('Canal no disponible');
   const messageId = Buffer.from(match[2], 'base64url').toString('utf8');
-  return downloadMessageMedia({ messageId, mimeType }, channel);
+  try {
+    return await downloadMessageMedia({ messageId, mimeType }, channel);
+  } catch (error) {
+    if (![400, 404].includes(error.response?.status)) throw error;
+    const archived = await recoverMediaEnvelope(database, orgId, channelId, messageId);
+    if (!archived) throw error;
+    const media = await downloadMessageMedia({ ...archived, mimeType: archived.mimeType || mimeType }, channel);
+    console.log('[EvolutionMedia] Archivo recuperado desde el webhook original');
+    return media;
+  }
 }
 
 function parseStatusUpdate(body) {
