@@ -2184,6 +2184,7 @@ async function setupDatabase() {
     await ensureOrderNoticeLanes(client);
     await ensureCollectionHoldColumns(client);
     await ensureOrderInstallments(client);
+    await client.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'delivery-cash-collections.sql'), 'utf8'));
     await ensurePaymentAccountCredits(client);
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);

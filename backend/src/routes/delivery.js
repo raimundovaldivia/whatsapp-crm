@@ -84,6 +84,7 @@ router.use('/routes', (req, res, next) => {
   next();
 });
 router.use('/returns', require('./order-returns'));
+router.use('/cash-collections', require('./delivery-cash-collections'));
 const { routeItems } = require('../services/delivery-items');
 router.get('/routes/:id/order-items', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), routeItems);
 router.patch('/routes/:id/order-items', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), routeItems);
@@ -1111,7 +1112,10 @@ router.get('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador')
                         created_at, sent_at, started_at, completed_at,
                         jsonb_array_length(orders) AS order_count,
                         orders, optimized_route, load_checklist,
-                        stop_statuses, stop_payments, stop_payment_amounts, stop_partial_deliveries
+                        stop_statuses, stop_payments, stop_payment_amounts, stop_partial_deliveries,
+                        COALESCE((SELECT jsonb_agg(c ORDER BY c.created_at)
+                          FROM delivery_cash_collections c
+                         WHERE c.organization_id=delivery_routes.organization_id AND c.route_id=delivery_routes.id), '[]') AS cash_collections
                  FROM delivery_routes
                  WHERE organization_id = $1`;
     const params = [req.orgId];
@@ -1166,10 +1170,13 @@ router.get('/routes/active', async (req, res) => {
         FROM delivery_routes r
         LEFT JOIN users u ON u.id = r.driver_user_id
        WHERE r.organization_id = $1
-         AND r.status IN ('sent', 'in_progress')
+         AND (r.status IN ('sent', 'in_progress') OR ($3::boolean AND r.status='completed' AND EXISTS (
+           SELECT 1 FROM delivery_cash_collections c WHERE c.organization_id=r.organization_id AND c.route_id=r.id
+             AND c.status='pending' AND (c.created_at AT TIME ZONE 'America/Santiago')::date=(NOW() AT TIME ZONE 'America/Santiago')::date
+         )))
          AND ($2::int IS NULL OR r.driver_user_id = $2 OR r.driver_user_id IS NULL)
-       ORDER BY r.sent_at DESC NULLS LAST, r.created_at DESC
-    `, [req.orgId, driverScope]);
+       ORDER BY (r.status='completed'), r.sent_at DESC NULLS LAST, r.created_at DESC
+    `, [req.orgId, driverScope, req.query.includeCashCollections === '1']);
 
     const routes = await Promise.all(rows.map(route => hydrateRouteItems(pool, route, req.orgId)));
     res.json({ success: true, routes, route: routes[0] || null });
@@ -1293,7 +1300,14 @@ router.get('/routes/:id', async (req, res) => {
     if (!route) return res.status(404).json({ success: false, error: 'Ruta no encontrada' });
     let hydratedRoute = await hydrateRouteItems(pool, route, req.orgId);
     hydratedRoute = await attachAttemptHistory(pool, hydratedRoute, req.orgId);
-    hydratedRoute.financial_summary = await routeFinancialSummary(pool, hydratedRoute, req.orgId);
+    const [summary, cashCollections] = await Promise.all([
+      routeFinancialSummary(pool, hydratedRoute, req.orgId),
+      pool.query(`SELECT * FROM delivery_cash_collections WHERE organization_id=$1 AND route_id=$2 ORDER BY created_at`,
+        [req.orgId, route.id]),
+    ]);
+    hydratedRoute.cash_collections = cashCollections.rows;
+    const collected = cashCollections.rows.reduce((sum, visit) => sum + Number(visit.collected_amount), 0);
+    hydratedRoute.financial_summary = { ...summary, cashCollected: summary.cashCollected + collected, netCash: summary.netCash + collected };
     try {
       const summaries = await getRouteFirstPurchases(
         pool, req.orgId, [hydratedRoute], current => current.orders.length ? current.orders : routeStops(current), orderKey

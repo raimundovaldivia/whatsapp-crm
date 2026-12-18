@@ -138,7 +138,7 @@ export async function validateSession() {
  */
 export async function getActiveRoutes(expectedSession = null, signal) {
   const client = expectedSession ? await driverLocationClient(expectedSession) : await getClient();
-  const res = await client.get('/api/delivery/routes/active', { signal });
+  const res = await client.get('/api/delivery/routes/active', { signal, params: { includeCashCollections: '1' } });
   return {
     routes: res.data?.routes || (res.data?.route ? [res.data.route] : []),
     route:  res.data?.route  || null,
@@ -160,6 +160,12 @@ export async function getRoute(routeId) {
   const client = await getClient();
   const res = await client.get(`/api/delivery/routes/${routeId}`);
   return res.data?.route || null;
+}
+
+export async function resolveCashCollection(id, amount) {
+  const client = await getClient();
+  const res = await client.patch(`/api/delivery/cash-collections/${id}`, { amount });
+  return res.data;
 }
 
 export async function updateLoadChecklist(routeId, itemName, checked) {

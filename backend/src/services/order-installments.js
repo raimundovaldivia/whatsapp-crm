@@ -37,32 +37,7 @@ function failure(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
-async function recordInstallmentInTransaction(client, orgId, userId, input = {}) {
-  const { source, id, amount, method, requestId } = input || {};
-  const orderId = typeof id === 'string' || Number.isSafeInteger(id) ? String(id) : '';
-  if (!Object.hasOwn(ORDER_SOURCES, source) || !/^[1-9]\d{0,29}$/.test(orderId)
-      || (source === 'bot' && Number(orderId) > 2147483647)
-      || !Number.isSafeInteger(amount) || amount <= 0 || amount > 2147483647
-      || !['efectivo', 'transferencia'].includes(method)
-      || typeof requestId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) {
-    throw failure(400, 'Ingresa un pedido, monto en pesos y medio de pago válidos.');
-  }
-  const { table, key, paid } = ORDER_SOURCES[source];
-  const { rows: [order] } = await client.query(
-    `SELECT * FROM ${table} WHERE ${key}=$1 AND organization_id=$2 FOR UPDATE`, [orderId, orgId]
-  );
-  if (!order) throw failure(404, 'Pedido no encontrado.');
-  const { rows: [previous] } = await client.query(
-    `SELECT amount, method FROM order_installments
-      WHERE organization_id=$1 AND source=$2 AND order_id=$3 AND request_id=$4`,
-    [orgId, source, orderId, requestId]
-  );
-  if (previous) {
-    if (Number(previous.amount) !== amount || previous.method !== method) {
-      throw failure(409, 'Este registro ya se utilizó con otros datos.');
-    }
-    return { alreadyRecorded: true };
-  }
+async function openInstallmentBalance(client, orgId, source, orderId, order) {
   const deliveryStatus = source === 'bot' ? order.status : order.crm_status;
   const financialStatus = String(source === 'bot' ? order.status : order.financial_status).toLowerCase();
   if ((!order.delivered_at && deliveryStatus !== 'entregado')
@@ -89,6 +64,36 @@ async function recordInstallmentInTransaction(client, orgId, userId, input = {})
   );
   const balance = transferAmount(order) - await installmentTotal(client, orgId, source, orderId);
   if (evidence.settled || balance <= 0) throw failure(409, 'El pedido ya está pagado.');
+  return balance;
+}
+
+async function recordInstallmentInTransaction(client, orgId, userId, input = {}) {
+  const { source, id, amount, method, requestId } = input || {};
+  const orderId = typeof id === 'string' || Number.isSafeInteger(id) ? String(id) : '';
+  if (!Object.hasOwn(ORDER_SOURCES, source) || !/^[1-9]\d{0,29}$/.test(orderId)
+      || (source === 'bot' && Number(orderId) > 2147483647)
+      || !Number.isSafeInteger(amount) || amount <= 0 || amount > 2147483647
+      || !['efectivo', 'transferencia'].includes(method)
+      || typeof requestId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requestId)) {
+    throw failure(400, 'Ingresa un pedido, monto en pesos y medio de pago válidos.');
+  }
+  const { table, key, paid } = ORDER_SOURCES[source];
+  const { rows: [order] } = await client.query(
+    `SELECT * FROM ${table} WHERE ${key}=$1 AND organization_id=$2 FOR UPDATE`, [orderId, orgId]
+  );
+  if (!order) throw failure(404, 'Pedido no encontrado.');
+  const { rows: [previous] } = await client.query(
+    `SELECT amount, method FROM order_installments
+      WHERE organization_id=$1 AND source=$2 AND order_id=$3 AND request_id=$4`,
+    [orgId, source, orderId, requestId]
+  );
+  if (previous) {
+    if (Number(previous.amount) !== amount || previous.method !== method) {
+      throw failure(409, 'Este registro ya se utilizó con otros datos.');
+    }
+    return { alreadyRecorded: true };
+  }
+  const balance = await openInstallmentBalance(client, orgId, source, orderId, order);
   if (amount > balance) throw failure(409, 'El abono supera el saldo pendiente. Actualiza la cuenta y revisa el monto.');
   await client.query(
     `INSERT INTO order_installments (organization_id, source, order_id, request_id, amount, method, created_by)
@@ -121,4 +126,4 @@ async function recordInstallment(pool, orgId, userId, input) {
   }
 }
 
-module.exports = { installmentTotal, recordInstallment, recordInstallmentInTransaction, transferAmount, transferBalanceSQL };
+module.exports = { openInstallmentBalance, installmentTotal, recordInstallment, recordInstallmentInTransaction, transferAmount, transferBalanceSQL };
