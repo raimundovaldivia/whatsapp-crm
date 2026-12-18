@@ -216,6 +216,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const [drawerDrafts, setDrawerDrafts] = useState({});
   const [drawerSendError, setDrawerSendError] = useState('');
   const [drawerSending, setDrawerSending] = useState(false);
+  const [drawerTransferLoading, setDrawerTransferLoading] = useState(false);
   const drawerSendLock = useRef(false);
   const drawerRequestRef = useRef(0);
   const [accountsRefresh, setAccountsRefresh] = useState(0);
@@ -297,15 +298,39 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
 
   const drawerDraft = drawerDrafts[drawerConversationId] || '';
   const drawerCanReply = Boolean(onSendChatReply && drawerConversationId && !drawerLoading && !drawerError);
-  const drawerSendDisabled = !drawerCanReply || drawerSending || !drawerDraft.trim();
+  const drawerSendDisabled = !drawerCanReply || drawerSending || drawerTransferLoading || !drawerDraft.trim();
+  const drawerShortcutDisabled = !drawerCanReply || drawerSending || drawerTransferLoading || Boolean(drawerDraft.trim());
   const drawerVoucherRequest = convDrawer?.accountsRefresh === accountsRefresh ? convDrawer.voucherRequest : '';
 
-  const insertVoucherRequest = () => {
+  const insertDrawerReply = text => {
     setDrawerDrafts(drafts => drafts[drawerConversationId]?.trim() ? drafts : {
       ...drafts,
-      [drawerConversationId]: drawerVoucherRequest,
+      [drawerConversationId]: text,
     });
     drawerReplyRef.current?.focus();
+  };
+
+  const insertTransferDetails = async () => {
+    if (drawerShortcutDisabled) return;
+    const requestId = drawerRequestRef.current;
+    setDrawerTransferLoading(true);
+    setDrawerSendError('');
+    try {
+      const { text } = await conversationsAPI.getPaymentOptions(drawerConversationId, { params: { view: 'transfer' } });
+      if (requestId !== drawerRequestRef.current) return;
+      if (text.length > 4096) {
+        setDrawerSendError('Los datos de transferencia superan los 4096 caracteres. Revisa el texto en Ajustes.');
+        return;
+      }
+      insertDrawerReply(text);
+    } catch (error) {
+      if (requestId !== drawerRequestRef.current) return;
+      setDrawerSendError(error.response?.status === 409
+        ? error.response.data?.error || 'Configura primero los datos de transferencia en Ajustes.'
+        : 'No se pudieron cargar los datos de transferencia. Intenta de nuevo.');
+    } finally {
+      setDrawerTransferLoading(false);
+    }
   };
 
   const refreshDrawerAccounts = () => {
@@ -319,7 +344,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const sendDrawerReply = async event => {
     event.preventDefault();
     const text = drawerDraft.trim();
-    if (!drawerCanReply || !text || drawerSendLock.current) return;
+    if (drawerSendDisabled || drawerSendLock.current) return;
     const conversationId = drawerConversationId;
     const requestId = drawerRequestRef.current;
     drawerSendLock.current = true;
@@ -1646,13 +1671,18 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
           {paymentsMode && onSendChatReply && (
             <form onSubmit={sendDrawerReply} style={{ flexShrink: 0, padding: '12px 16px', backgroundColor: colors.bgPanel, borderTop: `1px solid ${colors.border}` }}>
               {drawerSendError && <div role="alert" style={{ color: colors.red, fontSize: '12px', marginBottom: '8px' }}>{drawerSendError}</div>}
-              {drawerVoucherRequest && (
-                <button type="button" onClick={insertVoucherRequest}
-                  disabled={!drawerCanReply || drawerSending || Boolean(drawerDraft.trim())}
-                  style={ui.btn(colors, 'secondary', { marginBottom: '8px' })}>
-                  Pedir comprobante
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+                <button type="button" onClick={insertTransferDetails} disabled={drawerShortcutDisabled}
+                  aria-busy={drawerTransferLoading} style={ui.btn(colors, 'secondary')}>
+                  {drawerTransferLoading ? 'Cargando datos…' : 'Datos de transferencia'}
                 </button>
-              )}
+                {drawerVoucherRequest && (
+                  <button type="button" onClick={() => insertDrawerReply(drawerVoucherRequest)}
+                    disabled={drawerShortcutDisabled} style={ui.btn(colors, 'secondary')}>
+                    Pedir comprobante
+                  </button>
+                )}
+              </div>
               <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px' }}>
                 <textarea
                   ref={drawerReplyRef}

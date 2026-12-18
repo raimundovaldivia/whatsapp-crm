@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Zap } from 'lucide-react';
-import { api } from '../utils/api.js';
+import { api, conversationsAPI } from '../utils/api.js';
 
 const currency = new Intl.NumberFormat('es-CL', {
   style: 'currency', currency: 'CLP', maximumFractionDigits: 0,
@@ -50,10 +50,10 @@ export default function QuickReplies({ conversation, colors, disabled, onInsert 
     setProducts(null);
     try {
       if (type === 'transfer') {
-        const { data } = await api.get(`/conversations/${conversation.id}/payment-options`, {
+        const { text } = await conversationsAPI.getPaymentOptions(conversation.id, {
           params: { view: 'transfer' }, signal: controller.signal,
         });
-        if (!controller.signal.aborted) insert(data.data.text);
+        if (!controller.signal.aborted) insert(text);
       } else {
         const { data } = await api.get('/products/order-options', {
           params: { phone: conversation.phone_number, view: 'available-prices' }, signal: controller.signal,
