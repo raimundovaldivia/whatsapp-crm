@@ -13,6 +13,46 @@ test('normal startup still initializes the database and propagates setup failure
   await assert.rejects(prepareDatabase(async () => { throw new Error('Database unavailable'); }, {}), /Database unavailable/);
 });
 
+test('the cash collection migration restores a missing table and preserves unassigned collections on restart', async t => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const { ensureDeliveryCashCollections } = require('../src/db/setup');
+  const { load, handler, response, noop } = require('./helpers.cjs');
+  const engine = new PGlite();
+  t.after(() => engine.close());
+  await engine.exec(`
+    CREATE TABLE organizations (id INT PRIMARY KEY);
+    CREATE TABLE delivery_routes (id INT PRIMARY KEY, organization_id INT, status TEXT);
+    INSERT INTO organizations VALUES (1), (2);
+  `);
+  const pool = {
+    query: (sql, params) => params ? engine.query(sql, params) : engine.exec(sql),
+  };
+  const router = load('src/routes/delivery-cash-collections.js', {
+    '../db/database': { getPool: () => pool },
+    '../middleware/auth': { requireRole: () => noop },
+  });
+  const pending = handler(router, 'get', '/pending');
+  const before = response();
+  await pending({ orgId: 1 }, before);
+  assert.equal(before.code, 500);
+
+  await ensureDeliveryCashCollections(pool);
+  await engine.exec(`
+    INSERT INTO delivery_cash_collections
+      (id, organization_id, source, order_id, order_label, customer_name, destination, scheduled_balance)
+    VALUES
+      ('00000000-0000-0000-0000-000000000001', 1, 'bot', '41', 'DR-41', 'Prueba', 'Dirección de prueba', 9000),
+      ('00000000-0000-0000-0000-000000000002', 2, 'bot', '42', 'DR-42', 'Prueba', 'Dirección de prueba', 6000);
+  `);
+  await ensureDeliveryCashCollections(pool);
+  const after = response();
+  await pending({ orgId: 1 }, after);
+  assert.equal(after.code, 200, JSON.stringify(after.body));
+  assert.equal(after.body.collections.length, 1);
+  assert.equal(after.body.collections[0].order_id, '41');
+  assert.equal(after.body.collections[0].route_id, null);
+});
+
 test('existing production databases can read both order lists after an upgrade and a restart', async () => {
   const { PGlite } = require('@electric-sql/pglite');
   const { load, handler, response, noop } = require('./helpers.cjs');

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
 const { load, handler, response, noop } = require('./helpers.cjs');
 const pricing = require('../src/services/manual-order-pricing');
+test.beforeEach(({ mock }) => mock.timers.enable({ apis: ['Date'], now: new Date('2027-01-03T15:00:00Z') }));
 
 const catalog = [
   { id: 11, title: 'Huevos XL cafés · Bandeja de 30', price: 12990 },
@@ -105,3 +106,4 @@ test('public quote, both manual order forms, persisted prices and WhatsApp summa
     assert.ok(walkIn.body.order.delivered_at);
   } finally { await engine.close(); }
 });
+

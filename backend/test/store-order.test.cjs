@@ -55,7 +55,8 @@ test('el checkout de Diez Ríos confirma por IA con los datos de la venta y cons
   assert.equal(saved, 2);
 });
 
-test('store orders calculate server-side, aggregate quantities and update stock atomically', async () => {
+test('store orders calculate server-side, aggregate quantities and update stock atomically', async ({ mock }) => {
+  mock.timers.enable({ apis: ['Date'], now: new Date('2027-01-03T15:00:00Z') });
   const engine = new PGlite();
   const query = async (sql, params) => {
     const result = params?.length ? await engine.query(sql, params) : (await engine.exec(sql)).at(-1);
@@ -115,7 +116,7 @@ test('store orders calculate server-side, aggregate quantities and update stock 
     delete oldStop.address2;
     delete oldStop.addressDescription;
     await query("INSERT INTO delivery_routes(organization_id,name,status,orders,optimized_route) VALUES(1,'Prueba','sent',$1,$1)", [JSON.stringify([oldStop])]);
-    await handler(delivery, 'get', '/routes/active')({ orgId: 1, role: 'repartidor', userId: 1 }, active);
+    await handler(delivery, 'get', '/routes/active')({ orgId: 1, role: 'repartidor', userId: 1, query: {} }, active);
     assert.equal(active.code, 200, JSON.stringify(active.body));
     assert.equal(active.body.route.orders[0].address2, stop.address2);
     assert.equal(active.body.route.optimized_route[0].addressDescription, stop.addressDescription);

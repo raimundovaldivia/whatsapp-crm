@@ -9,16 +9,17 @@ test('editing omits recent commercial recipients once and leaves older, failed a
     await db.exec(`
       CREATE TABLE broadcast_campaigns (
         id INT PRIMARY KEY, organization_id INT, test_mode BOOLEAN DEFAULT FALSE, status TEXT,
-        server_managed BOOLEAN, sending_provider TEXT, pacing_settings JSONB, sending_channel_id INT
+        server_managed BOOLEAN, sending_provider TEXT, pacing_settings JSONB, sending_channel_id INT,
+        template_name TEXT, scheduled_for TIMESTAMPTZ
       );
       CREATE TABLE broadcast_jobs (id BIGINT PRIMARY KEY, campaign_id INT, organization_id INT,
         position INT, item JSONB, state TEXT, result JSONB);
       CREATE TABLE whatsapp_channels (id INT, organization_id INT, assigned_user_id INT);
       CREATE TABLE broadcast_campaign_recipients (
         campaign_id INT, organization_id INT, destination_phone TEXT, original_phone TEXT, contact_name TEXT,
-        result_status TEXT, error_message TEXT, template_name TEXT, created_at TIMESTAMPTZ DEFAULT NOW()
+        result_status TEXT, error_message TEXT, template_name TEXT, error_detail JSONB, created_at TIMESTAMPTZ DEFAULT NOW()
       );
-      INSERT INTO broadcast_campaigns VALUES
+      INSERT INTO broadcast_campaigns (id, organization_id, test_mode, status, server_managed, sending_provider, pacing_settings, sending_channel_id) VALUES
         (1,1,FALSE,'interrupted',TRUE,'evolution','{"generationMode":"instruction"}',1),
         (2,1,FALSE,'completed',TRUE,'evolution','{}',2),
         (3,2,FALSE,'completed',TRUE,'evolution','{}',3);
@@ -60,3 +61,4 @@ test('editing omits recent commercial recipients once and leaves older, failed a
     assert.equal((await db.query('SELECT status FROM broadcast_campaigns WHERE id = 1')).rows[0].status, 'interrupted');
   } finally { await db.close(); }
 });
+

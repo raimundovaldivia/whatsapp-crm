@@ -50,10 +50,12 @@ test('starting a queued campaign is atomic, idempotent and tenant scoped for Evo
   const { handler, response, noop } = require('./helpers.cjs');
   const engine = new PGlite();
   try {
-    await engine.exec(`CREATE TABLE broadcast_campaigns (id BIGINT PRIMARY KEY, organization_id INT, total_count INT, scheduled_for TIMESTAMPTZ,
+    await engine.exec(`CREATE TABLE broadcast_campaigns (id BIGINT PRIMARY KEY, organization_id INT, total_count INT, scheduled_for TIMESTAMPTZ, test_mode BOOLEAN DEFAULT FALSE,
       template_name TEXT DEFAULT 'reenganche', sending_provider TEXT, sending_channel_id INT, pacing_settings JSONB, server_managed BOOLEAN DEFAULT FALSE, status TEXT DEFAULT 'processing', completed_at TIMESTAMPTZ);
-      CREATE TABLE broadcast_jobs (id SERIAL, campaign_id BIGINT, organization_id INT, position INT, item JSONB, UNIQUE(campaign_id,position));
-      CREATE TABLE broadcast_campaign_recipients(campaign_id BIGINT);
+      CREATE TABLE broadcast_jobs (id SERIAL, campaign_id BIGINT, organization_id INT, position INT, item JSONB,
+        state TEXT DEFAULT 'pending', result JSONB, UNIQUE(campaign_id,position));
+      CREATE TABLE broadcast_campaign_recipients(campaign_id BIGINT, organization_id INT, destination_phone TEXT, result_status TEXT,
+        original_phone TEXT, contact_name TEXT, template_name TEXT, error_message TEXT);
       INSERT INTO broadcast_campaigns(id,organization_id,total_count,sending_provider,sending_channel_id,pacing_settings) VALUES
         (1,1,2,'evolution',3,'{"generationMode":"instruction"}'),
         (2,1,2,'evolution',3,'{"generationMode":"instruction"}'),
@@ -82,7 +84,10 @@ test('starting a queued campaign is atomic, idempotent and tenant scoped for Evo
     res = response(); await start(req,res); assert.equal(res.code,200,JSON.stringify(res.body));
     res = response(); await start(req,res); assert.equal(res.code,200);
     assert.equal((await engine.query('SELECT * FROM broadcast_jobs')).rows.length,2);
-    res = response(); await handler(router,'post','/campaigns/3/start')({...req,params:{id:3},body:{items:req.body.items.map(item => ({...item, templateName:'reenganche', previewText:item.message, languageCode:'es_CL', components:[{type:'body',parameters:[{type:'text',text:'cliente'}]}]}))}},res);
+    const kapsoItems = req.body.items.map((item, i) => ({...item, phone: '5693333333' + i,
+      templateName:'reenganche', previewText:item.message, languageCode:'es_CL',
+      components:[{type:'body',parameters:[{type:'text',text:'cliente'}]}]}));
+    res = response(); await handler(router,'post','/campaigns/3/start')({...req,params:{id:3},body:{items:kapsoItems}},res);
     assert.equal(res.code,200,JSON.stringify(res.body));
     assert.equal((await engine.query('SELECT * FROM broadcast_jobs')).rows.length,4);
     const kapsoItem = (await engine.query('SELECT item FROM broadcast_jobs WHERE campaign_id=3 ORDER BY position')).rows[0].item;
@@ -155,4 +160,5 @@ test('a single failed recipient does not stop the campaign; three consecutive fa
     assert.equal((await pool.query('SELECT status FROM broadcast_campaigns WHERE id=2')).rows[0].status, 'interrupted');
   } finally { await pool.close(); }
 });
+
 

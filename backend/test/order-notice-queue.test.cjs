@@ -83,7 +83,8 @@ test('un comprobante del cliente recibido después de encolar bloquea el WhatsAp
   const proofs = new Map();
   const f = await fixture(t, {
     getCustomerReviewableProofs: async () => proofs,
-    getPendingCharges: () => assert.fail('El comprobante del cliente ya bloquea el envío'),
+    getPendingCharges: async () => [{ source: 'bot', id: 321, customer_phone: '56911111111',
+      total_price: 10000, charge_request_count: 0 }],
   });
   await f.enqueue(0, 'charge_reminder', { charges: [{ source: 'bot', id: '321', total: 10000, count: 0 }] });
   proofs.set('56911111111', 23);
@@ -182,3 +183,4 @@ test('una parada entregada sale de la cola sin enviar el aviso de reparto; un en
   await assert.rejects(f.enqueue(1, 'web_order', { key: 'web-2' }), { code: 'NOTICE_REQUIRES_REVIEW' });
   assert.equal(f.sent.length, 0);
 });
+

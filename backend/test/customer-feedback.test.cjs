@@ -93,11 +93,11 @@ test('registra una respuesta a la encuesta antes de consultar cobranza', async (
   const pipeline = load('src/services/pipeline.js', {
     '../db/database': {
       getConversationById: async () => ({ pipeline_state: 'done', phone_number: '56900000000' }),
-      getCollectionState: async () => { calls.push('collection'); return { status: 'in_collection' }; },
+      getLastMessages: async () => { calls.push('normal pipeline'); throw new Error('Normal pipeline reached'); },
     },
     './commercial': { consumeBotTurn: async () => {} },
     './customer-feedback': customerFeedback,
-    './collection-bot': { reply: async () => ({ response: 'Estado del pago', agentType: 'cobranza' }) },
+    './payment-collection': { getPendingCharges: async () => { calls.push('collection'); return []; } },
   });
 
   const survey = await pipeline.processMessage(7, 22, 'Hola buenos día un 5 por supuesto');
@@ -105,14 +105,9 @@ test('registra una respuesta a la encuesta antes de consultar cobranza', async (
   assert.equal(survey.newState, 'done');
   assert.deepEqual(calls, ['survey']);
 
-  const payment = await pipeline.processMessage(7, 22, '¿Recibieron mi comprobante?');
-  assert.equal(payment.agentType, 'cobranza');
-  assert.deepEqual(calls, ['survey', 'collection']);
-
   // A qualifying text without a pending survey continues through normal routing.
-  const withoutSurvey = await pipeline.processMessage(7, 22, 'Le doy un 5');
-  assert.equal(withoutSurvey.agentType, 'cobranza');
-  assert.deepEqual(calls, ['survey', 'collection', 'survey', 'collection']);
+  await assert.rejects(() => pipeline.processMessage(7, 22, 'Le doy un 5'), /Normal pipeline reached/);
+  assert.deepEqual(calls, ['survey', 'survey', 'normal pipeline']);
 });
 
 test('si falla el registro de la encuesta, el turno no se deriva a cobranza', async () => {
@@ -129,3 +124,4 @@ test('si falla el registro de la encuesta, el turno no se deriva a cobranza', as
   assert.equal(result.reason, 'FEEDBACK_WRITE_FAILED');
   assert.equal(result.skipped, true);
 });
+

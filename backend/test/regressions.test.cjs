@@ -969,6 +969,7 @@ test('delivery retries are placed first and remain explicit in the saved route',
 
 test('pending deliveries tolerate null-like addresses and item lists', async () => {
   const query = async sql => {
+    if (sql.includes('FROM products')) return { rows: [] };
     if (sql.includes('FROM orders o')) {
       return { rows: [{
         id: 7,

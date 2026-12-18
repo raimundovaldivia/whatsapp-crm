@@ -69,12 +69,15 @@ test('personal Evolution inbound audio and images are stored without AI or payme
   const router = load('src/routes/evolution-webhook.js', {
     '../db/database': { getOrgById: async () => ({ id: 1 }), getWhatsappChannel: async () => channel,
       upsertConversation: async () => ({ id: 9 }), setAgentMode: async (...args) => modes.push(args),
-      saveMessage: async m => { saved.push(m); return m; }, updateConversationLastMessage: async () => {}, getConversationById: async () => ({ id: 9 }) },
-    '../services/evolution-whatsapp': { parseConnectionUpdate: () => null, parseStatusUpdate: () => null,
+      saveMessage: async m => { saved.push(m); return m; }, updateConversationLastMessage: async () => {},
+      updateLastInbound: async () => {}, getConversationById: async () => ({ id: 9 }) },
+    '../services/evolution-whatsapp': { parseConnectionUpdate: () => null, parseStatusUpdate: () => null, parseWebhookReaction: () => null,
       parseWebhookMessage: body => ({ type: body.data.type, messageId: body.data.type, from: '56911111111' }), mediaReference: () => 'media' },
     '../services/inbound-text': { processInboundText: () => assert.fail('Sales bot must not run') },
+    '../services/commercial': { permitted: async () => false },
     '../services/webhook-inbox': { durableWebhook: (_provider, fn) => fn },
   });
   await handler(router, 'post', '/1/7/token')({ params: { orgId: '1', channelId: '7' }, body: { data: [{ type: 'audio' }, { type: 'image' }] } }, response());
   assert.equal(saved.length, 2); assert.equal(saved[0].sentBy, 'client'); assert.equal(modes.length, 2);
 });
+

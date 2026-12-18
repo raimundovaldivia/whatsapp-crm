@@ -16,7 +16,8 @@ test('customer identity remains consistent across providers, historical phones a
     await engine.exec(`
       CREATE TABLE contacts (id SERIAL PRIMARY KEY, organization_id INT, phone TEXT, name TEXT,
         client_type TEXT, contact_type TEXT, source TEXT, last_seen_at TIMESTAMP, updated_at TIMESTAMP,
-        email TEXT, address TEXT, address1 TEXT, address2 TEXT, address_description TEXT, city TEXT, notes TEXT, UNIQUE(organization_id, phone));
+        email TEXT, address TEXT, address1 TEXT, address2 TEXT, address_description TEXT, city TEXT, notes TEXT,
+        manual_delivery_point JSONB, UNIQUE(organization_id, phone));
       CREATE TABLE conversations (id SERIAL PRIMARY KEY, organization_id INT, phone_number TEXT,
         contact_name TEXT, whatsapp_channel_id INT, updated_at TIMESTAMP, last_message_at TIMESTAMP,
         unread_count INT DEFAULT 0, is_pinned BOOLEAN DEFAULT FALSE, pinned_at TIMESTAMPTZ,
@@ -64,7 +65,7 @@ test('customer identity remains consistent across providers, historical phones a
     const router = load('src/routes/contacts.js', { '../db/database': db, '../middleware/auth': { requireAuth: (_req,_res,next) => next(), requireRole: () => (_req,_res,next) => next() } });
     const res = response();
     await handler(router, 'patch', '/+56994073111')({orgId:1, params:{phone:'+56994073111'}, body:{name:'Roxana Flores'}},res);
-    assert.equal(res.code, 200);
+    assert.equal(res.code, 200, JSON.stringify(res.body));
     await db.touchLead(1, '994073111', 'roxi');
     await db.upsertConversation(1, '56994073111', 'roxi', 2);
     rows = await db.getAllConversations(1);
@@ -82,3 +83,4 @@ test('customer identity remains consistent across providers, historical phones a
     assert.equal((await db.getContact(1, '56922222222')).name, 'Ana');
   } finally { await engine.close(); }
 });
+

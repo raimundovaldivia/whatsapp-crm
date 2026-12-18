@@ -142,6 +142,7 @@ test('phone messages sync to the right conversation without calling AI or duplic
       upsertConversation: async (org, phone, name, channel) => { assert.equal(phone, '56911112222'); assert.equal(name, null); assert.equal(channel, 9); return {id:77}; },
       saveMessage: async message => { if (records.has(message.whatsappMessageId)) return null; records.set(message.whatsappMessageId,message); return {id:1,...message}; },
       setAgentMode: async (id, mode) => modes.push([id, mode]),
+      getPool: () => ({ query: async () => ({ rows: [{ agent_mode: 'ai', active_combo: false }] }) }),
       updateConversationLastMessage: async () => {}, getConversationById: async () => ({id:77}),
     },
     '../services/evolution-whatsapp': evolution,
@@ -315,3 +316,4 @@ test('keeps a native live location as a map point without a media attachment', (
   body.data.message.liveLocationMessage.degreesLatitude = 95;
   assert.equal(evolution.parseWebhookMessage(body), null);
 });
+
