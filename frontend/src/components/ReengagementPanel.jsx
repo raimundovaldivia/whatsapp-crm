@@ -17,7 +17,7 @@ import { api, reengagementAPI } from '../utils/api.js';
 import { evolutionInstruction, recommendedEvolutionInstruction, EVOLUTION_INSTRUCTIONS } from '../utils/evolution-instructions.mjs';
 import { useTheme } from '../theme.js';
 import { matchesPurchaseAge, selectedAudience, purchaseAgeLabel, limitToMostRecent } from '../utils/broadcast-audience.mjs';
-import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, draftReady, approvableDraftIndices, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, excludedOfferProductIds, offersConflict, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
+import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, draftReady, approvableDraftIndices, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, excludedOfferProductIds, offersConflict, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, isDiscountOffer, isOrderDiscount, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
 import { crmOrderLabel } from '../utils/order-reference.js';
 import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel, selectableFrequencyCustomers } from '../utils/purchase-frequency.mjs';
 import { fromChileInput, formatChile, toChileInput } from '../utils/social-schedule.mjs';
@@ -1479,12 +1479,7 @@ function CampaignComboFields({ offer, number, products, excludedProducts, disabl
     <fieldset className="campaign-offer-fields campaign-combo-fields" disabled={disabled}
       style={{ ...campaignOfferTheme(colors), colorScheme: isDark ? 'dark' : 'light' }}>
       <div className="campaign-offer-grid">
-        <label className="campaign-offer-field campaign-offer-product">
-          <span>Tipo de oferta</span>
-          <select value="combo" onChange={() => onChange({ product_id: '', scope: 'all_units', offer_price: null, margin_confirmed: false })}>
-            <option value="product">Producto</option><option value="combo">Combo</option>
-          </select>
-        </label>
+        <CampaignOfferType value="combo" disabled={disabled} onChange={onChange} />
         <label className="campaign-offer-field campaign-offer-product">
           <span>Nombre del combo</span>
           <input maxLength={80} placeholder="Ej. Combo de campo" value={offer.scope.combo_name} onChange={event => update(groups, event.target.value)} />
@@ -1511,7 +1506,71 @@ function CampaignComboFields({ offer, number, products, excludedProducts, disabl
   );
 }
 
+function CampaignOfferType({ value, disabled, onChange }) {
+  const scopes = {
+    product: 'all_units',
+    combo: { combo_name: '', combo_groups: [emptyComboGroup(), emptyComboGroup()] },
+    discount: { discount_target: 'order', discount_pct: null },
+  };
+  return <label className="campaign-offer-field campaign-offer-product">
+    <span>Tipo de oferta</span>
+    <select value={value} disabled={disabled} onChange={event => onChange({
+      product_id: '', offer_price: null, scope: scopes[event.target.value], margin_confirmed: false,
+    })}>
+      <option value="product">Precio por producto</option><option value="combo">Combo</option>
+      <option value="discount">Descuento porcentual</option>
+    </select>
+  </label>;
+}
+
+function CampaignDiscountFields({ offer, number, products, excludedProducts, disabled, onChange }) {
+  const { colors, isDark } = useTheme();
+  const { discount_target: target, discount_pct: pct } = offer.scope;
+  const ids = offerProductIds(offer);
+  function update(target, pct, ids) {
+    const scope = { discount_target: target, discount_pct: pct, ...(target === 'selected' && { product_ids: ids }) };
+    onChange({ product_id: target === 'selected' ? ids[0] || '' : '', scope, margin_confirmed: false });
+  }
+  return <fieldset className="campaign-offer-fields campaign-combo-fields" disabled={disabled}
+    style={{ ...campaignOfferTheme(colors), colorScheme: isDark ? 'dark' : 'light' }}>
+    <div className="campaign-offer-grid">
+      <CampaignOfferType value="discount" disabled={disabled} onChange={onChange} />
+      <label className="campaign-offer-field">
+        <span>Descuento (%)</span>
+        <input type="number" min="1" max="99" step="1" value={pct ?? ''}
+          onChange={event => update(target, event.target.value === '' ? null : Number(event.target.value), ids)} />
+      </label>
+      <label className="campaign-offer-field">
+        <span>Aplica a</span>
+        <select value={target} onChange={event => update(event.target.value, pct, [])}>
+          <option value="order">Todo el pedido (todos los productos)</option>
+          <option value="selected">Productos seleccionados</option>
+        </select>
+      </label>
+      <label className="campaign-offer-field">
+        <span>Vence</span>
+        <input type="datetime-local" step="1" aria-label={'Vencimiento de oferta ' + number + ' (hora de Chile)'}
+          value={offerExpiryInput(offer.expires_at)} onChange={event => onChange({ expires_at: event.target.value || null })} />
+        <small>Hora de Chile</small>
+      </label>
+    </div>
+    {target === 'selected' && <fieldset className="campaign-offer-card">
+      <legend>Productos con descuento</legend>
+      {products.filter(product => ids.includes(String(product.id)) || !excludedProducts.includes(String(product.id))).map(product => {
+        const id = String(product.id);
+        return <label key={id} className="campaign-offer-margin">
+          <input type="checkbox" checked={ids.includes(id)} onChange={event =>
+            update(target, pct, event.target.checked ? [...ids, id] : ids.filter(selected => selected !== id))} />
+          {product.title}
+        </label>;
+      })}
+    </fieldset>}
+    <p className="campaign-offer-note">El descuento se aplica al precio de catálogo de los productos. El despacho se calcula por separado.</p>
+  </fieldset>;
+}
+
 function CampaignOfferFields(props) {
+  if (isDiscountOffer(props.offer)) return <CampaignDiscountFields {...props} />;
   return Array.isArray(props.offer.scope?.combo_groups) ? <CampaignComboFields {...props} /> : <CampaignProductOfferFields {...props} />;
 }
 
@@ -1540,15 +1599,7 @@ function CampaignProductOfferFields({ offer, number, products, excludedProducts,
   return (
     <div className="campaign-offer-fields" style={{ ...campaignOfferTheme(colors), colorScheme: isDark ? 'dark' : 'light' }}>
       <div className="campaign-offer-grid">
-        <label className="campaign-offer-field campaign-offer-product">
-          <span>Tipo de oferta</span>
-          <select value="product" disabled={disabled} onChange={() => onChange({
-            product_id: '', scope: { combo_name: '', combo_groups: [emptyComboGroup(), emptyComboGroup()] },
-            offer_price: null, margin_confirmed: false,
-          })}>
-            <option value="product">Producto</option><option value="combo">Combo</option>
-          </select>
-        </label>
+        <CampaignOfferType value="product" disabled={disabled} onChange={onChange} />
         <label className="campaign-offer-field campaign-offer-product">
           <span>Producto</span>
           <select value={productValue} disabled={disabled} onChange={event => changeProduct(event.target.value)}>
@@ -1810,9 +1861,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     const fields = offersList(reviewPlan.entries[idx])[k];
     if (!fields) return;
     const product = offerProducts.find(item => String(item.id) === String(fields.product_id));
-    if (!product) return;
-    const next = applyOfferToAll(reviewPlan, fields, contact =>
-      (product.is_business === true) === (contact?.client_type === 'empresa'));
+    const broad = isOrderDiscount(fields);
+    if (!broad && !product) return;
+    const business = broad ? reviewPlan.entries[idx].contact?.client_type === 'empresa' : product.is_business === true;
+    const next = applyOfferToAll(reviewPlan, fields, contact => business === (contact?.client_type === 'empresa'));
     setReviewPlan(next);
     setReviewedItems(previous => new Set([...previous].filter(index => next.entries[index] === reviewPlan.entries[index])));
     try {
@@ -2692,11 +2744,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       showToast('El máximo por cliente debe ser igual o mayor al mínimo para despacho gratis.', 'error');
       return;
     }
-    if (offerShipping && (!campaignOffers.some(offer => !Array.isArray(offer.scope?.combo_groups)) || campaignDeliveryFee === '' || !Number.isSafeInteger(fee) || fee < 0 || !Number.isSafeInteger(freeFrom) || freeFrom < 2)) {
+    if (offerShipping && (!campaignOffers.some(offer => !isDiscountOffer(offer) && !Array.isArray(offer.scope?.combo_groups)) || campaignDeliveryFee === '' || !Number.isSafeInteger(fee) || fee < 0 || !Number.isSafeInteger(freeFrom) || freeFrom < 2)) {
       showToast('Agrega las ofertas y define un costo válido y un mínimo de 2 bandejas para despacho gratis.', 'error');
       return;
     }
     const offersForDrafts = offerShipping ? campaignOffers.map(offer => {
+      if (isDiscountOffer(offer)) return offer;
       const combo = Array.isArray(offer.scope?.combo_groups);
       const trayIds = combo ? offerProductIds(offer).filter(id => campaignOfferProducts.some(product =>
         String(product.id) === id && /\bbandeja\b/i.test(product.title))) : [];
@@ -2712,7 +2765,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       };
     }) : campaignOffers;
     if (campaignOffers.length && (offerProductsLoading || campaignOffers.some(offer =>
-      !offer.product_id || !offerProductIds(offer).every(id => campaignOfferProducts.some(product => String(product.id) === id))))) {
+      !isOrderDiscount(offer) && (!offer.product_id || !offerProductIds(offer).every(id => campaignOfferProducts.some(product => String(product.id) === id)))))) {
       showToast('Revisa que cada oferta tenga un producto disponible para el público seleccionado.', 'error');
       return;
     }
@@ -3617,7 +3670,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             {offerProductsError && <p className="campaign-offer-error" role="alert">{offerProductsError} <button type="button" onClick={loadOfferProducts}>Reintentar</button></p>}
             {!offerProductsLoading && !offerProductsError && !campaignOfferProducts.length && <p className="campaign-offer-note" role="status">No hay productos disponibles para este público.</p>}
             {campaignOffers.map((offer, index) => {
-              const productsInOffer = campaignOfferProducts.filter(p => offerProductIds(offer).includes(String(p.id)));
+              const productsInOffer = isOrderDiscount(offer) ? campaignOfferProducts : campaignOfferProducts.filter(p => offerProductIds(offer).includes(String(p.id)));
               const updateOffer = patch => setCampaignOffers(current => current.map((item, k) => k === index
                 ? { ...item, ...patch, ...(('product_id' in patch || 'offer_price' in patch) ? { margin_confirmed: false } : {}) }
                 : item));
@@ -4403,7 +4456,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                           </label>
                         )}
                         <div style={{ marginTop: 8, fontSize: 12, color: ready ? colors.green : colors.textSecondary }}>{offerStatusText(entry, k)}</div>
-                        <button type="button" disabled={sending || !ready || !recipientProducts.some(product => String(product.id) === String(offer.product_id))} onClick={() => applyOfferEverywhere(idx, k)} style={{ marginTop: 8, fontSize: 12 }}>
+                        <button type="button" disabled={sending || !ready || (!isOrderDiscount(offer) && !recipientProducts.some(product => String(product.id) === String(offer.product_id)))} onClick={() => applyOfferEverywhere(idx, k)} style={{ marginTop: 8, fontSize: 12 }}>
                           Aplicar al mismo tipo de cliente
                         </button>
                       </div>

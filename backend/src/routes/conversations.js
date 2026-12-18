@@ -831,7 +831,8 @@ router.post('/:id/orders', async (req, res) => {
     // Oferta de campaña: sólo la última enviada, vigente, y referenciada por el pedido.
     const campaignRows = await campaignOffersStore.activeForConversation(db.getPool(), req.orgId, convId).catch(() => []);
     const requestedOfferIds = new Set((Array.isArray(req.body.offerIds) ? req.body.offerIds : (offerId != null ? [offerId] : [])).map(Number));
-    const offersToRedeem = campaignRows.filter(o => o.status === 'sent' && !campaignOffers.isExpiredOffer(o) && requestedOfferIds.has(Number(o.id)));
+    const offersToRedeem = campaignOffers.availableSentOffers(campaignRows)
+      .filter(offer => !campaignOffers.isDiscountOffer(offer) && requestedOfferIds.has(Number(offer.id)));
     let quote, items, subtotal, discountNum, discountAmount, totalPrice;
     if (req.body.manualPricing) {
       if (requestedOfferIds.size) return res.status(400).json({ error: 'Aplica el descuento de la oferta en el pedido manual.' });

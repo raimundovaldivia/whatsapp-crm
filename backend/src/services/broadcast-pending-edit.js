@@ -178,7 +178,7 @@ async function savePendingMessages({ pool, orgId, campaignId, userId, edits, set
         if (offers.length) {
           catalog ??= (await getProducts(orgId, true)).map(product => ({
             product_id: String(product.id), title: product.title, available: !product.deprecated_at,
-            stock: product.stock, unit_cost: product.unit_cost, min_margin_pct: product.min_margin_pct,
+            stock: product.stock, price: product.price, unit_cost: product.unit_cost, min_margin_pct: product.min_margin_pct,
             is_business: product.is_business === true,
           }));
           const contact = await getContact(orgId, campaign.test_mode ? item.originalPhone || item.phone : item.phone);
@@ -192,7 +192,7 @@ async function savePendingMessages({ pool, orgId, campaignId, userId, edits, set
           }
         }
         item.offers = offers.map(offer => ({
-          product_id: String(offer.product_id), offer_price: Number(offer.offer_price),
+          product_id: String(offer.product_id ?? ''), offer_price: Number(offer.offer_price ?? 0),
           expires_at: offer.expires_at, scope: offer.scope, recipients: [item.phone],
           margin_confirmed: offer.margin_confirmed === true,
         }));

@@ -354,7 +354,8 @@ function priceItems(items = [], products = [], opts = {}) {
     }
     return [promoted, ...quantityPricing.apply([ordinary], products, specialPrices)];
   });
-  merged.splice(0, merged.length, ...allocated);
+  const discounted = require('./campaign-offers').applyCampaignDiscounts(allocated, opts.campaignDiscounts, catalog);
+  merged.splice(0, merged.length, ...discounted);
 
   const subtotal = merged.reduce((s, it) => s + it.price * it.quantity, 0);
   const categoryDiscounts = Array.isArray(opts.categoryDiscounts) ? opts.categoryDiscounts : [];
@@ -421,7 +422,9 @@ function pricingContext(pricing) {
     if (it.free_gift) return `- ${it.quantity}x ${it.name} = GRATIS (beneficio promocional; no cobrar)`;
     return `- ${it.quantity}x ${it.name} @ ${fmt(it.price)} c/u = ${fmt(it.price * it.quantity)}`;
   });
+  const saving = campaignSavings(pricing.items);
   const out = [`Subtotal: ${fmt(pricing.subtotal)}`];
+  if (saving) out.push('Descuento de campaña incluido en los precios: ' + fmt(saving));
   if (pricing.discountAmount) out.push(pricing.fixedDiscountAmount
     ? `Regalo personal aplicado: −${fmt(pricing.fixedDiscountAmount)}`
     : (pricing.discountPct
@@ -433,8 +436,15 @@ function pricingContext(pricing) {
 }
 
 /** Bloque que se manda al cliente al confirmar. */
+function campaignSavings(items) {
+  return Math.round(items.reduce((sum, item) => item.campaign_discount_base_price == null
+    ? sum : sum + (item.campaign_discount_base_price - item.price) * item.quantity, 0));
+}
+
 function summaryBlock(pricing) {
   const lines = [itemLines(pricing.items)];
+  const saving = campaignSavings(pricing.items);
+  if (saving) lines.push('Descuento de campaña incluido: ' + fmt(saving));
   if (pricing.discountAmount) lines.push(pricing.fixedDiscountAmount
     ? `🎁 Regalo personal: −${fmt(pricing.fixedDiscountAmount)}`
     : (pricing.discountPct

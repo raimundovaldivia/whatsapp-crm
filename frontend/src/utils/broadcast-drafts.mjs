@@ -54,6 +54,9 @@ export function offerProductsForAudience(products, audience) {
   return products.filter(product => (product.is_business === true) === (audience === 'empresa'));
 }
 
+export const isDiscountOffer = offer => offer?.scope != null && Object.hasOwn(offer.scope, 'discount_pct');
+export const isOrderDiscount = offer => isDiscountOffer(offer) && offer.scope.discount_target === 'order';
+
 const isComboOffer = offer => Array.isArray(offer.scope?.combo_groups);
 const comboNameKey = offer => String(offer.scope?.combo_name ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -166,6 +169,7 @@ export function excludedOfferProductIds(offer, otherOffers, sharingConfigured = 
 }
 
 export function offersConflict(offer, other) {
+  if (isOrderDiscount(offer) || isOrderDiscount(other)) return true;
   if (isComboOffer(offer) && isComboOffer(other)) {
     const name = comboNameKey(offer);
     return name !== '' && name === comboNameKey(other);

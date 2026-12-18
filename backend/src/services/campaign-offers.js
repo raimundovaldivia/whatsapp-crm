@@ -59,6 +59,47 @@ function toDate(value) {
   return new Date(instant + (local[2] == null ? 999 : 0));
 }
 
+function isDiscountOffer(offer) {
+  return offer?.scope != null && Object.hasOwn(offer.scope, 'discount_pct');
+}
+
+function isOrderDiscount(offer) {
+  return isDiscountOffer(offer) && offer.scope.discount_target === 'order';
+}
+
+function discountProducts(catalog) {
+  return catalog.filter(product => product.available !== false
+    && (product.stock == null || Number(product.stock) === -1 || Number(product.stock) > 0));
+}
+
+function applyCampaignDiscounts(items, discounts, catalog) {
+  if (!discounts?.length) return items;
+  const subtotals = new Map();
+  return items.flatMap(item => {
+    if (!item.matched || item.free_gift || item.locked_quote || item.campaign_group_id != null) return [item];
+    const rule = discounts.find(discount => !discount.productIds || discount.productIds.includes(String(item.product_id)));
+    if (!rule) return [item];
+    const product = catalog.find(candidate => String(candidate.product_id) === String(item.product_id)
+      && String(candidate.variant_id || '') === String(item.variant_id || ''));
+    const basePrice = Number(product?.price);
+    if (!(basePrice > 0) || !Number.isSafeInteger(item.quantity) || item.quantity < 1) return [item];
+
+    // Redondear una sola vez por oferta y conservar precios unitarios enteros en el pedido.
+    const previous = subtotals.get(rule.id) ?? 0;
+    const base = basePrice * item.quantity;
+    const current = previous + base;
+    subtotals.set(rule.id, current);
+    const afterDiscount = subtotal => Math.round(subtotal) - Math.round(subtotal * rule.pct / 100);
+    const net = afterDiscount(current) - afterDiscount(previous);
+    const price = Math.floor(net / item.quantity);
+    const remainder = net - price * item.quantity;
+    const line = { ...item, price, campaign_group_id: rule.id, campaign_discount_base_price: basePrice,
+      unit_source: 'promocion', promotion_offer: true };
+    if (!remainder) return [line];
+    return [{ ...line, quantity: item.quantity - remainder }, { ...line, quantity: remainder, price: price + 1 }];
+  });
+}
+
 function offerProductIds(offer = {}) {
   const combo = combos.groupsOf(offer);
   if (combo) return combos.productIds(combo);
@@ -69,6 +110,7 @@ function offerProductIds(offer = {}) {
 
 function hasOfferConflicts(offers) {
   return offers.some((offer, index) => offers.slice(index + 1).some(other => {
+    if (isOrderDiscount(offer) || isOrderDiscount(other)) return true;
     if (combos.groupsOf(offer) && combos.groupsOf(other)) {
       const name = combos.comboNameKey(offer);
       return name !== '' && name === combos.comboNameKey(other);
@@ -117,7 +159,9 @@ function validateScope(scope) {
  * @returns {{ok: boolean, missing: string[], errors: string[]}}
  */
 function validateOfferDraft(fields = {}, { catalog = [], now = new Date() } = {}) {
-  const missing = REQUIRED_FIELDS.filter(key => {
+  const discount = isDiscountOffer(fields);
+  const required = discount ? ['expires_at', 'recipients'] : REQUIRED_FIELDS;
+  const missing = required.filter(key => {
     const value = fields[key];
     if (value === undefined || value === null || value === '') return true;
     if (Array.isArray(value)) return value.length === 0;
@@ -127,7 +171,35 @@ function validateOfferDraft(fields = {}, { catalog = [], now = new Date() } = {}
   const warnings = [];
 
   const combo = combos.groupsOf(fields);
-  if (combo) {
+  if (discount) {
+    const { discount_pct: pct, discount_target: target, product_ids: selected } = fields.scope;
+    const pctValid = Number.isSafeInteger(pct) && pct >= 1 && pct <= 99;
+    if (!pctValid) errors.push('Ingresa un porcentaje entero entre 1 y 99.');
+    const keys = target === 'selected' ? ['discount_pct', 'discount_target', 'product_ids'] : ['discount_pct', 'discount_target'];
+    if (!['order', 'selected'].includes(target) || Object.keys(fields.scope).some(key => !keys.includes(key))) {
+      errors.push('Selecciona un alcance válido para el descuento.');
+    }
+    const products = discountProducts(catalog);
+    const ids = Array.isArray(selected) ? selected : [];
+    const matches = target === 'order' ? products : products.filter(product => ids.includes(String(product.product_id)));
+    if (target === 'selected' && (!ids.length || new Set(ids).size !== ids.length || matches.length !== ids.length
+      || !ids.includes(String(fields.product_id)) || ids.some(id => typeof id !== 'string' || !/^[1-9]\d*$/.test(id)))) {
+      errors.push('Selecciona productos disponibles para el descuento.');
+    } else if (target === 'selected' && new Set(matches.map(product => product.is_business === true)).size > 1) {
+      errors.push('Selecciona productos del mismo tipo de cliente.');
+    } else if (target === 'order' && !matches.length) {
+      errors.push('El catálogo no tiene productos disponibles para esta oferta.');
+    }
+    if (pctValid) for (const product of matches) {
+      if (product.unit_cost == null || product.min_margin_pct == null || !(Number(product.price) > 0)) {
+        warnings.push(`${product.title}: margen sin verificar`);
+      } else if (Math.floor(Number(product.price) * (100 - pct) / 100)
+        < Math.ceil(Number(product.unit_cost) * (1 + Number(product.min_margin_pct) / 100))) {
+        errors.push(`${product.title}: el descuento deja el precio bajo el mínimo con margen.`);
+      }
+    }
+    if (warnings.length && fields.margin_confirmed !== true) missing.push('margin_confirmed');
+  } else if (combo) {
     const { shipping, ...comboScope } = fields.scope;
     const result = combos.validate({ ...fields, scope: comboScope }, catalog);
     if (shipping != null) {
@@ -186,7 +258,7 @@ function validateOfferDraft(fields = {}, { catalog = [], now = new Date() } = {}
     else if (expires.getTime() <= now.getTime()) errors.push('expires_at ya pasó');
   }
 
-  if (!combo && !missing.includes('scope')) {
+  if (!discount && !combo && !missing.includes('scope')) {
     const scopeError = validateScope(fields.scope);
     if (scopeError) errors.push(scopeError);
   }
@@ -221,6 +293,7 @@ function applyOfferToItems(items, offer, orderId = null, now = new Date()) {
   const usableNew = offer && offer.status === 'sent' && !isExpired(offer, now);
   const usableForThisOrder = offer && offer.status === 'redeemed' && offer.redeemed_order_id === orderId;
   if (!usableNew && !usableForThisOrder) return { items, applied: false };
+  if (isDiscountOffer(offer)) return { items, applied: false };
   const cap = offer.scope && typeof offer.scope === 'object' ? offer.scope.cap_units : null;
   const ids = offerProductIds(offer);
   const eligibleUnits = items.reduce((sum, item) => {
@@ -275,13 +348,14 @@ const TEMPLATE = 'oferta_personal_campana';
 
 function usesGroupPricing(offer) {
   const scope = offer.scope;
-  return combos.groupsOf(offer) != null || Array.isArray(scope?.product_ids) || scope?.min_units != null
+  return isDiscountOffer(offer) || combos.groupsOf(offer) != null || Array.isArray(scope?.product_ids) || scope?.min_units != null
     || scope?.cap_units != null || campaignShipping.parse(scope?.shipping) != null;
 }
 
 function toPromotionContext(offer, now = new Date()) {
-  if (!offer || combos.groupsOf(offer) || offer.product_id == null || offer.offer_price == null) return null;
-  const ids = offerProductIds(offer);
+  if (!offer || combos.groupsOf(offer) || (!isDiscountOffer(offer) && (offer.product_id == null || offer.offer_price == null))) return null;
+  const discount = isDiscountOffer(offer);
+  const ids = discount ? [] : offerProductIds(offer);
   const grouped = Array.isArray(offer.scope?.product_ids);
   const price = Number(offer.offer_price);
   const cap = offer.scope && typeof offer.scope === 'object' ? offer.scope.cap_units : null;
@@ -297,6 +371,10 @@ function toPromotionContext(offer, now = new Date()) {
       campaignShippingOffers: [{ offerId: offer.id, messageId: offer.message_id, rule: shipping }],
     } : {}),
     body: '',
+    ...(discount && { campaignDiscounts: [{ id: offer.id, pct: offer.scope.discount_pct,
+      productIds: isOrderDiscount(offer) ? null : offerProductIds(offer),
+      productTitles: isOrderDiscount(offer) ? [] : offerProductIds(offer).map(id => offer.product_titles?.[id] || offer.product_title),
+    }] }),
     offers: ids.map(key => ({ units: null, quantity: cap || null, descriptor: key,
       label: offer.product_titles?.[key] || offer.product_title || key, price, named: true, direct: true,
       productId: key,
@@ -326,6 +404,14 @@ function toPromotionContext(offer, now = new Date()) {
 
 const isExpiredOffer = (offer, now = new Date()) => isExpired(offer, now);
 
+function availableSentOffers(offers, now = new Date()) {
+  const sorted = [...offers].sort((a, b) => new Date(b.sent_at || b.created_at) - new Date(a.sent_at || a.created_at)
+    || Number(b.id) - Number(a.id));
+  const broadIndex = sorted.findIndex(isOrderDiscount);
+  const latest = broadIndex === 0 ? sorted.slice(0, 1) : broadIndex > 0 ? sorted.slice(0, broadIndex) : sorted;
+  return latest.filter(offer => offer.status === 'sent' && !isExpired(offer, now));
+}
+
 /** Varias ofertas vigentes (una por producto) como un solo contexto de precios. */
 function toPromotionContextMany(offers, now = new Date()) {
   const contexts = (offers || []).map(o => toPromotionContext(o, now)).filter(Boolean);
@@ -334,6 +420,7 @@ function toPromotionContextMany(offers, now = new Date()) {
     ...contexts[0],
     offerId: null,
     offerIds: contexts.map(c => c.offerId),
+    campaignDiscounts: contexts.flatMap(c => c.campaignDiscounts ?? []),
     campaignShippingOffers: contexts.flatMap(c => c.campaignShippingOffers ?? []),
     offers: contexts.flatMap(c => c.offers),
     specialPrices: Object.assign({}, ...contexts.map(c => c.specialPrices)),
@@ -353,7 +440,7 @@ function offerCatalogForAudience(catalog, audience) {
 }
 
 module.exports = {
-  TEMPLATE, usesGroupPricing,
+  TEMPLATE, usesGroupPricing, isDiscountOffer, isOrderDiscount, applyCampaignDiscounts, availableSentOffers,
   offerCatalogForAudience,
   offerProductIds,
   hasOfferConflicts,

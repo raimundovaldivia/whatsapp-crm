@@ -608,6 +608,12 @@ function restore(saved, now = new Date()) {
   };
 }
 
+function campaignDiscountLines(promotion) {
+  return (promotion.campaignDiscounts || []).map(rule => rule.productIds
+    ? rule.pct + '% de descuento en ' + rule.productTitles.filter(Boolean).join(', ')
+    : rule.pct + '% de descuento en todos los productos de tu pedido');
+}
+
 function promptSection(promotion) {
   if (!promotion) return '';
   if (promotion.templateName === keywordOffers.TEMPLATE) {
@@ -620,6 +626,12 @@ function promptSection(promotion) {
     return promotion.active
       ? `Oferta citada de la tienda: ${label} a $${price.toLocaleString('es-CL')} cada una. Retoma la compra con la cantidad y los datos que falten.`
       : `La oferta de ${label} corresponde al ${promotion.sentDay}. Confirma el precio vigente antes de continuar el pedido.`;
+  }
+  const discountLines = campaignDiscountLines(promotion);
+  if (promotion.active && discountLines.length) {
+    return ['## Descuento de campaña vigente', ...discountLines,
+      'El despacho se calcula por separado. Usa los totales calculados por el sistema; pregunta qué productos y cantidades quiere el cliente.',
+      ...promotion.offers.map(offer => offer.label + ': ' + pricing.fmt(offer.price) + ' por unidad')].join('\n');
   }
   const hasMinimum = promotion.offers.some(offer => offer.minimumUnits > 1);
   const options = promotion.offers.map(offer => {
@@ -698,7 +710,7 @@ function alignPromotedAvailability(catalogText, promotion) {
 
 function optionText(promotion) {
   const offers = promotion.offers.map(offer => `${offer.label} a $${offer.price.toLocaleString('es-CL')}`).join(', ');
-  return offers || (promotion.discountPct ? `${promotion.discountPct}% de descuento en tu pedido` : 'la promoción indicada');
+  return campaignDiscountLines(promotion).join(', ') || offers || (promotion.discountPct ? `${promotion.discountPct}% de descuento en tu pedido` : 'la promoción indicada');
 }
 
 /**
@@ -858,7 +870,7 @@ function priceReply(promotion) {
       const cap = offer.sharedCap ? ' (máximo ' + offer.sharedCap + ' a ese precio)' : '';
       return '- ' + offer.label + ': $' + Number(offer.price).toLocaleString('es-CL') + ' por unidad' + minimum + cap;
     });
-    return [...lines, '', '¿Qué producto y cuántas unidades quieres?'].join('\n');
+    return [...campaignDiscountLines(promotion), ...lines, '', '¿Qué producto y cuántas unidades quieres?'].join('\n');
   }
   if (promotion?.templateName === keywordOffers.TEMPLATE) return keywordOffers.reply(promotion);
   if (promotion?.oneHourTieredGift) {
