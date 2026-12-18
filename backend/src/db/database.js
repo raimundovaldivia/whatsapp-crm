@@ -1,5 +1,6 @@
 const { installmentTotal, transferAmount } = require('../services/order-installments');
 const { Pool } = require('pg');
+const { saveMissingCustomerLocation } = require('../services/customer-delivery-location');
 const { withAttentionState } = require('../services/conversation-attention');
 const salesClosing = require('../services/sales-closing');
 const { qualifyLead } = require('../services/lead-qualification');
@@ -2345,7 +2346,22 @@ async function updateOrder(id, updates, orgId = null) {
     values.push(orgId);
     where += ` AND organization_id = $${values.length}`;
   }
-  return queryOne(`UPDATE orders SET ${setClause} WHERE ${where} RETURNING *`, values);
+  const sql = `UPDATE orders SET ${setClause} WHERE ${where} RETURNING *`;
+  if (updates.status !== 'entregado' || orgId == null) return queryOne(sql, values);
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: [order] } = await client.query(sql, values);
+    await saveMissingCustomerLocation(client, orgId, 'bot', order);
+    await client.query('COMMIT');
+    return order || null;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function getOrdersByOrg(orgId) {
@@ -3036,6 +3052,7 @@ async function bulkDeleteShopifyOrders(orgId, shopifyOrderIds) {
 
 async function bulkUpdateBotOrderStatus(orgId, ids, status) {
   if (!ids?.length) return 0;
+  if (status === 'entregado') return bulkCompleteDeliveries(orgId, 'bot', ids);
   const { rowCount } = await pool.query(
     `UPDATE orders SET status = $1
      WHERE organization_id = $2 AND id = ANY($3::int[])`,
@@ -3046,12 +3063,35 @@ async function bulkUpdateBotOrderStatus(orgId, ids, status) {
 
 async function bulkUpdateShopifyOrderStatus(orgId, shopifyOrderIds, crmStatus) {
   if (!shopifyOrderIds?.length) return 0;
+  if (crmStatus === 'entregado') return bulkCompleteDeliveries(orgId, 'shopify', shopifyOrderIds);
   const { rowCount } = await pool.query(
     `UPDATE shopify_orders SET crm_status = $1
      WHERE organization_id = $2 AND shopify_order_id = ANY($3::text[])`,
     [crmStatus, orgId, shopifyOrderIds]
   );
   return rowCount;
+}
+
+async function bulkCompleteDeliveries(orgId, source, ids) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const isBot = source === 'bot';
+    const sql = isBot
+      ? `UPDATE orders SET status = 'entregado', delivered_at = COALESCE(delivered_at, NOW())
+           WHERE organization_id = $1 AND id = ANY($2::int[]) RETURNING *`
+      : `UPDATE shopify_orders SET crm_status = 'entregado', delivered_at = COALESCE(delivered_at, NOW())
+           WHERE organization_id = $1 AND shopify_order_id = ANY($2::text[]) RETURNING *`;
+    const { rows, rowCount } = await client.query(sql, [orgId, ids]);
+    for (const order of rows) await saveMissingCustomerLocation(client, orgId, source, order);
+    await client.query('COMMIT');
+    return rowCount;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 // ─── SHOPIFY ORDERS CACHE ─────────────────────────────────────────────

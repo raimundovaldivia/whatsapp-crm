@@ -202,6 +202,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   const [bulkStatus,     setBulkStatus]    = useState('');
   const [applyingBulk,   setApplyingBulk]  = useState(false);
   const [exportingDispatch, setExportingDispatch] = useState(false);
+  const [exportingMissingAddresses, setExportingMissingAddresses] = useState(false);
 
   // Drawer de conversación
   const [convDrawer,     setConvDrawer]     = useState(null);
@@ -647,6 +648,23 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   };
 
   // ─── Export para despacho ─────────────────────────────────────────
+  const exportMissingAddresses = async () => {
+    setExportingMissingAddresses(true);
+    try {
+      const { data } = await api.get('/orders/reports/customers-without-address', { responseType: 'blob' });
+      const url = URL.createObjectURL(data);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'clientes_entregados_sin_direccion.csv';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      showToast('No se pudo descargar el listado de clientes sin dirección', 'error');
+    } finally {
+      setExportingMissingAddresses(false);
+    }
+  };
+
   const handleExportXlsx = async () => {
     setExportingDispatch(true);
     try {
@@ -786,6 +804,10 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
           ))}
         </div>
         <div style={{ flex: 1 }} />
+        {!paymentsMode && <button onClick={exportMissingAddresses} disabled={exportingMissingAddresses}
+          style={{ display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: colors.bgSecondary, color: colors.textPrimary, padding: '6px 12px', borderRadius: '8px', fontSize: '12px', border: '1px solid ' + colors.border, cursor: exportingMissingAddresses ? 'wait' : 'pointer' }}>
+          <Download size={13} /> {exportingMissingAddresses ? 'Generando listado…' : 'Entregados sin dirección en ficha'}
+        </button>}
         {!paymentsMode && <button onClick={() => setNewOrder({})}
           style={{ display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: colors.green, color: 'white', padding: '6px 14px', borderRadius: '8px', fontSize: '12px', fontWeight: 600, border: 'none', cursor: 'pointer' }}>
           <Plus size={13} /> Nuevo pedido

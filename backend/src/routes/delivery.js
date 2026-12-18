@@ -1,4 +1,5 @@
 const { addressDetails, shippingObject, shopifyAddress, orderDeliveryFee, withOrderDeliveryFee, legacyDriverResponse, readLegacyDriverAddress } = require('../utils/address-details');
+const { saveMissingCustomerLocation } = require('../services/customer-delivery-location');
 /**
  * delivery.js — API de repartos
  *
@@ -2854,7 +2855,7 @@ async function updateStoredOrderAddress(client, { source, orderId, orgId, addres
           SET shipping_address = COALESCE($1, shipping_address), manual_delivery_point = $4,
               delivery_modified = CASE WHEN $4::jsonb IS NULL THEN TRUE ELSE delivery_modified END, updated_at = NOW()
         WHERE id = $2 AND organization_id = $3
-        RETURNING id, customer_phone`,
+        RETURNING id, customer_phone, customer_name, shipping_address, manual_delivery_point`,
       [Object.keys(patch).length ? JSON.stringify({ ...shippingObject(priorAddress), ...patch }) : null, numericId, orgId, pin]
     ));
   } else if (source === 'shopify') {
@@ -2866,7 +2867,8 @@ async function updateStoredOrderAddress(client, { source, orderId, orgId, addres
               manual_delivery_point = $5,
               delivery_modified = CASE WHEN $5::jsonb IS NULL THEN TRUE ELSE delivery_modified END, synced_at = NOW()
         WHERE shopify_order_id = $3 AND organization_id = $4
-        RETURNING shopify_order_id AS id, customer_phone`,
+        RETURNING shopify_order_id AS id, customer_phone, customer_name, raw_json, shipping_address1,
+                  shipping_address2, shipping_address_description, shipping_city, manual_delivery_point`,
       [address ?? null, city || null, String(orderId), orgId, pin, address2 ?? null, addressDescription ?? null]
     ));
   } else if (source === 'return') {
@@ -2888,7 +2890,9 @@ async function updateStoredOrderAddress(client, { source, orderId, orgId, addres
     throw Object.assign(new Error('Solo se puede corregir la dirección de pedidos'), { status: 400 });
   }
   if (!row) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
-  if (!point && updateContact && row.customer_phone) {
+  if (routeId !== null) {
+    await saveMissingCustomerLocation(client, orgId, source, row);
+  } else if (!point && updateContact && row.customer_phone) {
     const variants = contactPhoneVariants(row.customer_phone);
     await client.query(
       `UPDATE contacts
@@ -2987,7 +2991,7 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
     const replace = stop => orderKey(stop) === stopKey ? { ...stop, ...freshStop } : stop;
 
     await updateStoredOrderAddress(client, {
-      source, orderId, orgId: req.orgId, routeId: route.id, ...addressData, updateContact: req.body?.updateContact === true,
+      source, orderId, orgId: req.orgId, routeId: route.id, ...addressData,
     });
     const audit = JSON.stringify({
       [stopKey]: { address: updatedStop.address, city: updatedStop.city, ...addressDetails(updatedStop), lat: freshStop.lat, lng: freshStop.lng,
@@ -3547,6 +3551,8 @@ async function applyStopUpdate(req, res, id, stopKey) {
         [newOrderStatus, parseInt(orderId), req.orgId, savePayment, paymentMethod || null, paidByCash, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, transferAmount]
       );
     }
+
+    if (wasDelivered) await saveMissingCustomerLocation(pool, req.orgId, source, orderRow);
 
     const deliveryState = status === 'entregado' ? 'completed'
       : ['partial', 'postponed'].includes(status) ? 'rescheduled'
