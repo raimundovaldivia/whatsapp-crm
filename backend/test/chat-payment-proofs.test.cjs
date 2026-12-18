@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
+const { ensureOrderInstallments } = require('../src/db/setup');
 const { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
 
 test('chat vouchers apply once, support installments and keep existing paid orders intact', async t => {
@@ -20,7 +21,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
     "CREATE TABLE payment_proofs (id serial PRIMARY KEY, organization_id int, conversation_id int, order_id int, " +
     "media_id text, customer_phone text, customer_name text, status text DEFAULT 'pending', " +
     "extracted_amount numeric, extracted_reference text, verification_method text, amount_matches bool, bank_movement_id int);" +
-    "CREATE TABLE order_installments (organization_id int, source text, order_id text, request_id uuid, amount int, method text, created_by int);" +
+    "CREATE TABLE organizations (id int PRIMARY KEY); INSERT INTO organizations VALUES (1), (2);" +
     "CREATE TABLE payment_account_credits (proof_id int PRIMARY KEY, organization_id int, order_id int," +
     "customer_phone text, customer_name text, amount int, created_at timestamptz DEFAULT NOW());" +
     "CREATE TABLE bank_movements (organization_id int, status text, matched_orders jsonb, doc_number text, amount numeric);" +
@@ -33,6 +34,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
     "(3,1,2,'entregado',27500,'transferencia',NOW(),NULL,NULL)," +
     "(4,2,3,'paid',27500,'transferencia',NOW(),NULL,NULL);"
   );
+  await ensureOrderInstallments({ query: db.exec.bind(db) });
   const apply = (id, orderId, action, amount, reference) =>
     updateFromChat(pool, 1, 7, id, { action, orderId, amount, reference });
   assert.deepEqual((await getContext(pool, 1, 1)).orders.map(row => row.id).sort(), [1,2]);
