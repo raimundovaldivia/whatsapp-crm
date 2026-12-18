@@ -4,6 +4,9 @@ import { ordersAPI } from '../utils/api.js';
 import { crmOrderLabel } from '../utils/order-reference.js';
 import { historicalItems, repeatOrderProducts } from '../utils/repeat-order-products.mjs';
 
+const needsProductChoice = ({ item, options, confirmFormat }) =>
+  Boolean(item.quantity && (options.length > 1 || confirmFormat));
+
 const excludedStatuses = new Set(['CANCELLED', 'CANCELED', 'CANCELADO', 'VOIDED', 'REFUNDED', 'ANULADO']);
 const orderDate = new Intl.DateTimeFormat('es-CL', { dateStyle: 'medium', timeZone: 'America/Santiago' });
 
@@ -53,19 +56,21 @@ export default function NewOrderPurchaseHistory({ phone, onRepeat, products, pro
       const pending = selection?.key === key ? selection : null;
       const repeat = () => {
         const lines = repeatOrderProducts(order, products);
-        const needsChoice = lines.some(({ item, options }) => item.quantity && options.length > 1);
+        const needsChoice = lines.some(needsProductChoice);
         if (needsChoice && !pending) {
           setSelection({ key, choices: {} });
           return;
         }
-        onRepeat(lines.map(({ item, options }, line) => ({
-          item,
-          product: options.length === 1 ? options[0] : options.find(product => String(product.id) === pending?.choices[line]),
+        onRepeat(lines.map((entry, line) => ({
+          item: entry.item,
+          product: needsProductChoice(entry)
+            ? entry.options.find(product => String(product.id) === pending?.choices[line])
+            : entry.options[0],
         })), label);
       };
       const choices = pending ? repeatOrderProducts(order, products)
         .map((entry, line) => ({ ...entry, line }))
-        .filter(({ item, options }) => item.quantity && options.length > 1) : [];
+        .filter(needsProductChoice) : [];
       return (
         <li key={key}>
           <div className="new-order-history-order">
