@@ -55,6 +55,8 @@ function load(file, deps = {}, extra = {}) {
       if (name === '../services/order-creation-policy') return require(path.join(root, 'src/services/order-creation-policy.js'));
       if (name === './order-creation-policy') return require(path.join(root, 'src/services/order-creation-policy.js'));
       if (name === './order-input-policy' || name === '../order-input-policy') return require(path.join(root, 'src/services/order-input-policy.js'));
+      if (name === './shared-delivery-location') return require(path.join(root, 'src/services/shared-delivery-location.js'));
+      if (name === './ad-trial-offer') return require(path.join(root, 'src/services/ad-trial-offer.js'));
       if (name === './delivery-timing') return require(path.join(root, 'src/services/delivery-timing.js'));
       if (name === './delivery-coverage') return require(path.join(root, 'src/services/delivery-coverage.js'));
       if (name === './post-sale-resolution') return require(path.join(root, 'src/services/post-sale-resolution.js'));
