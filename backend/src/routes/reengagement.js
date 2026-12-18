@@ -1095,9 +1095,18 @@ router.post('/offers/validate', async (req, res) => {
     const offers = Array.isArray(req.body?.offers) ? req.body.offers.slice(0, 500) : [];
     const campaignOffers = require('../services/campaign-offers');
     const catalog = (await db.getProducts(req.orgId, true)).map(p => ({
-      product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business,
+      product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, price: p.price, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business,
     }));
-    res.json({ results: offers.map(offer => campaignOffers.validateOfferDraft(offer || {}, { catalog })) });
+    const broadPhones = [...new Set(offers.filter(campaignOffers.isOrderDiscount)
+      .map(offer => db.normalizePhone(offer.recipients?.[0])).filter(Boolean))];
+    const contacts = new Map(await Promise.all(broadPhones.map(async phone => [phone, await db.getContact(req.orgId, phone)])));
+    res.json({ results: offers.map(offer => {
+      const recipient = offer?.recipients?.[0] && contacts.get(db.normalizePhone(offer.recipients[0]));
+      const products = campaignOffers.isOrderDiscount(offer) && offer.recipients?.[0]
+        ? campaignOffers.offerCatalogForAudience(catalog, recipient?.client_type === 'empresa' ? 'empresa' : 'natural')
+        : catalog;
+      return campaignOffers.validateOfferDraft(offer || {}, { catalog: products });
+    }) });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -2085,13 +2094,13 @@ router.post('/campaigns/:id/start', async (req, res) => {
         }
         if (!offerCatalog) {
           offerCatalog = (await db.getProducts(req.orgId, true)).map(p => ({
-            product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business,
+            product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, price: p.price, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business,
           }));
         }
         const sourcePhone = campaign.test_mode && item.originalPhone ? db.normalizePhone(item.originalPhone) : phone;
         const contact = await db.getContact(req.orgId, sourcePhone);
         const catalog = campaignOffers.offerCatalogForAudience(offerCatalog, contact?.client_type === 'empresa' ? 'empresa' : 'natural');
-        if (offerList.some(offer => !catalog.some(product => product.product_id === String(offer.product_id)))) {
+        if (offerList.some(offer => !campaignOffers.isOrderDiscount(offer) && !catalog.some(product => product.product_id === String(offer.product_id)))) {
           throw Object.assign(new Error(`La oferta no corresponde al tipo de cliente para ${sourcePhone}`), { status: 400 });
         }
         for (const entry of offerList) {
@@ -2966,8 +2975,10 @@ async function sendBulk(req, res) {
         } else if (require('../services/campaign-offers').offerListFrom(item).length) {
           const offerList = require('../services/campaign-offers').offerListFrom(item);
           const products = await db.getProducts(req.orgId, true);
-          const catalog = products.map(p => ({ product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business }));
-          const reasons = [];
+          const contact = await db.getContact(req.orgId, campaign.test_mode && item.originalPhone ? item.originalPhone : item.phone);
+          const catalog = offerRules.offerCatalogForAudience(products.map(p => ({ product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, price: p.price, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business })),
+            contact?.client_type === 'empresa' ? 'empresa' : 'natural');
+          const reasons = offerRules.hasOfferConflicts(offerList) ? ['Hay ofertas con alcances superpuestos.'] : [];
           for (const entry of offerList) {
             const check = require('../services/campaign-offers').validateOfferDraft(entry, { catalog });
             if (!check.ok) reasons.push(...check.missing.map(f => `falta ${f}`), ...check.errors);

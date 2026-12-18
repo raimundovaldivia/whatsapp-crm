@@ -593,12 +593,14 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   const campaignOfferRows = promotionsEnabled
     ? await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => [])
     : [];
-  const sentOffers = campaignOfferRows.filter(o => o.status === 'sent' && !campaignOffers.isExpiredOffer(o, nowCl));
+  const sentOffers = campaignOffers.availableSentOffers(campaignOfferRows, nowCl);
   const sentCampaignOffers = sentOffers.filter(offer => !campaignCombos.groupsOf(offer));
   const sentCampaignCombos = sentOffers.filter(campaignCombos.groupsOf);
-  const comboMessageIds = new Set(campaignOfferRows.filter(campaignCombos.groupsOf).map(offer => String(offer.message_id)));
-  if (comboMessageIds.size) {
-    promotionContext = promotions.fromHistory(promotionHistory.filter(entry => !comboMessageIds.has(String(entry.id))), products, nowCl)
+  const structuredMessageIds = new Set(campaignOfferRows
+    .filter(offer => campaignCombos.groupsOf(offer) || campaignOffers.isDiscountOffer(offer))
+    .map(offer => String(offer.message_id)));
+  if (structuredMessageIds.size) {
+    promotionContext = promotions.fromHistory(promotionHistory.filter(entry => !structuredMessageIds.has(String(entry.id))), products, nowCl)
       || promotions.restore(savedPromotion, nowCl);
   }
 
@@ -1405,7 +1407,7 @@ REGLAS ABSOLUTAS:
   // ── Detectar respuesta a template de re-engagement ─────────────────
   // Si el último estado era 'template_sent', el cliente acaba de responder
   // a uno de nuestros templates → lead caliente, ir directo a venta
-  if (newEggBoxes && !activeOrder && (eggBoxTransition.isLegacyRequest(userMessage) || eggBoxTransition.refersToPreviousBox(userMessage))) {
+  if (newEggBoxes && !activeOrder && !promotionContext?.campaignDiscounts?.length && (eggBoxTransition.isLegacyRequest(userMessage) || eggBoxTransition.refersToPreviousBox(userMessage))) {
     const priorSizes = !eggBoxTransition.isLegacyRequest(userMessage)
       ? await eggBoxTransition.previousSizes(getPool(), orgId, conversation.phone_number).catch(() => []) : [];
     const requestedDelivery = resolveExplicitDeliveryDate(userMessage, todayISOChile(nowCl));
@@ -1673,7 +1675,7 @@ REGLAS ABSOLUTAS:
   // contiene varias promociones. Antes el modelo escogía una al azar y podía
   // crear un pedido con cantidad/precio que el cliente nunca solicitó.
   if (promotionContext?.active
-      && (promotionContext.offers?.length > 1 || promotionContext.oneHourTieredGift)
+      && (promotionContext.offers?.length > 1 || promotionContext.oneHourTieredGift || promotionContext.campaignDiscounts?.length)
       && promotions.isBareAffirmative(userMessage)
       && (promotionContext.oneHourTieredGift || ['template_sent', 'interested'].includes(currentState))
       && !(orderDraft?.items?.length)) {
@@ -3307,6 +3309,11 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   // conserva la elección en los turnos siguientes ("sí", "gracias", etc.).
   const promotionApplies = promotions.appliesToDelivery(promotionContext, updatedDraft.delivery_date);
   const campaignApplies = promotionApplies && promotionContext.templateName === campaignOffers.TEMPLATE;
+  if (campaignApplies && promotionContext.campaignDiscounts?.length) {
+    updatedDraft.items = updatedDraft.items.map(item => item.locked_quote && !item.free_gift
+      ? { product_name: item.product_name || item.name || item.title, quantity: item.quantity }
+      : item);
+  }
   if ((!promotionApplies || campaignApplies) && updatedDraft.items?.some(item => item.promotion_offer)) {
     updatedDraft.items = updatedDraft.items.map(item => item.promotion_offer
       ? { product_name: item.product_name || item.name, quantity: item.quantity || 1 }
@@ -3363,6 +3370,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   //     se decide por código según bandejas XL/L y margen, nunca por el modelo.
   const pricingOptions = {
     specialPrices: promotionApplies ? specialPrices : baseSpecialPrices,
+    campaignDiscounts: promotionApplies ? promotionContext.campaignDiscounts : [],
     categoryDiscounts: promotionApplies ? promotionContext.categoryDiscounts : [],
     secondUnitDiscounts: promotionApplies ? promotionContext.secondUnitDiscounts : [],
     discountPct: promotionApplies && promotionContext.discountPct
@@ -3370,7 +3378,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       : (isLead && !campaignApplies && !orderCtx.xlContext?.enabled && !personalOffer ? updatedDraft.discount_pct : 0),
     maxDiscountPct: promotionApplies && promotionContext.discountPct ? 100 : undefined,
     ...(comboOffer && { campaignCombo: { offer: comboOffer, choices: comboSelection.choices },
-      specialPrices: { ...baseSpecialPrices, ...comboExtras?.specialPrices }, discountPct: 0, categoryDiscounts: [], secondUnitDiscounts: [] }),
+      specialPrices: { ...baseSpecialPrices, ...comboExtras?.specialPrices }, campaignDiscounts: comboExtras?.campaignDiscounts, discountPct: 0, categoryDiscounts: [], secondUnitDiscounts: [] }),
   };
   let priced = pricing.priceItems(updatedDraft.items, products, pricingOptions);
   if (comboSelection && (!comboOffer || !priced.items.some(item => item.campaign_combo_group != null))) {
@@ -3411,7 +3419,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     delete updatedDraft.free_gift_choice;
     delete updatedDraft.awaiting_free_gift;
   }
-  if (!comboOffer) priced = require('./xl-welcome-pricing').applyQuote(priced, orderCtx.xlContext);
+  if (!comboOffer && !pricingOptions.campaignDiscounts?.length) {
+    priced = require('./xl-welcome-pricing').applyQuote(priced, orderCtx.xlContext);
+  }
   if (orderCtx.limitedCampaignOffers?.length && (campaignApplies || comboShippingRule)) {
     const limitIssue = await campaignOffersStore.campaignLimitIssue(getPool(), orgId, conversationId,
       orderCtx.limitedCampaignOffers, priced.items, updatedDraft.editing_order_id || null);
@@ -3579,6 +3589,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       product_id: it.product_id || null, variant_id: it.variant_id || null,
       ...(it.locked_quote ? { locked_quote: true } : {}),
       ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}),
+      ...(it.campaign_discount_base_price != null ? { campaign_discount_base_price: it.campaign_discount_base_price } : {}),
       ...(it.campaign_combo_group != null ? { campaign_combo_group: it.campaign_combo_group } : {}),
       ...(it.free_gift ? { free_gift: true, promotion_offer: true } : {}),
     }));
@@ -3914,13 +3925,14 @@ async function createShopifyOrder(orgId, conversationId, draft) {
     customer,
     lineItems,
     `${conversation.source_channel === 'instagram' ? 'Instagram' : conversation.source_channel === 'facebook' ? 'Facebook' : 'WhatsApp'} CRM | Dir: ${draft.address}, ${draft.city} | Conv: ${conversationId}${draft.discount_pct ? ` | Desc. ${draft.discount_pct}%` : ''}${orderNote ? ` | Nota despacho: ${orderNote}` : ''}`,
-    draft.campaignShippingApplied ? { deliveryFee: draft.delivery_fee } : undefined,
+    draft.campaignShippingApplied || items.some(item => item.campaign_discount_base_price != null)
+      ? { deliveryFee: draft.delivery_fee } : undefined,
   );
 
   const order = await db.createOrder({
     conversationId,
     organizationId: orgId,
-    items: items.map(it => ({ name: it.name || it.product_name, title: it.name || it.product_name, quantity: it.quantity, price: it.price, product_id: it.product_id || null, variant_id: it.variant_id || null, ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}), ...(it.campaign_combo_group != null ? { campaign_combo_group: it.campaign_combo_group } : {}) })),
+    items: items.map(it => ({ name: it.name || it.product_name, title: it.name || it.product_name, quantity: it.quantity, price: it.price, product_id: it.product_id || null, variant_id: it.variant_id || null, ...(it.campaign_group_id != null ? { campaign_group_id: it.campaign_group_id } : {}), ...(it.campaign_discount_base_price != null ? { campaign_discount_base_price: it.campaign_discount_base_price } : {}), ...(it.campaign_combo_group != null ? { campaign_combo_group: it.campaign_combo_group } : {}) })),
     customerName: draft.customer_name,
     customerPhone,
     shippingAddress: { address: draft.address, city: draft.city, ...addressDetails(draft),

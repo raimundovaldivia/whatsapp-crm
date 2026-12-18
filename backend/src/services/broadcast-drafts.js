@@ -5,7 +5,7 @@ const { resolveCustomerPhones } = require('./customer-identity');
 const { todayISOChile } = require('./business-date');
 const { createHash } = require('node:crypto');
 const combos = require('./campaign-combos');
-const { validateOfferDraft, offerExpiryDate, offerCatalogForAudience, offerProductIds, hasOfferConflicts } = require('./campaign-offers');
+const { validateOfferDraft, offerExpiryDate, offerCatalogForAudience, offerProductIds, hasOfferConflicts, isDiscountOffer, isOrderDiscount } = require('./campaign-offers');
 
 const MODE = 'instruction';
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
@@ -38,7 +38,9 @@ function validateRequest(body) {
       || campaignOffers.some(offer => !offer || typeof offer !== 'object' || Array.isArray(offer))) {
     throw fail('Configura hasta cinco ofertas.');
   }
-  if (hasOfferConflicts(campaignOffers)) throw fail('Usa nombres distintos para los combos. Para ofertas individuales, configura una por producto.');
+  if (hasOfferConflicts(campaignOffers)) throw fail(campaignOffers.some(isOrderDiscount)
+    ? 'Configura el descuento para todo el pedido como una sola oferta.'
+    : 'Usa nombres distintos para los combos. Para ofertas individuales, configura una por producto.');
   if (body.contextSource && campaignOffers.length) throw fail('Las ofertas configuradas se usan en campañas de redacción individual.');
   return { instruction: body.instruction.trim(), phones, audienceType: body.audienceType || 'all', campaignOffers, contextSource: body.contextSource };
 }
@@ -343,7 +345,7 @@ async function generateDrafts(orgId, body, aiClient, { withoutOffers = false } =
     ? `Cuando ofrezcas bandejas de huevos, incluye despacho gratis automáticamente desde una bandeja, dentro de la cobertura en La Serena y Coquimbo. ${deliveryTiming}`
     : '';
   const catalog = products.map(p => ({
-    product_id: String(p.id), title: text(p.title, 120), available: !p.deprecated_at, stock: p.stock,
+    product_id: String(p.id), title: text(p.title, 120), available: !p.deprecated_at, stock: p.stock, price: p.price,
     unit_cost: p.unit_cost ?? null, min_margin_pct: p.min_margin_pct ?? null, is_business: p.is_business,
   }));
   const audienceCatalog = offerCatalogForAudience(catalog, request.audienceType);
@@ -370,7 +372,12 @@ async function generateDrafts(orgId, body, aiClient, { withoutOffers = false } =
       return { phone, name: customer.name, decision: 'skip', reasonCode: 'offer_audience', reason: 'La campaña no tiene una oferta para este tipo de cliente.' };
     }
     const shipping = customerOffers.map(({ fields }) => campaignShipping.parse(fields.scope?.shipping)).find(Boolean);
-    const offerTerms = customerOffers.map(({ fields }) => combos.groupsOf(fields) ? {
+    const offerTerms = customerOffers.map(({ fields }) => isDiscountOffer(fields) ? {
+      descuentoPorcentaje: fields.scope.discount_pct,
+      aplicaA: isOrderDiscount(fields) ? 'Todos los productos del pedido' : offerProductIds(fields).map(id => customerProducts.get(id)),
+      venceHoraChile: fields.expires_at,
+      despachoIncluido: false,
+    } : combos.groupsOf(fields) ? {
       combo: fields.scope.combo_name,
       precioTotal: fields.offer_price,
       venceHoraChile: fields.expires_at,
@@ -399,6 +406,7 @@ Si la instrucción trae una tabla de precios, copia los totales exactamente de l
 Ofertas: si la instrucción define ofertas concretas, llena "offers" con una entrada por producto (máximo 5, un solo precio por producto), sólo con lo que diga textualmente: product_id (exactamente uno de catalogoProductos), offer_price (entero, precio final por unidad en pesos), expires_at (YYYY-MM-DDTHH:mm en hora de Chile cuando se indica hora de cierre; YYYY-MM-DD sólo cuando vale hasta el fin del día), cap_units (entero si hay tope de unidades, null si no hay tope) y min_units (entero si hay compra mínima, null si no se indica). Conserva siempre la hora explícita: "hasta las 13:00" no es fin del día. Cada dato que no aparezca va en null: nunca lo inventes ni lo deduzcas. Si la instrucción no define ofertas, usa offers []. El mensaje menciona sólo las ofertas presentes en "offers".
 ${shipping ? [campaignShipping.terms(shipping), usesDiezRiosDelivery && deliveryTiming].filter(Boolean).join(' ') : deliveryGuidance}
 ${shipping ? 'Menciona la condición de despacho junto al precio. El despacho configurado prevalece sobre la instrucción y las reglas generales del catálogo.' : ''}
+Para un descuento configurado indica el porcentaje exacto, a qué productos se aplica y cuándo vence. El despacho se cobra según su propia regla. No conviertas el porcentaje en un precio fijo.
 Para cada combo configurado, menciona su nombre exacto, todos los grupos, la cantidad de cada grupo y un único precio total condicionado a comprar el combo completo. Si hay varios combos, presenta cada uno como una alternativa con su propio nombre y pregunta cuál prefiere. Presenta las variedades como opciones dentro de su grupo. Nunca publiques precios separados para los componentes.
 Si ofertasConfiguradas tiene elementos, presenta esas ofertas con sus términos exactos; prevalecen sobre cualquier precio o condición comercial que contradiga la instrucción. Si hay compraMinima, menciona que el precio sólo aplica desde esa cantidad. Si aparecen varios colores en una misma oferta, indica que pueden combinarse. Si hay compra mínima o tope, aclara que se cuentan en total entre esos colores. No agregues otras ofertas y devuelve offers [] porque Resel las vincula por separado.
 ${withoutOffers ? 'Se quitaron las ofertas de este borrador. Omite promociones y precios promocionales aunque figuren en la instrucción del operador y devuelve offers [].' : ''}

@@ -360,3 +360,51 @@ test('el límite compartido suma XL, L y M y descuenta compras previas del clien
     assert.match(await store.campaignLimitIssue(db, 7, 8, snapshot, price([0, 2, 1]).items), /Te quedan 2 bandejas/);
   } finally { await db.close(); }
 });
+
+test('valida el porcentaje, el alcance, el catálogo y la vigencia de descuentos de campaña', () => {
+  const now = new Date('2026-12-17T16:00:00Z');
+  const catalog = [
+    { product_id: '1', title: 'Huevos XL', price: 9000, unit_cost: 4000, min_margin_pct: 10, stock: 5 },
+    { product_id: '2', title: 'Queso fresco', price: 7000, unit_cost: 3500, min_margin_pct: 10, stock: 5 },
+    { product_id: '3', title: 'Caja XL', price: 30000, stock: 0 },
+  ];
+  const rules = require('../src/services/campaign-offers');
+  const order = { expires_at: '2026-12-19', recipients: ['56912345678'],
+    scope: { discount_target: 'order', discount_pct: 30 } };
+  const selected = { ...order, product_id: '1',
+    scope: { discount_target: 'selected', discount_pct: 30, product_ids: ['1', '2'] } };
+  const validate = offer => rules.validateOfferDraft(offer, { catalog, now });
+  assert.equal(validate(order).ok, true);
+  assert.equal(validate(selected).ok, true);
+  assert.equal(validate({ ...order, scope: { ...order.scope, discount_pct: 101 } }).ok, false);
+  assert.equal(validate({ ...order, scope: { ...order.scope, discount_pct: 70 } }).ok, false);
+  assert.equal(validate({ ...order, expires_at: '2026-12-16' }).ok, false);
+  assert.equal(validate({ ...selected, scope: { ...selected.scope, product_ids: ['1', '3'] } }).ok, false);
+  assert.equal(rules.hasOfferConflicts([order, selected]), true);
+});
+
+test('Diva valoriza el porcentaje sobre el subtotal elegible y conserva el total al redondear', () => {
+  const rules = require('../src/services/campaign-offers');
+  const { priceItems, summaryBlock } = require('../src/services/order-pricing');
+  const promotions = require('../src/services/promotion-context');
+  const now = new Date('2026-12-17T16:00:00Z');
+  const products = [{ id: '1', title: 'Huevos XL', price: 9005 }, { id: '2', title: 'Queso fresco', price: 7000 }];
+  const items = [{ product_name: 'Huevos XL', quantity: 3 }, { product_name: 'Queso fresco', quantity: 1 }];
+  const base = { id: '42', status: 'sent', expires_at: '2026-12-19', product_id: '', offer_price: 0,
+    scope: { discount_target: 'order', discount_pct: 30 } };
+  const broad = rules.toPromotionContextMany([base], now);
+  const full = priceItems(items, products, broad);
+  assert.equal(full.total, 23810);
+  assert.equal(full.items.reduce((sum, item) => sum + item.quantity, 0), 4);
+  assert.ok(full.items.every(item => item.campaign_group_id === '42'));
+  assert.match(summaryBlock(full), /Descuento de campaña incluido/);
+  assert.match(promotions.priceReply(broad), /30%.*todos los productos/);
+
+  const selected = rules.toPromotionContextMany([{ ...base, product_id: '1', product_title: 'Huevos XL',
+    scope: { discount_target: 'selected', discount_pct: 30, product_ids: ['1'] } }], now);
+  const mixed = priceItems(items, products, selected);
+  assert.equal(mixed.total, 25910);
+  assert.equal(mixed.items.at(-1).price, 7000);
+  assert.match(promotions.priceReply(selected), /30%.*Huevos XL/);
+  assert.deepEqual(rules.availableSentOffers([base], new Date('2026-12-20T08:00:00Z')), []);
+});

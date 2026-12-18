@@ -280,3 +280,26 @@ test('el máximo de campaña suma bandejas de pedidos anteriores con items guard
   } finally { await engine.close(); }
 });
 
+
+test('el descuento del pedido queda asociado al destinatario y se canjea una sola vez', async () => {
+  const { engine, pool } = await setup();
+  try {
+    const expires = '2099-12-19';
+    const previous = await store.createDraft(pool, 1, 10, { ...fields, expires_at: expires });
+    await store.markSent(pool, 1, previous.id, 100, T0);
+    const broad = await store.createDraft(pool, 1, 10, {
+      ...fields, expires_at: expires, product_id: '', offer_price: 0,
+      scope: { discount_target: 'order', discount_pct: 30 },
+    });
+    await store.markSent(pool, 1, broad.id, 101, LATER);
+    const offers = await store.activeForConversation(pool, 1, 10);
+    assert.deepEqual(rules.availableSentOffers(offers).map(row => row.id), [broad.id]);
+    assert.deepEqual(await store.activeForConversation(pool, 1, 11), []);
+    const line = { product_id: '51', quantity: 2, price: 7000, campaign_group_id: broad.id, campaign_discount_base_price: 10000 };
+    await assert.rejects(store.redeemGroups(pool, 1, 10, 500, [{ ...line, price: 6000 }]));
+    await store.redeemGroups(pool, 1, 10, 500, [line]);
+    await assert.rejects(store.redeemGroups(pool, 1, 10, 501, [line]));
+    await store.releaseOnCancel(pool, 1, 500, LATER);
+    await store.redeemGroups(pool, 1, 10, 501, [line]);
+  } finally { await engine.close(); }
+});

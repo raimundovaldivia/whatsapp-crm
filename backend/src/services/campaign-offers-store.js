@@ -36,7 +36,7 @@ async function activeForConversation(pool, orgId, conversationId) {
               ELSE COALESCE(po.scope->'product_ids', jsonb_build_array(po.product_id)) END
        ) member(product_id)
        LEFT JOIN products pr ON pr.id::text = member.product_id AND pr.organization_id = po.organization_id
-       LEFT JOIN messages sent_message ON po.scope ? 'combo_groups' AND sent_message.id = po.message_id
+       LEFT JOIN messages sent_message ON (po.scope ? 'combo_groups' OR po.scope ? 'discount_pct') AND sent_message.id = po.message_id
          AND sent_message.conversation_id = po.conversation_id AND sent_message.direction = 'outbound'
       WHERE po.organization_id = $1 AND po.conversation_id = $2
         AND po.status IN ('sent', 'redeemed', 'expired', 'superseded')
@@ -67,7 +67,8 @@ async function createDraft(pool, orgId, conversationId, fields) {
   const { rows } = await pool.query(
     `INSERT INTO campaign_offers (organization_id, conversation_id, product_id, offer_price, scope, expires_at, status, created_at)
      VALUES ($1, $2, $3, $4, $5, $6, 'draft', NOW()) RETURNING ${COLUMNS}`,
-    [orgId, conversationId, String(fields.product_id), Number(fields.offer_price),
+    [orgId, conversationId, rules.isOrderDiscount(fields) ? '' : String(fields.product_id),
+      rules.isDiscountOffer(fields) ? 0 : Number(fields.offer_price),
       JSON.stringify(fields.scope), expires.toISOString()],
   );
   return rows[0];
@@ -81,10 +82,12 @@ async function markSent(pool, orgId, offerId, messageId, now = new Date()) {
   await pool.query(
     `UPDATE campaign_offers SET status = 'superseded', superseded_at = $3::timestamptz
       WHERE organization_id = $1 AND conversation_id = $2 AND status = 'sent' AND id <> $4
-        AND CASE WHEN $6::text IS NOT NULL THEN scope ? 'combo_groups' AND lower(trim(scope->>'combo_name')) = lower(trim($6))
-          ELSE product_id = $5 AND scope->'product_ids' IS NULL AND scope->'combo_groups' IS NULL END`,
+        AND (scope->>'discount_target' = 'order'
+          OR CASE WHEN $7::boolean THEN product_id IS NOT NULL
+               WHEN $6::text IS NOT NULL THEN scope ? 'combo_groups' AND lower(trim(scope->>'combo_name')) = lower(trim($6))
+               ELSE product_id = $5 AND scope->'product_ids' IS NULL AND scope->'combo_groups' IS NULL END)`,
     [orgId, current.conversation_id, now.toISOString(), offerId, current.product_id,
-      combos.groupsOf(current) ? current.scope.combo_name : null],
+      combos.groupsOf(current) ? current.scope.combo_name : null, rules.isOrderDiscount(current)],
   );
   const { rows } = await pool.query(
     `UPDATE campaign_offers SET status = 'sent', sent_at = $3::timestamptz, message_id = $4::integer
@@ -160,10 +163,21 @@ async function redeemGroups(client, orgId, conversationId, orderId, items) {
     const units = lines.reduce((sum, item) => sum + Number(item.quantity), 0);
     const members = offer && rules.offerProductIds(offer);
     const combo = combos.groupsOf(offer);
-    if (!offer || offer.status !== 'sent' || !rules.usesGroupPricing(offer)
-      || (combo ? !combos.matchesRedemption(offer, lines) : (units < (offer.scope.min_units ?? 1)
-      || (offer.scope.cap_units != null && units > offer.scope.cap_units)
-      || lines.some(item => !members.includes(String(item.product_id)) || Number(item.price) !== Number(offer.offer_price))))) {
+    let matches;
+    if (rules.isDiscountOffer(offer)) {
+      const subtotal = lines.reduce((sum, item) => sum + Number(item.campaign_discount_base_price) * Number(item.quantity), 0);
+      const charged = lines.reduce((sum, item) => sum + Number(item.price) * Number(item.quantity), 0);
+      matches = rules.availableSentOffers(offers).some(candidate => candidate.id === offer.id)
+        && lines.every(item => Number(item.campaign_discount_base_price) > 0
+        && (rules.isOrderDiscount(offer) || members.includes(String(item.product_id))))
+        && charged === Math.round(subtotal) - Math.round(subtotal * offer.scope.discount_pct / 100);
+    } else if (combo) {
+      matches = combos.matchesRedemption(offer, lines);
+    } else if (offer) {
+      matches = units >= (offer.scope.min_units ?? 1) && (offer.scope.cap_units == null || units <= offer.scope.cap_units)
+        && lines.every(item => members.includes(String(item.product_id)) && Number(item.price) === Number(offer.offer_price));
+    }
+    if (!offer || offer.status !== 'sent' || !rules.usesGroupPricing(offer) || !matches) {
       throw new Error('La oferta de campaña cambió. Hay que cotizar el pedido nuevamente.');
     }
     const updated = await client.query(
