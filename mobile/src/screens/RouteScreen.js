@@ -12,13 +12,13 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity, Modal, TextInput,
-  Image, Alert, ScrollView, ActivityIndicator,
+  Image, Alert, ScrollView, ActivityIndicator, Linking,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DraggableFlatList, { ScaleDecorator } from 'react-native-draggable-flatlist';
 import * as ImagePicker from 'expo-image-picker';
-import { getRoute, createExpense, getSavedSession, updateLoadChecklist, startRoute, reorderRouteStops } from '../services/api';
+import { getRoute, createExpense, getSavedSession, updateLoadChecklist, startRoute, reorderRouteStops, resolveCashCollection } from '../services/api';
 import { navigationDestination, routeStops as stopsOf } from '../utils/routeMap';
 import { stopLabel, loadStopLabelMode, saveStopLabelMode } from '../utils/stopLabel';
 import { enqueueExpense, flushExpenses, pendingCount, onQueueChange, legacyExpenses, recoverLegacyExpenses } from '../utils/expenseQueue';
@@ -82,6 +82,9 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const [checkBusy, setCheckBusy] = useState('');
   const [startBusy, setStartBusy] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
+  const [cashVisit, setCashVisit] = useState(null);
+  const [visitAmount, setVisitAmount] = useState('');
+  const [visitBusy, setVisitBusy] = useState(false);
   // Rótulo de paradas: números (1, 2, 3…) o letras (A, B, C… como Google Maps).
   const [labelMode, setLabelMode] = useState('numbers');
   useFocusEffect(useCallback(() => { loadStopLabelMode().then(setLabelMode); }, []));
@@ -167,6 +170,20 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   }, [routeId, navigation]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
+
+  async function recordCashVisit(amount) {
+    if (visitBusy || !cashVisit) return;
+    setVisitBusy(true);
+    try {
+      await resolveCashCollection(cashVisit.id, amount);
+      setCashVisit(null);
+      await load();
+    } catch (err) {
+      Alert.alert('No se pudo registrar el cobro', err.response?.data?.error || 'Revisa tu conexión y vuelve a intentar.');
+    } finally {
+      setVisitBusy(false);
+    }
+  }
 
   if (loading && !route) {
     return (
@@ -519,15 +536,61 @@ export default function RouteScreen({ route: navRoute, navigation }) {
               </ScaleDecorator>
             );
           }}
-          ListFooterComponent={allDone ? (
+          ListFooterComponent={<>
+            {(route.cash_collections || []).map(visit => (
+              <View key={visit.id} style={s.moneyCard}>
+                <Text style={s.moneyTitle}>Cobro en efectivo · {visit.customer_name}</Text>
+                <Text style={s.mutedVisit}>{visit.order_label} · {visit.status === 'collected'
+                  ? `${CLP(visit.collected_amount)} recibido`
+                  : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`}</Text>
+                <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
+                  `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
+                ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
+                  <Text style={{ color:C.blue }}>{visit.destination} · Cómo llegar</Text>
+                </TouchableOpacity>
+                {visit.status === 'pending' && route.status !== 'cancelled' &&
+                  <TouchableOpacity style={s.mapsBtn} accessibilityRole="button"
+                    onPress={() => { setVisitAmount(String(visit.scheduled_balance)); setCashVisit(visit); }}>
+                    <Text style={s.mapsBtnText}>Registrar visita</Text>
+                  </TouchableOpacity>}
+              </View>
+            ))}
+            {allDone && !route.cash_collections?.some(visit => visit.status === 'pending') && (
             <View style={s.summary}>
               <Text style={s.summaryText}>
                 🎉 Ruta completada: {doneCount} entregados{partialCount ? ` · ${partialCount} parciales` : ''}{failedCount ? ` · ${failedCount} cancelados` : ''}{postponedCount ? ` · ${postponedCount} reprogramados` : ''}{notDeliveredCount ? ` · ${notDeliveredCount} sin entrega` : ''}
               </Text>
             </View>
-          ) : null}
+            )}
+          </>}
         />
       </View>
+
+      <Modal visible={!!cashVisit} transparent animationType="slide" onRequestClose={() => { if (!visitBusy) setCashVisit(null); }}>
+        <View style={s.modalWrap}>
+          <View style={s.modalCard}>
+            <Text style={s.modalTitle}>Cobro a {cashVisit?.customer_name}</Text>
+            <Text style={s.fieldLabel}>Monto recibido en efectivo</Text>
+            <TextInput style={s.input} value={visitAmount} onChangeText={setVisitAmount}
+              keyboardType="number-pad" editable={!visitBusy} accessibilityLabel="Monto recibido en efectivo" />
+            <TouchableOpacity style={s.mapsBtn} disabled={visitBusy || !/^[1-9][0-9]*$/.test(visitAmount) || Number(visitAmount) > cashVisit?.scheduled_balance}
+              onPress={() => Alert.alert('Confirmar cobro', `¿Recibiste ${CLP(visitAmount)} en efectivo?`, [
+                { text:'Volver', style:'cancel' }, { text:'Confirmar', onPress:() => recordCashVisit(Number(visitAmount)) },
+              ])}>
+              <Text style={s.mapsBtnText}>{visitBusy ? 'Guardando…' : 'Confirmar efectivo recibido'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.mapsBtn} disabled={visitBusy}
+              onPress={() => Alert.alert('Cerrar visita', '¿Confirmas que no recibiste efectivo?', [
+                { text:'Volver', style:'cancel' }, { text:'Sin cobro', onPress:() => recordCashVisit(0) },
+              ])}>
+              <Text style={s.mapsBtnText}>Cerrar sin cobro</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={s.mapsBtn} disabled={visitBusy} onPress={() => setCashVisit(null)}>
+              <Text style={s.mapsBtnText}>Volver</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal: rendir gasto */}
       <Modal visible={expOpen} transparent animationType="slide" onRequestClose={() => setExpOpen(false)}>
@@ -626,6 +689,7 @@ const s = StyleSheet.create({
 
   moneyCard:    { backgroundColor: C.card, borderRadius: R.lg, borderWidth: 1, borderColor: C.green + '55', marginHorizontal: 12, marginTop: 10, padding: 15, gap: 11, ...shadowSoft },
   moneyHead:    { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  mutedVisit:   { color: C.muted, fontSize: 13 },
   moneyTitle:   { color: C.text, fontSize: 14, fontWeight: '800' },
   moneyValue:   { color: C.text, fontSize: 16, fontWeight: '900' },
   moneyGrid:    { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

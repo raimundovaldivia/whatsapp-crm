@@ -4,7 +4,7 @@ function validDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
     && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0,10) === value;
 }
-function summarize(routes, orders, expenses, from, to, warehousePayments = []) {
+function summarize(routes, orders, expenses, from, to, warehousePayments = [], cashCollections = []) {
   const orderMap = new Map(orders.map(o => [`${o.source}_${o.id}`, o]));
   const warehouseKeys = new Set(warehousePayments.map(order => `bot_${order.id}`));
   const delivered = new Map();
@@ -63,6 +63,16 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = []) {
       label: `#DR-${order.id} · Bodega`, driver: driver.driver, driverId: driver.driverId, cash, approximateDate: false,
     });
   }
+  for (const visit of cashCollections) {
+    const driver = driverFor(visit.receiver_id, visit.receiver_name);
+    const cash = Number(visit.collected_amount);
+    driver.cash += cash;
+    receipts.push({
+      key: `collection_${visit.id}`, day: dayOf(visit.resolved_at), at: visit.resolved_at,
+      customer: visit.customer_name, label: `${visit.order_label} · Cobro en ruta`,
+      driver: driver.driver, driverId: driver.driverId, cash, approximateDate: false,
+    });
+  }
   const daily = new Map();
   const getDay = day => { if (!daily.has(day)) daily.set(day, { day, cash: 0, expenses: 0 }); return daily.get(day); };
   receipts.forEach(row => { getDay(row.day).cash += row.cash; });
@@ -81,7 +91,7 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = []) {
     expenseCount: expenses.length, byDay: [...daily.values()].sort((a,b) => a.day.localeCompare(b.day)), byDriver };
 }
 async function report(pool, orgId, from, to) {
-  const [routes, orders, expenses, movements, warehousePayments] = await Promise.all([
+  const [routes, orders, expenses, movements, warehousePayments, cashCollections] = await Promise.all([
     // Read all marked routes: an old route can have a delivery during this period.
     pool.query(`SELECT id,orders,optimized_route,stop_statuses,stop_payments,stop_payment_amounts,
       stop_extras,stop_times,completed_at,sent_at,created_at,driver_user_id,driver_name FROM delivery_routes
@@ -107,8 +117,11 @@ async function report(pool, orgId, from, to) {
       WHERE o.organization_id=$1 AND o.warehouse_sale AND o.status='paid'
       AND o.payment_method='efectivo' AND o.payment_cash_amount > 0
       AND (o.payment_marked_at AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date`, [orgId, from, to]),
+    pool.query(`SELECT id, order_label, customer_name, collected_amount, receiver_id, receiver_name, resolved_at
+      FROM delivery_cash_collections WHERE organization_id=$1 AND status='collected'
+      AND (resolved_at AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date`, [orgId,from,to]),
   ]);
-  const result=summarize(routes.rows, orders.rows, expenses.rows, from, to, warehousePayments.rows);
+  const result=summarize(routes.rows, orders.rows, expenses.rows, from, to, warehousePayments.rows, cashCollections.rows);
   const days=new Map(result.byDay.map(row=>[row.day,{...row,adjustments:0}]));
   const drivers=new Map(result.byDriver.map(row=>[row.driverId == null ? `name:${row.driver}` : `id:${row.driverId}`,{...row}]));
   for(const movement of movements.rows){

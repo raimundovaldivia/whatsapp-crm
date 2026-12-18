@@ -516,6 +516,34 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     }
   };
 
+  const cashVisitDialog = useRef(null);
+  const [cashVisit, setCashVisit] = useState(null);
+
+  async function openCashVisit(order) {
+    setCashVisit({ order, loading:true });
+    cashVisitDialog.current.showModal();
+    try {
+      const { data } = await api.get('/delivery/cash-collections/options', { params:{ source:order.source, id:order.id } });
+      setCashVisit({ order, ...data, routeId:data.routes.length === 1 ? String(data.routes[0].id) : '' });
+    } catch (err) {
+      setCashVisit({ order, error:err.response?.data?.error || 'No se pudo consultar el cobro.' });
+    }
+  }
+
+  async function saveCashVisit(event) {
+    event.preventDefault();
+    if (!cashVisit?.routeId || cashVisit.saving) return;
+    setCashVisit({ ...cashVisit, saving:true, error:'' });
+    try {
+      const { order, routeId, destination, routes } = cashVisit;
+      await api.post('/delivery/cash-collections', { source:order.source, id:order.id, routeId, destination });
+      cashVisitDialog.current.close();
+      setPaymentNotice(`Cobro de ${order.label} agendado en ${routes.find(route => String(route.id) === routeId).name}.`);
+    } catch (err) {
+      setCashVisit({ ...cashVisit, error:err.response?.data?.error || 'No se pudo agendar el cobro.' });
+    }
+  }
+
   const orderPaymentAction = order => {
     const status = paymentStatus(order);
     if (status === 'paid') {
@@ -526,6 +554,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     return <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
       {canInstallment && <button type="button" disabled={busy || loading} style={inputStyle}
         onClick={() => openInstallment(order)}>Registrar abono</button>}
+      {canInstallment && <button type="button" disabled={busy || loading} style={inputStyle}
+        onClick={() => openCashVisit(order)}>Agendar cobro en efectivo</button>}
       <button
       type="button"
       disabled={busy}
@@ -794,6 +824,39 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         })}
       </div>}
 
+      <dialog ref={cashVisitDialog} className="payment-accounts__confirm" aria-labelledby="cash-visit-title"
+        style={{ background:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}
+        onCancel={event => { if (cashVisit?.saving || cashVisit?.loading) event.preventDefault(); }}>
+        {cashVisit && <form onSubmit={saveCashVisit}>
+          <h3 id="cash-visit-title">Agendar cobro en efectivo · {cashVisit.order.label}</h3>
+          <p>Saldo pendiente <strong>{CLP(cashVisit.balance ?? cashVisit.order.balance)}</strong></p>
+          {cashVisit.loading && <p>Cargando rutas de hoy…</p>}
+          {cashVisit.scheduled && <p>Ya está agendado en {cashVisit.scheduled.route_name}.</p>}
+          {cashVisit.routes && !cashVisit.scheduled && (cashVisit.routes.length ? <>
+            <label style={{ display:'block', marginBottom:12 }}>Ruta de hoy
+              <select style={{ ...inputStyle, display:'block', marginTop:4 }} required disabled={cashVisit.saving} value={cashVisit.routeId}
+                onChange={event => setCashVisit({ ...cashVisit, routeId:event.target.value })}>
+                <option value="">Selecciona una ruta</option>
+                {cashVisit.routes.map(route => <option key={route.id} value={route.id}>{route.name} · {route.driver_name}</option>)}
+              </select>
+            </label>
+            <label style={{ display:'block' }}>Dirección o pin
+              <input style={{ ...inputStyle, display:'block', marginTop:4, width:'100%' }} required maxLength={300}
+                disabled={cashVisit.saving} value={cashVisit.destination}
+                onChange={event => setCashVisit({ ...cashVisit, destination:event.target.value })} />
+            </label>
+          </> : <p>Hoy no hay rutas abiertas con repartidor asignado.</p>)}
+          {cashVisit.error && <p role="alert">{cashVisit.error}</p>}
+          <div className="payment-accounts__confirm-actions">
+            <button type="button" style={inputStyle} disabled={cashVisit.saving || cashVisit.loading}
+              onClick={() => cashVisitDialog.current.close()}>Cerrar</button>
+            {cashVisit.routes?.length > 0 && !cashVisit.scheduled && <button type="submit" style={inputStyle}
+              disabled={cashVisit.saving || !cashVisit.routeId || !cashVisit.destination?.trim()}>
+              {cashVisit.saving ? 'Agendando…' : 'Agendar en la ruta'}
+            </button>}
+          </div>
+        </form>}
+      </dialog>
       <dialog ref={installmentDialogRef} className="payment-accounts__confirm" aria-labelledby="payment-installment-title"
         style={{ background:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}
         onCancel={event => { if (paymentRequestRef.current) event.preventDefault(); }}>

@@ -2176,6 +2176,26 @@ function HistorialRepartos({ colors }) {
 
   useEffect(() => { load(); }, []);
 
+  const [cashVisitBusy, setCashVisitBusy] = useState(false);
+  async function resolveCashVisit(event, visit) {
+    event.preventDefault();
+    if (cashVisitBusy) return;
+    const amount = Number(new FormData(event.currentTarget).get('collected'));
+    const description = amount ? `registrar ${CLP(amount)} para ${visit.customer_name}` : 'cerrar la visita sin cobro';
+    if (!window.confirm(`¿Confirmas ${description}?`)) return;
+    setCashVisitBusy(true);
+    try {
+      const { data } = await api.patch(`/delivery/cash-collections/${visit.id}`, { amount });
+      setRoutes(previous => previous.map(route => route.id === visit.route_id ? {
+        ...route, cash_collections:route.cash_collections.map(item => item.id === visit.id ? data.collection : item),
+      } : route));
+    } catch (err) {
+      window.alert(err.response?.data?.error || 'No se pudo guardar la visita.');
+    } finally {
+      setCashVisitBusy(false);
+    }
+  }
+
   async function openAdd(route) {
     setAddFor(route.id); setAddSel(new Set()); setAddPool([]);
     try {
@@ -2619,6 +2639,22 @@ function HistorialRepartos({ colors }) {
                     })()}
                     onUpdated={updated => setRoutes(previous => previous.map(item => item.id === route.id ? { ...item, ...updated } : item))}
                   />}
+                  {route.cash_collections?.length > 0 && <div style={{ display:'grid', gap:8, marginBottom:12 }}>
+                    <strong>Cobros en efectivo</strong>
+                    {route.cash_collections.map(visit => <div key={visit.id} style={{ display:'grid', gap:5 }}>
+                      <span>{visit.customer_name} · {visit.order_label} · {visit.status === 'collected'
+                        ? `${CLP(visit.collected_amount)} recibido`
+                        : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`}</span>
+                      <a href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`}
+                        target="_blank" rel="noreferrer" style={{ color:colors.blue }}>{visit.destination}</a>
+                      {visit.status === 'pending' && ['sent','in_progress','completed'].includes(route.status) &&
+                        <form onSubmit={event => resolveCashVisit(event, visit)} style={{ display:'flex', flexWrap:'wrap', gap:8 }}>
+                          <label>Monto recibido <input name="collected" type="number" min="0" step="1" max={visit.scheduled_balance}
+                            required placeholder="0 si no cobró" style={{ width:130 }} /></label>
+                          <button disabled={cashVisitBusy} type="submit">Confirmar visita</button>
+                        </form>}
+                    </div>)}
+                  </div>}
                   {/* Paradas de la ruta (compacto). El detalle de pagos, notas,
                       ventas extra y cobranza vive en 📦 Despachos — aquí solo
                       qué lleva la ruta y su estado, para operar sobre ella. */}
