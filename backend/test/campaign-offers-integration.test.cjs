@@ -325,6 +325,8 @@ test('los porcentajes vigentes conviven y solo se canjean las ofertas que ganan 
     assert.deepEqual(lines.map(({ price, campaign_group_id }) => [price, campaign_group_id]), [
       [31080, jumbo.id], [8000, broad.id],
     ]);
+    const fixedPrice = { matched: true, product_id: '51', price: 28000, quantity: 1, promotion_offer: true };
+    assert.deepEqual(rules.applyCampaignDiscounts([fixedPrice], context.campaignDiscounts), [fixedPrice]);
     await engine.exec('BEGIN');
     await store.redeemGroups(pool, 1, 10, 500, lines);
     await engine.exec('COMMIT');
