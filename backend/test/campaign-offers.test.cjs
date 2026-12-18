@@ -408,3 +408,27 @@ test('Diva valoriza el porcentaje sobre el subtotal elegible y conserva el total
   assert.match(promotions.priceReply(selected), /30%.*Huevos XL/);
   assert.deepEqual(rules.availableSentOffers([base], new Date('2026-12-20T08:00:00Z')), []);
 });
+
+test('el descuento usa el precio del cliente antes del catálogo y respeta los productos elegidos', () => {
+  const { priceItems } = require('../src/services/order-pricing');
+  const products = [
+    { id: '1', title: 'Huevos XL cafés', price: 9000 },
+    { id: '2', title: 'Huevos L cafés', price: 8000 },
+    { id: '3', title: 'Queso fresco', price: 7000 },
+  ];
+  const cart = products.map(product => ({ product_name: product.title, quantity: 1 }));
+  cart[0].quantity = 2;
+  const options = {
+    specialPrices: { '1': { totals: [8000, 14000] } },
+    customerPricing: { enabled: true, eligible: false, overrides: [{ product_id: '2', custom_price: 6000 }] },
+    campaignDiscounts: [{ id: '42', pct: 30, productIds: ['1', '2'] }],
+  };
+  const selected = priceItems(cart, products, options);
+  assert.deepEqual(selected.items.map(item => item.price), [4900, 4200, 7000]);
+  assert.deepEqual(selected.items.map(item => item.campaign_discount_base_price), [7000, 6000, undefined]);
+  assert.equal(selected.total, 21000);
+
+  const all = priceItems(cart, products, { ...options, campaignDiscounts: [{ id: '42', pct: 30, productIds: null }] });
+  assert.deepEqual(all.items.map(item => item.price), [4900, 4200, 4900]);
+  assert.equal(all.total, 18900);
+});
