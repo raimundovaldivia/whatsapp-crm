@@ -3161,10 +3161,21 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const preservesReviewedDraft = Boolean(orderDraft._reviewed_order)
     && ordersAgent.hasRequiredData(orderDraft) && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
       || orderInputPolicy.isApprovalFragment(userMessage) || orderInputPolicy.isCheckoutPaymentQuestion(userMessage));
-  const updatedDraft = checkout.normalizeDraft(preserveFreshnessPreference(
-    (preservesReviewedDraft || asksPrice || orderCtx.comboDeliveryPreference) ? JSON.parse(JSON.stringify(orderDraft)) : await ordersAgent.extractOrderData(extractHistory, orderDraft, [catalogReference, orderCtx.locationGuidance].filter(Boolean).join('\n\n')),
-    userMessage
-  ));
+  // Un teléfono de contacto por sí solo no modifica la selección del pedido.
+  const phoneOnly = String(userMessage || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .match(/^(?:y\s+)?(?:(?:mi|el)\s+)?(?:telefono|celular)(?:\s+de\s+contacto)?(?:\s+es\s+|\s*:\s*|\s+)(\+?[\d ()-]+)\s*[.!]?$/iu);
+  const contactPhone = phoneOnly && ordersAgent.normalizeCustomerPhone(phoneOnly[1]);
+  const hasContactPhoneUpdate = orderDraft.items?.length && contactPhone && ordersAgent.isValidCustomerPhone(contactPhone);
+  let extractedDraft;
+  if (hasContactPhoneUpdate) {
+    extractedDraft = { ...orderDraft, customer_phone: contactPhone };
+  } else if (preservesReviewedDraft || asksPrice || orderCtx.comboDeliveryPreference) {
+    extractedDraft = JSON.parse(JSON.stringify(orderDraft));
+  } else {
+    extractedDraft = await ordersAgent.extractOrderData(extractHistory, orderDraft,
+      [catalogReference, orderCtx.locationGuidance].filter(Boolean).join('\n\n'));
+  }
+  const updatedDraft = checkout.normalizeDraft(preserveFreshnessPreference(extractedDraft, userMessage));
   delete updatedDraft.campaign_combo;
   if (comboSelection) {
     updatedDraft.campaign_combo = comboSelection;
