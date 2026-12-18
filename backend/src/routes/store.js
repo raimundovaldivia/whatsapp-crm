@@ -70,6 +70,7 @@ router.get('/:slug/info', async (req, res) => {
       slug:         org.slug,
       xlWelcomeTiers: org.slug === xlPricing.STORE_SLUG ? xlPricing.WEB_TIERS : null,
       announcement: announcement || '',
+      holidayOffer: quantityPricing.holidayOffer(org.slug === xlPricing.STORE_SLUG),
       heroTitle:    heroTitle    || org.name,
       heroSubtitle: heroSubtitle || 'Descubre nuestro catálogo y realiza tu pedido.',
       heroTags,
@@ -92,7 +93,7 @@ router.get('/:slug/products', async (req, res) => {
     if (!org) return res.status(404).json({ error: 'Tienda no encontrada' });
 
     const allProducts = quantityPricing.decorate(await db.getProducts(org.id), await quantityPricing.loadConfig(db, org.id));
-    const products = allProducts.filter(p => p.active === true && p.is_business !== true).map(p => ({...p, freeShippingEggTray: org.slug === xlPricing.STORE_SLUG && quantityPricing.isPurchasedEggTray({ ...p, quantity: 1 }), replaces_ids:allProducts.filter(old=>old.deprecated_at && old.replacement_product_id===p.id).map(old=>old.id)})); // nunca exponer catálogo mayorista
+    const products = allProducts.filter(p => p.active === true && p.is_business !== true).map(p => ({...p, holidayTray: org.slug === xlPricing.STORE_SLUG && quantityPricing.isHolidayTray({ ...p, quantity: 1 }), freeShippingEggTray: org.slug === xlPricing.STORE_SLUG && quantityPricing.isPurchasedEggTray({ ...p, quantity: 1 }), replaces_ids:allProducts.filter(old=>old.deprecated_at && old.replacement_product_id===p.id).map(old=>old.id)})); // nunca exponer catálogo mayorista
     res.json({ products });
   } catch (err) {
     res.status(500).json({ error: err.message });
