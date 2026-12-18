@@ -44,6 +44,54 @@ test('media downloads use the configured Evolution endpoint, never untrusted med
   await assert.rejects(service.downloadMessageMedia(parsed, config), /10 MB/);
 });
 
+test('missing Evolution attachments recover from the original webhook on the same store and line', async t => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const engine = new PGlite();
+  t.after(() => engine.close());
+  await engine.exec(`CREATE TABLE webhook_inbox (
+    id SERIAL PRIMARY KEY, provider TEXT, organization_id INT, params JSONB, payload JSONB
+  )`);
+  const requests = [];
+  const service = load('src/services/evolution-whatsapp.js', {
+    axios: { create: () => ({ post: async (_url, payload, limits) => {
+      requests.push(payload.message);
+      assert.equal(limits.maxRedirects, 0);
+      if (!payload.message.message) throw Object.assign(new Error('Not found'), { response: { status: 400 } });
+      return { data: { base64: Buffer.from('recovered file').toString('base64') } };
+    } }) },
+    '../db/database': { getWhatsappChannel: async () => config, getPool: () => engine },
+  });
+  const add = (orgId, channelId, payload) => engine.query(
+    'INSERT INTO webhook_inbox (provider, organization_id, params, payload) VALUES ($1,$2,$3,$4)',
+    ['evolution', orgId, { channelId: String(channelId) }, payload],
+  );
+  const original = event({ imageMessage: {
+    mimetype: 'image/jpeg', url: 'http://127.0.0.1/private', directPath: '/v/t62.7118-24/file.enc',
+  } });
+  const ref = service.mediaReference(9, 'MEDIA1');
+  await add(2, 9, original);
+  await add(1, 8, original);
+  await assert.rejects(service.downloadMediaReference(1, ref), /Not found/);
+  assert.equal(requests.length, 1);
+
+  await add(1, 9, { ...original, data: [
+    { ...original.data, key: { ...original.data.key, id: 'different-id' } },
+    original.data,
+  ] });
+  const recovered = await service.downloadMediaReference(1, ref);
+  assert.equal(recovered.data.toString(), 'recovered file');
+  assert.equal(recovered.contentType, 'image/jpeg');
+  assert.equal(requests.at(-1).key.remoteJid, original.data.key.remoteJid);
+  assert.equal(requests.at(-1).message.imageMessage.directPath, '/v/t62.7118-24/file.enc');
+  assert.equal(requests.at(-1).message.imageMessage.url, undefined);
+
+  const once = event({ viewOnceMessageV2: { message: original.data.message } });
+  once.data.key.id = 'ONCE';
+  await add(1, 9, once);
+  await assert.rejects(service.downloadMediaReference(1, service.mediaReference(9, 'ONCE')), /Not found/);
+  assert.equal(requests.at(-1).message, undefined);
+});
+
 function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, scheduleResponse = null, onProcess = () => {}, history = [], setting = () => null, pipelineState = 'exploring', draft = {} } = {}) {
   const saved = [], sent = [], pipelineCalls = [], queries = [];
   const conv = { id: 5, agent_mode: mode, pipeline_state: pipelineState, agent_mode_changed_at: new Date().toISOString() };
