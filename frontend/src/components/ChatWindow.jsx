@@ -2429,7 +2429,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         onSpecialPriceSaved={price => {
           pricing.refresh();
           setProducts(previous => previous.map(p => String(p.id) === String(editingOrderProduct.id)
-            ? { ...p, price }
+            ? { ...p, price, special_price: true, _specialPrice: true }
             : p));
           setEditingOrderProduct(null);
         }}
@@ -2521,6 +2521,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 </div>
               ) : filteredOrderProducts.map(p => {
                 const qty = orderItems[p.id] || 0;
+                const editLabel = p._specialPrice ? 'Editar precio especial'
+                  : p.customer_type === 'empresa' && p.is_business ? 'Fijar precio especial' : 'Editar';
                 return (
                   <div key={p.id} className="new-order-product" data-selected={qty > 0 || undefined}>
                     <div style={{ width:'48px', height:'48px', borderRadius:'9px', flexShrink:0, overflow:'hidden', position:'relative', display:'flex', alignItems:'center', justifyContent:'center', backgroundColor:colors.bgSub, border:`1px solid ${colors.border}` }}>
@@ -2529,7 +2531,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                     </div>
                     <div style={{ flex:1, minWidth:0 }}>
                       <div style={{ fontWeight:600, fontSize:'13px', color:colors.textPrimary }}>{p.title}</div>
-                      <button type="button" aria-label={`${p._specialPrice ? "Editar precio especial de" : "Editar"} ${p.title}`} disabled={creatingOrder} onClick={() => setEditingOrderProduct(p)} style={{ display:'inline-flex', alignItems:'center', gap:'4px', padding:'5px 0', background:'none', border:0, color:colors.green, cursor:'pointer', fontSize:'12px' }}><Pencil size={12} /> {p._specialPrice ? "Editar precio especial" : "Editar"}</button>
+                      <button type="button" aria-label={`${editLabel} de ${p.title}`} disabled={creatingOrder} onClick={() => setEditingOrderProduct(p)} style={{ display:'inline-flex', alignItems:'center', gap:'4px', padding:'5px 0', background:'none', border:0, color:colors.green, cursor:'pointer', fontSize:'12px' }}><Pencil size={12} /> {editLabel}</button>
                       <div className="new-order-price">
                         <span style={{ fontSize:'12px', color:colors.green, fontWeight:700 }}>${Number(p.promotion_price ?? p.price).toLocaleString('es-CL')}</span>
                         {p.promotion_price != null && <span style={{ fontSize:'10px', color:colors.green }}>Precio promocional</span>}

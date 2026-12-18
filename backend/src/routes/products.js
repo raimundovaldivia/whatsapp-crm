@@ -14,7 +14,7 @@ const db         = require('../db/database');
 const shopifyApi = require('../services/shopify-api');
 const r2         = require('../services/r2-storage');
 const manualPricing = require('../services/manual-order-pricing');
-const { getOrderProductCatalog } = require('../services/order-product-catalog');
+const { getOrderProductCatalog, phoneVariants } = require('../services/order-product-catalog');
 const { getFavoriteCounts } = require('../services/product-favorites');
 const { requireAuth, requireRole } = require('../middleware/auth');
 
@@ -57,8 +57,22 @@ router.put('/order-options/:id/customer-price', async (req, res) => {
     const pool = db.getPool();
     const catalog = await getOrderProductCatalog(pool, req.orgId, phone, { includeSpecialPriceId: true });
     const product = catalog.find(item => String(item.id) === req.params.id);
-    if (!product?.special_price_id) {
-      return res.status(404).json({ error: 'El precio especial ya no está disponible. Vuelve a abrir la orden.' });
+    if (!product || (!product.special_price_id && !(product.customer_type === 'empresa' && product.is_business))) {
+      return res.status(404).json({ error: 'El producto no está disponible para asignar un precio especial a este cliente.' });
+    }
+
+    if (!product.special_price_id) {
+      const [normalizedPhone] = phoneVariants(phone);
+      const { rows: [saved] } = await pool.query(
+        `INSERT INTO contact_price_overrides
+           (organization_id, phone, product_id, product_title, custom_price)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (organization_id, phone, product_id) DO UPDATE
+           SET custom_price = EXCLUDED.custom_price, product_title = EXCLUDED.product_title, updated_at = NOW()
+         RETURNING custom_price`,
+        [req.orgId, normalizedPhone, String(product.id), product.title, price]
+      );
+      return res.json({ price: saved.custom_price });
     }
 
     const { rows: [updated] } = await pool.query(

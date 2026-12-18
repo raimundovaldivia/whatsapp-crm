@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
 const { getOrderProductCatalog, phoneVariants } = require('../src/services/order-product-catalog');
+const { load, handler, noop, response } = require('./helpers.cjs');
 
 async function fixture() {
   const db = new PGlite();
@@ -23,11 +24,14 @@ async function fixture() {
       position INTEGER DEFAULT 0
     );
     CREATE TABLE contact_price_overrides (
+      id SERIAL PRIMARY KEY,
       organization_id INTEGER NOT NULL,
       phone TEXT NOT NULL,
       product_id TEXT NOT NULL,
+      product_title TEXT,
       custom_price NUMERIC NOT NULL,
-      updated_at TIMESTAMP DEFAULT NOW()
+      updated_at TIMESTAMP DEFAULT NOW(),
+      UNIQUE (organization_id, phone, product_id)
     );
 
     INSERT INTO contacts (organization_id, phone, client_type) VALUES
@@ -42,10 +46,13 @@ async function fixture() {
       (2, 1, 'Producto empresa', 2000, TRUE, NULL, TRUE, 2),
       (3, 1, 'Legacy activo', 3000, TRUE, NOW(), FALSE, 3),
       (4, 1, 'Producto inactivo', 4000, FALSE, NULL, FALSE, 4),
-      (5, 2, 'Producto de otra organización', 5000, TRUE, NULL, FALSE, 1);
+      (5, 2, 'Producto de otra organización', 5000, TRUE, NULL, TRUE, 1),
+      (6, 1, 'Caja XL empresa', 45000, TRUE, NULL, TRUE, 5),
+      (7, 1, 'Producto particular sin convenio', 7000, TRUE, NULL, FALSE, 6);
 
     INSERT INTO contact_price_overrides (organization_id, phone, product_id, custom_price) VALUES
       (1, '56922222222', '1', 750),
+      (1, '56922222222', '2', 1750),
       (1, '56922222222', '3', 600),
       (1, '56944444444', '3', 500),
       (2, '56922222222', '5', 100);
@@ -57,7 +64,7 @@ test('el catálogo particular queda aislado por organización y excluye legacy, 
   const db = await fixture();
   try {
     const products = await getOrderProductCatalog(db, 1, '+56 9 1111 1111');
-    assert.deepEqual(products.map(product => product.id), [1]);
+    assert.deepEqual(products.map(product => product.id), [1, 7]);
     assert.equal(products[0].price, '1000');
     assert.equal(products[0].special_price, false);
   } finally {
@@ -65,13 +72,13 @@ test('el catálogo particular queda aislado por organización y excluye legacy, 
   }
 });
 
-test('una empresa con precios asignados recibe solo sus productos vigentes y su precio', async () => {
+test('una empresa con precios asignados recibe todos los B2B vigentes y conserva sus precios pactados', async () => {
   const db = await fixture();
   try {
     const products = await getOrderProductCatalog(db, 1, '9 2222 2222');
-    assert.deepEqual(products.map(product => product.id), [1]);
-    assert.equal(products[0].price, '750');
-    assert.equal(products[0].special_price, true);
+    assert.deepEqual(products.map(product => product.id), [1, 2, 6]);
+    assert.deepEqual(products.map(product => product.price), ['750', '1750', '45000']);
+    assert.deepEqual(products.map(product => product.special_price), [true, true, false]);
   } finally {
     await db.close();
   }
@@ -81,7 +88,7 @@ test('una empresa sin precios asignados recibe el catálogo empresa vigente', as
   const db = await fixture();
   try {
     const products = await getOrderProductCatalog(db, 1, '56933333333');
-    assert.deepEqual(products.map(product => product.id), [2]);
+    assert.deepEqual(products.map(product => product.id), [2, 6]);
   } finally {
     await db.close();
   }
@@ -91,10 +98,38 @@ test('un precio legacy no impide usar el catálogo empresa vigente', async () =>
   const db = await fixture();
   try {
     const products = await getOrderProductCatalog(db, 1, '56944444444');
-    assert.deepEqual(products.map(product => product.id), [2]);
+    assert.deepEqual(products.map(product => product.id), [2, 6]);
   } finally {
     await db.close();
   }
+});
+
+test('desde el catálogo se puede fijar y editar el precio de una caja empresa para un solo contacto', async t => {
+  const db = await fixture();
+  t.after(() => db.close());
+  const router = load('src/routes/products.js', {
+    '../db/database': { getPool: () => db },
+    '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    '../services/order-product-catalog': { getOrderProductCatalog, phoneVariants },
+  });
+  const savePrice = handler(router, 'put', '/order-options/:id/customer-price');
+  async function save(phone, id, price) {
+    const res = response();
+    await savePrice({ orgId: 1, params: { id }, body: { phone, price } }, res);
+    return res;
+  }
+
+  assert.equal((await save('56911111111', '6', 42000)).code, 404);
+  assert.equal((await save('56922222222', '5', 42000)).code, 404);
+  assert.equal((await save('9 2222 2222', '6', 42000)).body.price, '42000');
+  assert.equal((await save('+56 9 2222 2222', '6', 41000)).body.price, '41000');
+
+  const customerProducts = await getOrderProductCatalog(db, 1, '56922222222');
+  const otherCompanyProducts = await getOrderProductCatalog(db, 1, '56933333333');
+  assert.equal(customerProducts.find(({ id }) => id === 6).price, '41000');
+  assert.equal(otherCompanyProducts.find(({ id }) => id === 6).price, '45000');
+  const { rows } = await db.query("SELECT phone, product_id FROM contact_price_overrides WHERE product_id = '6'");
+  assert.deepEqual(rows, [{ phone: '56922222222', product_id: '6' }]);
 });
 
 test('las variantes de teléfono no incluyen valores vacíos ni pierden el número canónico', () => {

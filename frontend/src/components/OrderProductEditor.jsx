@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import { api } from '../utils/api.js';
 
 export default function OrderProductEditor({ product, customerPhone, customerName, colors, onSaved, onSpecialPriceSaved, onClose }) {
-  const canEditSpecialPrice = Boolean(product._specialPrice && customerPhone);
+  const canEditSpecialPrice = Boolean(customerPhone && (
+    product._specialPrice || (product.customer_type === 'empresa' && product.is_business)
+  ));
   const [editingSpecialPrice, setEditingSpecialPrice] = useState(canEditSpecialPrice);
   const [specialPrice, setSpecialPrice] = useState(String(product.price ?? ''));
   const [form, setForm] = useState(null);
@@ -56,7 +58,9 @@ export default function OrderProductEditor({ product, customerPhone, customerNam
   return (
     <div style={{ position:'fixed', inset:0, zIndex:1100, background:'rgba(0,0,0,.65)', display:'flex', alignItems:'center', justifyContent:'center', padding:'16px' }}>
       <section role="dialog" aria-modal="true" aria-labelledby="order-product-editor-title" style={{ width:'100%', maxWidth:'460px', maxHeight:'85vh', overflowY:'auto', padding:'20px', borderRadius:'14px', background:colors.bgPanel, border:`1px solid ${colors.border}`, color:colors.textPrimary }}>
-        <h3 id="order-product-editor-title" style={{ margin:'0 0 10px' }}>{editingSpecialPrice ? 'Editar precio especial' : 'Editar producto del catálogo'}</h3>
+        <h3 id="order-product-editor-title" style={{ margin:'0 0 10px' }}>{editingSpecialPrice
+          ? (product._specialPrice ? 'Editar precio especial' : 'Fijar precio especial')
+          : 'Editar producto del catálogo'}</h3>
         {editingSpecialPrice ? (
           <p style={{ fontSize:'13px', color:colors.textSecondary }}>{product.title} · {customerName}. Este precio se aplicará a esta orden y a futuras compras de este cliente.</p>
         ) : (
@@ -69,7 +73,7 @@ export default function OrderProductEditor({ product, customerPhone, customerNam
         {canEditSpecialPrice && (
           <button type="button" disabled={saving} onClick={() => { setError(''); setEditingSpecialPrice(!editingSpecialPrice); }}
             style={{ marginBottom:'12px', padding:0, border:0, background:'none', color:colors.green, cursor:'pointer', fontSize:'13px' }}>
-            {editingSpecialPrice ? 'Editar producto del catálogo' : 'Editar precio especial del cliente'}
+            {editingSpecialPrice ? 'Editar producto del catálogo' : 'Precio especial del cliente'}
           </button>
         )}
         {!editingSpecialPrice && !form && !error && <p>Cargando producto…</p>}
