@@ -459,7 +459,7 @@ export default function RepartosPanel() {
 
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         {tab === 'nuevo' && <NuevoReparto colors={colors} />}
-        {tab === 'despachos' && <DespachosRepartos colors={colors} />}
+        {tab === 'despachos' && <DespachosRepartos colors={colors} onBuildRoute={() => setTab('nuevo')} />}
         {tab === 'historial' && <HistorialRepartos colors={colors} />}
         {tab === 'returns' && <ReturnsPanel colors={colors} />}
         {tab === 'gastos' && <GastosRepartos colors={colors} />}
@@ -475,6 +475,8 @@ const STEPS = ['select', 'optimize', 'assign', 'done'];
 
 function NuevoReparto({ colors }) {
   const [step,           setStep]           = useState('select');
+  const [cashCollections, setCashCollections] = useState([]);
+  const [cashAssignments, setCashAssignments] = useState({});
   const [orders,         setOrders]         = useState([]);
   const [loadingOrders,  setLoadingOrders]  = useState(true);
   const [selected,       setSelected]       = useState(new Set());
@@ -498,7 +500,13 @@ function NuevoReparto({ colors }) {
   const [locationOrder, setLocationOrder] = useState(null);
   const [locationNotice, setLocationNotice] = useState('');
 
+  const loadCashCollections = useCallback(() => {
+    api.get('/delivery/cash-collections/pending').then(response => setCashCollections(response.data.collections || []))
+      .catch(err => setError(err.response?.data?.error || 'No se pudieron cargar los cobros pendientes.'));
+  }, []);
+
   useEffect(() => {
+    loadCashCollections();
     setLoadingOrders(true);
     api.get('/delivery/orders')
       .then(r => {
@@ -524,7 +532,7 @@ function NuevoReparto({ colors }) {
     api.get('/settings/warehouse')
       .then(r => setWarehouse(r.data.warehouse || null))
       .catch(() => setWarehouse(null));
-  }, []);
+  }, [loadCashCollections]);
 
   function selectDriver(value, list = drivers) {
     setDriverUserId(value);
@@ -545,7 +553,7 @@ function NuevoReparto({ colors }) {
         const clean = uniqueOrders(r.data.orders);
         const available = new Set(clean.map(o => `${o.source}_${o.id}`));
         setOrders(clean);
-        setSelected(prev => new Set([...prev].filter(key => available.has(key))));
+        setSelected(prev => new Set([...prev].filter(key => available.has(key) || /^[0-9a-f-]{36}$/i.test(key))));
       })
       .catch(e => setError(e.response?.data?.error || e.message))
       .finally(() => setLoadingOrders(false));
@@ -571,6 +579,8 @@ function NuevoReparto({ colors }) {
   }
 
   const selectedOrders = orders.filter(o => selected.has(`${o.source}_${o.id}`));
+  const selectedCashCollections = cashCollections.filter(collection => selected.has(collection.id));
+  const selectedCount = selectedOrders.length + selectedCashCollections.length;
   const pendingLoad = summarizeRouteLoad(orders);
   const selectedLoad = selectedOrders.length === orders.length
     ? pendingLoad
@@ -580,15 +590,18 @@ function NuevoReparto({ colors }) {
   const selectedForReview = reviewOrders.filter(o => selected.has(`${o.source}_${o.id}`)).length;
 
   async function handleOptimize(routeOrders = selectedOrders, addressChanged = false) {
-    if (!routeOrders.length || optimizing) return;
+    if ((!routeOrders.length && !selectedCashCollections.length) || optimizing) return;
     const selectedOutside = routeOrders.filter(o => o.coverage?.status === 'outside');
     if (!addressChanged && selectedOutside.length && !window.confirm(`${selectedOutside.length} pedido(s) están fuera del rango configurado. ¿Ya verificaste sus direcciones y quieres incluirlos igualmente?`)) return;
     setOptimizing(true);
     setError(null);
     setLocationNotice('');
     try {
-      const r = await api.post('/delivery/optimize', { orders: routeOrders, vehicles }, { timeout: 90000 });
+      const r = routeOrders.length
+        ? await api.post('/delivery/optimize', { orders: routeOrders, vehicles }, { timeout: 90000 })
+        : { data: { routes: [{ vehicle:1, stops:[] }] } };
       const routes = r.data.routes || (r.data.route ? [{ vehicle: 1, stops: r.data.route }] : []);
+      if (!addressChanged) setCashAssignments(Object.fromEntries(selectedCashCollections.map(visit => [visit.id, routes[0]?.vehicle])));
       setOptRoutes(routes);
       setOptimizedRoute(r.data);        // conserva warning/optimized/warehouse
       if (r.data.warehouse) setWarehouse(r.data.warehouse);
@@ -615,6 +628,9 @@ function NuevoReparto({ colors }) {
     setError(null);
     const sentVehicles = [];
     try {
+      if (selectedCashCollections.some(visit => !routeDrivers[cashAssignments[visit.id]])) {
+        throw new Error('Asigna un repartidor a cada ruta que tiene cobros.');
+      }
       let sentCount = 0;
       let skippedAll = [];
       for (const rt of optRoutes) {
@@ -626,6 +642,7 @@ function NuevoReparto({ colors }) {
         const { data } = await api.post('/delivery/routes', {
           name,
           orders:         rt.stops,
+          cashCollectionIds: selectedCashCollections.filter(visit => cashAssignments[visit.id] === rt.vehicle).map(visit => visit.id),
           optimizedRoute: rt.stops,
           totalDistance:  rt.totalDistance,
           totalDuration:  rt.totalDuration,
@@ -763,6 +780,8 @@ function NuevoReparto({ colors }) {
     setSentRoute(null);
     setError(null);
     // Recargar pedidos
+    loadCashCollections();
+    setCashAssignments({});
     setLoadingOrders(true);
     api.get('/delivery/orders')
       .then(r => {
@@ -787,7 +806,7 @@ function NuevoReparto({ colors }) {
           {n > 1 ? `${n} rutas enviadas` : 'Ruta enviada'}
         </h3>
         <p style={{ color: colors.textSecondary, margin: 0, textAlign: 'center' }}>
-          {n > 1 ? `${n} vehículos · ` : ''}{selectedOrders.length - (sentRoute.skipped?.length || 0)} paradas en total
+          {n > 1 ? `${n} vehículos · ` : ''}{selectedCount - (sentRoute.skipped?.length || 0)} paradas en total
         </p>
         {sentRoute.skipped?.length > 0 && (
           <div style={{ maxWidth: 420, padding: '12px 14px', backgroundColor: `${colors.orange || '#e8a33d'}18`, border: `1px solid ${colors.orange || '#e8a33d'}55`, borderRadius: '10px', color: colors.textSecondary, fontSize: '13px' }}>
@@ -812,10 +831,10 @@ function NuevoReparto({ colors }) {
       <div style={{ width: '360px', borderRight: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
         <div style={{ padding: '16px', borderBottom: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ color: colors.textPrimary, fontWeight: 700, fontSize: '14px' }}>
-            Pedidos pendientes {loadingOrders ? '' : `(${orders.length})`}
+            Pedidos pendientes {loadingOrders ? '' : `(${orders.length + cashCollections.length})`}
           </span>
           <span style={{ color: colors.textMuted, fontSize: '12px' }}>
-            {selectedOrders.length} seleccionados
+            {selectedCount} seleccionados
           </span>
         </div>
 
@@ -861,13 +880,25 @@ function NuevoReparto({ colors }) {
           <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: colors.textMuted, fontSize: '14px' }}>
             Cargando pedidos...
           </div>
-        ) : orders.length === 0 ? (
+        ) : orders.length === 0 && cashCollections.length === 0 ? (
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '10px', color: colors.textMuted }}>
             <Package size={40} opacity={0.4} />
             <p style={{ margin: 0, fontSize: '14px' }}>No hay pedidos pendientes</p>
           </div>
         ) : (
           <div style={{ flex: 1, overflowY: 'auto' }}>
+            {cashCollections.map(visit => <label key={visit.id} style={{ display:'flex', gap:10, cursor:'pointer',
+              padding:'12px 16px', borderBottom:`1px solid ${colors.border}`, color:colors.textPrimary }}>
+              <input type="checkbox" checked={selected.has(visit.id)}
+                onChange={() => setSelected(previous => {
+                  const next = new Set(previous);
+                  if (next.has(visit.id)) next.delete(visit.id); else next.add(visit.id);
+                  return next;
+                })} />
+              <span><strong>{visit.customer_name} · {CLP(visit.scheduled_balance)}</strong><br />
+                <span style={{ color:colors.textSecondary }}>Cobro en efectivo · {visit.order_label}<br />{visit.destination}</span>
+              </span>
+            </label>)}
             {orders.map(o => {
               const k       = `${o.source}_${o.id}`;
               const checked = selected.has(k);
@@ -986,17 +1017,18 @@ function NuevoReparto({ colors }) {
 
           <button
             onClick={() => handleOptimize()}
-            disabled={selectedOrders.length === 0 || optimizing}
+            disabled={selectedCount === 0 || optimizing}
             style={{
               ...s.btn,
               width: '100%',
-              opacity: selectedOrders.length === 0 ? 0.4 : 1,
+              opacity: selectedCount === 0 ? 0.4 : 1,
               gap: '8px',
             }}>
             {optimizing ? 'Optimizando...'
+              : !selectedOrders.length ? 'Preparar ruta de cobro'
               : vehicles > 1
-                ? `Optimizar en ${vehicles} rutas (${selectedOrders.length})`
-                : `Optimizar ruta (${selectedOrders.length})`}
+                ? `Optimizar en ${vehicles} rutas (${selectedCount})`
+                : `Optimizar ruta (${selectedCount})`}
           </button>
           <button
             onClick={handleExportXlsx}
@@ -1084,6 +1116,17 @@ function NuevoReparto({ colors }) {
               </div>
             )}
 
+            {selectedCashCollections.length > 0 && <div style={{ display:'grid', gap:8, marginBottom:16 }}>
+              <strong style={{ color:colors.textPrimary }}>Cobros en efectivo</strong>
+              {selectedCashCollections.map(visit => <label key={visit.id} style={{ color:colors.textSecondary }}>
+                {visit.customer_name} · {visit.order_label} · {CLP(visit.scheduled_balance)}
+                <select aria-label={`Ruta de cobro de ${visit.customer_name}`} style={{ ...inputStyle(colors), marginLeft:8 }}
+                  value={cashAssignments[visit.id] ?? ''} disabled={sending}
+                  onChange={event => setCashAssignments(previous => ({ ...previous, [visit.id]: Number(event.target.value) }))}>
+                  {optRoutes.map(route => <option key={route.vehicle} value={route.vehicle}>{optRoutes.length > 1 ? `Vehículo ${route.vehicle}` : 'Ruta'}</option>)}
+                </select>
+              </label>)}
+            </div>}
             {/* Una tarjeta por vehículo */}
             {optRoutes.map((rt, i) => {
               const color = vehicleColor(i);
@@ -1303,7 +1346,8 @@ function chargeInfo(row) {
   return { label: 'Transferencia', color: '#38bdf8', icon: '🏦' };
 }
 
-function DespachosRepartos({ colors }) {
+function DespachosRepartos({ colors, onBuildRoute }) {
+  const [pendingCashVisits, setPendingCashVisits] = useState([]);
   const today = isoDay(new Date());
   const weekAgo = isoDay(Date.now() - 6 * 86400000);
   const [viewMode, setViewMode] = useState('day');
@@ -1485,10 +1529,12 @@ function DespachosRepartos({ colors }) {
     Promise.all([
       api.get(`/delivery/dispatches?${q.toString()}`),
       api.get(`/delivery/expenses?from=${from}&to=${to}`).catch(() => ({ data: { expenses: [] } })),
+      api.get('/delivery/cash-collections/pending'),
     ])
-      .then(([disp, exp]) => {
+      .then(([disp, exp, cashVisits]) => {
         setRows(disp.data.rows || []);
         setExpenses(exp.data.expenses || []);
+        setPendingCashVisits(cashVisits.data.collections || []);
       })
       .catch(e => setError(e.response?.data?.error || e.message))
       .finally(() => setLoading(false));
@@ -1714,6 +1760,17 @@ function DespachosRepartos({ colors }) {
         <button onClick={exportCSV} disabled={!filtered.length} style={{ ...inp, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '5px', color: colors.green }}><Download size={12} /> CSV</button>
       </div>
 
+      {pendingCashVisits.length > 0 && <section aria-label="Pedidos de cobro pendientes" style={{ display:'grid',
+        gap:8, border:`1px solid ${colors.border}`, borderRadius:10, padding:12, color:colors.textPrimary }}>
+        <div style={{ display:'flex', gap:10, justifyContent:'space-between', alignItems:'center' }}>
+          <strong>Pedidos de cobro pendientes</strong>
+          <button type="button" style={ui.btn(colors, 'secondary')} onClick={onBuildRoute}>Armar reparto</button>
+        </div>
+        {pendingCashVisits.map(visit => <div key={visit.id} style={{ display:'grid', gap:3 }}>
+          <span>{visit.customer_name} · {visit.order_label} · <strong>{CLP(visit.scheduled_balance)}</strong></span>
+          <span style={{ color:colors.textSecondary, fontSize:12 }}>Cobro en efectivo · Pendiente de ruta · {visit.destination}</span>
+        </div>)}
+      </section>}
       {/* Totales del período */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
         {chip(`${totals.entregados} entregados`, '#2dd4bf')}

@@ -84,7 +84,8 @@ router.use('/routes', (req, res, next) => {
   next();
 });
 router.use('/returns', require('./order-returns'));
-router.use('/cash-collections', require('./delivery-cash-collections'));
+const cashCollectionsRouter = require('./delivery-cash-collections');
+router.use('/cash-collections', cashCollectionsRouter);
 const { routeItems } = require('../services/delivery-items');
 router.get('/routes/:id/order-items', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), routeItems);
 router.patch('/routes/:id/order-items', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), routeItems);
@@ -1166,7 +1167,11 @@ router.get('/routes/active', async (req, res) => {
   const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
   try {
     const { rows } = await pool.query(`
-      SELECT r.*, u.name AS driver_user_name
+      SELECT r.*, u.name AS driver_user_name,
+        CASE WHEN $3::boolean THEN COALESCE((
+          SELECT jsonb_agg(c ORDER BY c.created_at) FROM delivery_cash_collections c
+           WHERE c.organization_id=r.organization_id AND c.route_id=r.id AND c.status='pending'
+        ), '[]'::jsonb) ELSE '[]'::jsonb END AS cash_collections
         FROM delivery_routes r
         LEFT JOIN users u ON u.id = r.driver_user_id
        WHERE r.organization_id = $1
@@ -2360,9 +2365,13 @@ async function resolveDriver(pool, orgId, { driverUserId, driverName, driverPhon
 // ─── ADMIN: Crear ruta ───────────────────────────────────────────────────────
 
 router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
-  const { name, orders, optimizedRoute, totalDistance, totalDuration, mapsUrl, driverName, driverPhone, driverUserId, send } = req.body;
-  if (!orders || orders.length === 0)
-    return res.status(400).json({ success: false, error: 'La ruta debe tener pedidos' });
+  const { name, orders, optimizedRoute, totalDistance, totalDuration, mapsUrl, driverName, driverPhone, driverUserId, send, cashCollectionIds = [] } = req.body;
+  if (!Array.isArray(orders) || !Array.isArray(cashCollectionIds) || (!orders.length && !cashCollectionIds.length)
+      || cashCollectionIds.some(id => typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
+      || new Set(cashCollectionIds).size !== cashCollectionIds.length)
+    return res.status(400).json({ success: false, error: 'Selecciona pedidos o cobros válidos para la ruta.' });
+  if (cashCollectionIds.length && (!driverUserId || !send))
+    return res.status(400).json({ success: false, error: 'Asigna un repartidor para enviar los cobros.' });
 
   const pool   = getPool();
   const status = send ? 'sent' : 'draft';
@@ -2382,7 +2391,7 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
       const part = await partitionDispatchable(client, req.orgId, orders);
       finalOrders = part.keep;
       skipped = part.skip;
-      if (finalOrders.length === 0)
+      if (finalOrders.length === 0 && !cashCollectionIds.length)
         throw Object.assign(new Error('No hay pedidos para despachar hoy: ya fueron entregados, cancelados o están programados para otro día.'), { status: 400, skipped });
     }
 
@@ -2407,11 +2416,13 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
       send ? new Date().toISOString() : null,
     ]);
 
+    await cashCollectionsRouter.assignCashCollections(client, req.orgId, route.id, cashCollectionIds);
     if (send) await reserveOrdersForRoute(client, req.orgId, finalOrders, route.id, driver.driverUserId);
     await client.query('COMMIT');
 
     if (skipped.length) console.log(`[Delivery/routes POST] ⏭️ ${skipped.length} pedido(s) ya entregados omitidos al enviar`);
-    if (send) notifyAssignedDriver(req.orgId, route);
+    if (send) notifyAssignedDriver(req.orgId, route, cashCollectionIds.length
+      ? `${routeName} · ${finalOrders.length} entregas y ${cashCollectionIds.length} cobros` : null);
     res.json({ success: true, route, skipped });
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
