@@ -76,7 +76,7 @@ function applyCampaignDiscounts(items, discounts) {
   if (!discounts?.length) return items;
   const subtotals = new Map();
   return items.flatMap(item => {
-    if (!item.matched || item.free_gift || item.locked_quote || item.campaign_group_id != null) return [item];
+    if (!item.matched || item.free_gift || item.locked_quote || item.promotion_offer || item.campaign_group_id != null) return [item];
     const rule = discounts.reduce((best, discount) => {
       const applies = !discount.productIds || discount.productIds.includes(String(item.product_id));
       return applies && (!best || Number(discount.pct) > Number(best.pct)) ? discount : best;
