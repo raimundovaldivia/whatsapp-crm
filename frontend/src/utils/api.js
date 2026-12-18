@@ -31,6 +31,7 @@ export const setupAPI = {
 export const conversationsAPI = {
   getAll: () => api.get('/conversations', { timeout: 30000 }).then(r => r.data.data),
   getByPhone: (phone) => api.get('/conversations/search-by-phone', { params: { phone } }).then(r => r.data.conversations || []),
+  getProfilePicture: (id, { signal } = {}) => api.get(`/conversations/${id}/profile-picture`, { signal }).then(r => r.data.data),
   getMessages: (id, { preview = false } = {}) => api.get(`/conversations/${id}/messages`, {
     timeout: 30000,
     params: preview ? { preview: 1 } : undefined,

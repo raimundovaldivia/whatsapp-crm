@@ -1,3 +1,4 @@
+import WhatsAppProfilePicture from './WhatsAppProfilePicture.jsx';
 import { timeAgo } from '../utils/dates.js';
 import { Bot, User, MessagesSquare, Pin, StickyNote } from 'lucide-react';
 import { useTheme } from '../theme.js';
@@ -69,7 +70,7 @@ export default function ConversationItem({ conversation, drafts, selected, onCli
         color: 'white',
         position: 'relative',
       }}>
-        {initials}
+        <WhatsAppProfilePicture conversation={conversation} initials={initials} />
         {/* Indicador modo agente */}
         <div style={{
           position: 'absolute',
