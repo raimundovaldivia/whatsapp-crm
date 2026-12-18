@@ -22,6 +22,9 @@ import { crmOrderLabel } from '../utils/order-reference.js';
 import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel, selectableFrequencyCustomers } from '../utils/purchase-frequency.mjs';
 import { fromChileInput, formatChile, toChileInput } from '../utils/social-schedule.mjs';
 
+const campaignAmount = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' });
+const formatCampaignAmount = value => campaignAmount.format(Number(value || 0));
+
 function DraftAudienceSummary({ prepared, excluded = [] }) {
   const summary = summarizeDraftAudience(prepared, excluded);
   return <div role="status" aria-label="Resumen de destinatarios" style={{ margin: '8px 0', fontSize: 12 }}>
@@ -1893,6 +1896,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [campaigns, setCampaigns] = useState([]);
   const [campaignsLoading, setCampaignsLoading] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyDate, setHistoryDate] = useState('');
+  const [salesStatus, setSalesStatus] = useState({});
+  const campaignRequest = useRef(0);
   const [expandedCampaign, setExpandedCampaign] = useState(null);
   const [campaignRecipients, setCampaignRecipients] = useState([]);
   const [paymentRetryPhones, setPaymentRetryPhones] = useState(new Set());
@@ -1967,16 +1973,28 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }, [contactOrders]);
 
   const loadCampaigns = useCallback(() => {
+    const request = ++campaignRequest.current;
     setCampaignsLoading(true);
-    return api.get('/reengagement/campaigns?limit=50')
+    return api.get('/reengagement/campaigns', { params: {
+      limit: historyOpen && historyDate ? 100 : 50,
+      includeSales: historyOpen ? 'true' : undefined,
+      date: historyOpen && historyDate ? historyDate : undefined,
+    } })
       .then(res => {
         const rows = res.data.campaigns || [];
-        setCampaigns(rows);
+        if (request === campaignRequest.current) {
+          setCampaigns(rows);
+          setSalesStatus({ windowHours: res.data.salesWindowHours, unavailable: res.data.salesUnavailable });
+        }
         return rows;
       })
-      .catch(() => setCampaigns([]))
-      .finally(() => setCampaignsLoading(false));
-  }, []);
+      .catch(() => {
+        if (request === campaignRequest.current && historyOpen) setSalesStatus({ unavailable: true });
+      })
+      .finally(() => {
+        if (request === campaignRequest.current) setCampaignsLoading(false);
+      });
+  }, [historyOpen, historyDate]);
 
   useEffect(() => { loadCampaigns(); }, [loadCampaigns]);
 
@@ -3748,7 +3766,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           {results.skipped > 0 && <span style={{ color: colors.yellow, fontWeight: 600, fontSize: '13px' }}>⏭ {results.skipped} omitidos</span>}
           {results.pending > 0 && <span style={{ color: colors.yellow, fontWeight: 700, fontSize: '13px' }}>⏳ {results.pending} por confirmar</span>}
           {results.stopped > 0 && <span style={{ color: colors.textPrimary, fontWeight: 750, fontSize: '13px' }}>✓ {results.stopped} detenidos antes de enviar</span>}
-          <button onClick={() => { setHistoryOpen(true); loadCampaigns(); }}>Ver detalle en Historial</button>
+          <button onClick={() => setHistoryOpen(true)}>Ver detalle en Historial</button>
           {results.reasons?.length > 0 && <span style={{ color: colors.textSecondary, fontSize: '12px' }}>{results.reasons.join(' · ')}</span>}
         </div>
       )}
@@ -3783,8 +3801,21 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             </div>
             <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '14px 20px 24px', backgroundColor: colors.bgApp }}>
         <WeeklyCampaignCoverage colors={colors} />
-        {!campaignsLoading && campaigns.length === 0 && (
-          <div style={{ color: colors.textMuted, fontSize: 12, padding: '36px 20px', textAlign: 'center', border: `1px dashed ${colors.border}`, borderRadius: 10 }}>Las próximas campañas quedarán registradas aquí con su resultado completo.</div>
+        {salesStatus.unavailable && <div role="status" style={{ color: colors.yellow, fontSize: 12, marginBottom: 10 }}>No se pudieron consultar las ventas. Usa Actualizar para volver a intentarlo.</div>}
+        {!salesStatus.unavailable && salesStatus.windowHours && (
+          <div style={{ color: colors.textSecondary, fontSize: 11, marginBottom: 10 }}>
+            Un canje vincula el pedido con la oferta. Los demás pedidos de Resel se muestran como compras posteriores al último envío aceptado dentro de {salesStatus.windowHours} horas.
+          </div>
+        )}
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginBottom: 12, color: colors.textSecondary, fontSize: 12 }}>
+          Fecha de campaña
+          <input type="date" value={historyDate} onChange={event => {
+            setHistoryDate(event.target.value);
+            setExpandedCampaign(null);
+          }} />
+        </label>
+        {!campaignsLoading && !salesStatus.unavailable && campaigns.length === 0 && (
+          <div style={{ color: colors.textMuted, fontSize: 12, padding: '36px 20px', textAlign: 'center', border: `1px dashed ${colors.border}`, borderRadius: 10 }}>{historyDate ? 'No hay campañas registradas para esta fecha.' : 'Las próximas campañas quedarán registradas aquí.'}</div>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {campaigns.map(campaign => {
@@ -3796,6 +3827,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             const skipped = Number(campaign.skipped_count || 0);
             const pending = Number(campaign.pending_count || 0);
             const uncertain = Number(campaign.unknown_count || 0);
+            const sales = campaign.sales;
+            const conversion = sales?.contacted > 0
+              ? (100 * sales.direct_buyers / sales.contacted).toLocaleString('es-CL', { maximumFractionDigits: 1 })
+              : null;
             const isOpen = String(expandedCampaign) === String(campaign.id);
             const repliedRecipients = isOpen ? campaignRecipients.filter(recipient => recipient.replied_at) : [];
             return (
@@ -3804,7 +3839,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 8 }}>
                     <div>
                       <div style={{ fontSize: 12, fontWeight: 800 }}>{campaign.template_name}{campaign.test_mode ? ' · 🧪 Prueba' : ''} · {campaign.sending_provider === 'evolution' ? 'Directo · Evolution' : 'Kapso'}</div>
-                      <div style={{ color: colors.textMuted, fontSize: 10, marginTop: 3 }}>{new Date(campaign.created_at).toLocaleString('es-CL')} · {campaign.total_count} seleccionados</div>
+                      <div style={{ color: colors.textMuted, fontSize: 10, marginTop: 3 }}>{new Date(campaign.created_at).toLocaleString('es-CL', { timeZone: 'America/Santiago' })} · {campaign.total_count} seleccionados</div>
                       {campaign.status === 'paused_payment' && <div style={{ color: colors.red, fontSize: 10, fontWeight: 850, marginTop: 4 }}>🛑 Detenida automáticamente por pago de Meta · código {campaign.pause_code || '131042'}</div>}
                       {String(statusCheckCampaign) === String(campaign.id) && <div style={{ color: colors.blue, fontSize: 10, fontWeight: 750, marginTop: 4 }}>↻ Verificando cada envío con Meta…</div>}
                     </div>
@@ -3820,6 +3855,14 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                       {failed > 0 && <span style={{ color: colors.red }}>✕ {failed} fallidos</span>}
                     </div>
                   </div>
+                  {sales && (
+                    <div style={{ display: 'flex', gap: '4px 14px', flexWrap: 'wrap', marginTop: 8, color: colors.textSecondary, fontSize: 11 }}>
+                      <span><strong style={{ color: colors.textPrimary }}>{sales.direct_orders || 0} pedidos por canje</strong> · {formatCampaignAmount(sales.direct_amount)}</span>
+                      {(sales.direct_orders || 0) > 0 && <span>{sales.completed_direct_orders || 0} pagados o entregados</span>}
+                      <span>{sales.later_orders || 0} pedidos posteriores · {formatCampaignAmount(sales.later_amount)}</span>
+                      {conversion !== null && <span title={`${sales.direct_buyers} compradores por canje de ${sales.contacted} contactos con envío aceptado`}>{conversion}% convirtió por canje</span>}
+                    </div>
+                  )}
                   {(campaign.reasons || []).slice(0, 2).map((reason, idx) => (
                     <div key={`${reason.error_code || 'reason'}-${idx}`} style={{ color: reason.result_status === 'failed' ? colors.red : (reason.result_status === 'unknown' ? colors.yellow : colors.textSecondary), fontSize: 11, marginTop: 6 }}>
                       {reason.total} {reason.result_status === 'failed' ? 'fallidos' : (reason.result_status === 'unknown' ? 'por confirmar' : 'omitidos')}: {reason.error_message || 'Sin detalle'}{reason.error_code ? ` (código ${reason.error_code})` : ''}
