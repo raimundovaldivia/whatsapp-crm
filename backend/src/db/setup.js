@@ -50,6 +50,11 @@ async function ensureDeliveryCashCollections(client) {
   await client.query('ALTER TABLE delivery_cash_collections ALTER COLUMN route_id DROP NOT NULL');
 }
 
+async function ensurePaymentResetColumns(client) {
+  await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT');
+  await client.query('ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT');
+}
+
 async function ensureOrderInstallments(client) {
   await client.query(`
     CREATE TABLE IF NOT EXISTS order_installments (
@@ -811,7 +816,6 @@ async function setupDatabase() {
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_marked_at    TIMESTAMP;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_marked_by    INTEGER REFERENCES users(id) ON DELETE SET NULL;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_record_source TEXT;
-      ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS charge_requested_at  TIMESTAMP;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS charge_message_id TEXT;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS charge_request_count INTEGER DEFAULT 0;
@@ -945,7 +949,6 @@ async function setupDatabase() {
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_marked_at    TIMESTAMP;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_marked_by    INTEGER REFERENCES users(id) ON DELETE SET NULL;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_record_source TEXT;
-      ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS charge_requested_at  TIMESTAMP;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS charge_message_id TEXT;
       ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS charge_request_count INTEGER DEFAULT 0;
@@ -2191,6 +2194,7 @@ async function setupDatabase() {
     await ensureWebOrderNoticeWordings(client);
     await ensureOrderNoticeLanes(client);
     await ensureCollectionHoldColumns(client);
+    await ensurePaymentResetColumns(client);
     await ensureOrderInstallments(client);
     await ensureDeliveryCashCollections(client);
     await ensurePaymentAccountCredits(client);
@@ -2205,4 +2209,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
+module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
