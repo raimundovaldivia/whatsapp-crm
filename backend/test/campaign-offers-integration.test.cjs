@@ -293,7 +293,7 @@ test('el descuento del pedido queda asociado al destinatario y se canjea una sol
     });
     await store.markSent(pool, 1, broad.id, 101, LATER);
     const offers = await store.activeForConversation(pool, 1, 10);
-    assert.deepEqual(rules.availableSentOffers(offers).map(row => row.id), [broad.id]);
+    assert.deepEqual(rules.availableSentOffers(offers).map(row => row.id), [broad.id, previous.id]);
     assert.deepEqual(await store.activeForConversation(pool, 1, 11), []);
     const line = { product_id: '51', quantity: 2, price: 7000, campaign_group_id: broad.id, campaign_discount_base_price: 10000 };
     await assert.rejects(store.redeemGroups(pool, 1, 10, 500, [{ ...line, price: 6000 }]));
@@ -301,5 +301,34 @@ test('el descuento del pedido queda asociado al destinatario y se canjea una sol
     await assert.rejects(store.redeemGroups(pool, 1, 10, 501, [line]));
     await store.releaseOnCancel(pool, 1, 500, LATER);
     await store.redeemGroups(pool, 1, 10, 501, [line]);
+  } finally { await engine.close(); }
+});
+
+test('los porcentajes vigentes conviven y solo se canjean las ofertas que ganan en cada producto', async () => {
+  const { engine, pool } = await setup();
+  try {
+    const send = async (scope, date, expires_at = '2099-12-19') => {
+      const offer = await store.createDraft(pool, 1, 10, { ...fields, expires_at, scope });
+      return store.markSent(pool, 1, offer.id, 100, new Date(date));
+    };
+    const jumbo = await send({ discount_target: 'products', discount_pct: 30, product_ids: ['51'] }, T0);
+    const broad = await send({ discount_target: 'order', discount_pct: 20 }, LATER);
+    const weaker = await send({ discount_target: 'products', discount_pct: 15, product_ids: ['51'] }, LATER);
+    await send({ discount_target: 'order', discount_pct: 50 }, LATER, EXPIRES);
+    const offers = rules.availableSentOffers(await store.activeForConversation(pool, 1, 10));
+    assert.deepEqual(offers.map(({ id }) => id), [weaker.id, broad.id, jumbo.id]);
+    const context = rules.toPromotionContextMany(offers);
+    const lines = rules.applyCampaignDiscounts([
+      { matched: true, product_id: '51', price: 44400, quantity: 1 },
+      { matched: true, product_id: '52', price: 10000, quantity: 1 },
+    ], context.campaignDiscounts);
+    assert.deepEqual(lines.map(({ price, campaign_group_id }) => [price, campaign_group_id]), [
+      [31080, jumbo.id], [8000, broad.id],
+    ]);
+    await engine.exec('BEGIN');
+    await store.redeemGroups(pool, 1, 10, 500, lines);
+    await engine.exec('COMMIT');
+    const { rows } = await engine.query('SELECT id, status FROM campaign_offers ORDER BY id');
+    assert.deepEqual(rows.slice(0, 3).map(({ status }) => status), ['redeemed', 'redeemed', 'sent']);
   } finally { await engine.close(); }
 });
