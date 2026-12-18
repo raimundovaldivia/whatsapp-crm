@@ -305,7 +305,7 @@ function fixture(options = {}) {
   const pipeline = load('src/services/pipeline.js', {
     '../db/database': db,
     './commercial': { consumeBotTurn: async () => { if (options.botUnavailable) throw new Error('Bot unavailable'); }, permitted: async () => !!options.deliveryEnabled },
-    './inbound-message-policy': { isLikelyAutomaticReply: () => false, isGiftedStockReply: () => false, isBareLinkMessage: () => false },
+    './inbound-message-policy': { ...require('../src/services/inbound-message-policy'), isLikelyAutomaticReply: () => false, isGiftedStockReply: () => false, isBareLinkMessage: () => false },
     './shopify-api': { formatProductsForAI: () => '' },
     './agents/orchestrator': { checkEscalation: async () => ({ escalate: false }), classifyIntent: async () => ({ intent: 'wants_to_order', confidence: 1 }) },
     './agents/orders': {
@@ -323,6 +323,7 @@ function fixture(options = {}) {
     './order-pricing': require('../src/services/order-pricing'),
     './order-quote': require('../src/services/order-quote'),
     './promotion-context': require('../src/services/promotion-context'),
+    './tray-menu-offer': require('../src/services/tray-menu-offer'),
     './xl-welcome-pricing': options.webPricing
       ? { ...require('../src/services/xl-welcome-pricing'), context: async () => require('../src/services/xl-welcome-pricing').forStore({ enabled: true, overrides: options.overrides }) }
       : { context: async () => ({ enabled: false, eligible: false }), forStore: value => value, prompt: () => '', applyQuote: value => value },
@@ -1035,4 +1036,44 @@ test('un teléfono nuevo conserva las dos Jumbo cafés de 30 y permite confirmar
   assert.equal(f.calls.orders[0].items[0].quantity, 2);
   assert.equal(String(f.calls.orders[0].items[0].product_id), '52');
   assert.equal(f.calls.orders[0].totalPrice, 28911);
+});
+
+test('WhatsApp conserva el menú de dos Jumbo al corregir a mixtas y reconoce Confirmado antes de guardar', async () => {
+  const checkout = require('../src/services/order-checkout');
+  const pricing = require('../src/services/order-pricing');
+  const now = '2026-12-18T14:26:29Z';
+  const products = [
+    { id: 71, sku: 'DR-EGG-V2-JUMBO-20-CAFE', title: 'Huevos Jumbo cafés · Bandeja de 20', price: 9900, stock: 20 },
+    { id: 72, sku: 'DR-EGG-V2-JUMBO-20-MIXTO', title: 'Huevos Jumbo mixtos · Bandeja de 20', price: 9900, stock: 20 },
+  ];
+  const initial = { ...draft(), delivery_date: '2026-12-19',
+    items: [{ product_name: products[0].title, product_id: 71, quantity: 2 }], _egg_color_choices: { 'JUMBO-20': ['CAFE'] } };
+  const priorPrice = pricing.priceItems(initial.items, products, { specialPrices: { 71: { quantities: { 2: 19337 } } } });
+  initial._reviewed_order = checkout.signature(initial, priorPrice);
+  const history = [
+    { direction: 'outbound', sent_by: 'ai', created_at: '2026-12-14T22:18:00Z', content: [
+      'Te cuento estas dos alternativas, las dos a $16.500 en total:',
+      '1) Combo queso y Jumbo: 1 queso fresco de 700 g + 1 bandeja Jumbo de 20 (blancos, cafés o mixtos, como quieras).',
+      '2) Combo dos bandejas Jumbo: 2 bandejas Jumbo de 20 huevos, cada una en blancos, cafés o mixtos.',
+      'Ambos con despacho gratis en La Serena y Coquimbo, y la promo vale hasta el domingo 20 de diciembre a las 23:59.',
+    ].join('\n') },
+    { direction: 'outbound', content: checkout.reviewReply(initial, priorPrice) },
+  ];
+  // El candado simulado deja observar la confirmación sin invocar createOrder.
+  const options = { history, products, draft: initial, state: 'future_interest', duplicate: true };
+  const { pipeline, calls } = fixture(options);
+  const correction = 'Perdon mixtas café y blancas🥰';
+  history.push({ direction: 'inbound', content: correction });
+  const reviewed = await pipeline.processMessage(7, 91, correction, null, { now });
+  assert.match(reviewed.response, /2x Huevos Jumbo mixtos.*\$16\.500/);
+  assert.match(reviewed.response, /Despacho: Gratis/);
+  assert.match(reviewed.response, /Fecha solicitada: 2026-12-19/);
+  assert.equal(calls.claims, 0);
+  options.state = reviewed.newState;
+  history.push({ direction: 'outbound', content: reviewed.response }, { direction: 'inbound', content: 'Confirmado' });
+  const result = await pipeline.processMessage(7, 91, 'Confirmado', null, { now });
+  assert.equal(result.duplicate, true);
+  assert.equal(calls.claims, 1);
+  assert.equal(calls.orders.length, 0);
+  assert.equal(calls.extractions, 0);
 });
