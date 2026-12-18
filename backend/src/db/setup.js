@@ -44,6 +44,10 @@ async function ensureOrderNoticeLanes(client) {
   )`);
 }
 
+async function ensureDeliveryCashCollections(client) {
+  await client.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'delivery-cash-collections.sql'), 'utf8'));
+}
+
 async function ensureOrderInstallments(client) {
   await client.query(`
     CREATE TABLE IF NOT EXISTS order_installments (
@@ -2184,7 +2188,7 @@ async function setupDatabase() {
     await ensureOrderNoticeLanes(client);
     await ensureCollectionHoldColumns(client);
     await ensureOrderInstallments(client);
-    await client.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'delivery-cash-collections.sql'), 'utf8'));
+    await ensureDeliveryCashCollections(client);
     await ensurePaymentAccountCredits(client);
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);
@@ -2197,4 +2201,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
+module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
