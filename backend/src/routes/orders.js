@@ -25,6 +25,7 @@ const deliveryFollowUp = require('../services/delivery-follow-up');
 const { normalizePhone, resolveCustomerPhones } = require('../services/customer-identity');
 const { deliveryZones, orderDeliveryLocation, zoneById } = require('../services/order-delivery-zone');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { saveMissingCustomerLocation, missingCustomerLocationsCsv } = require('../services/customer-delivery-location');
 
 async function sendOrderEditNotification(...args) {
   if (typeof deliveryNotifications.sendOrderEditNotification !== 'function') {
@@ -46,6 +47,17 @@ router.use((req, res, next) => {
   if (req.method === 'GET') return next();
   const deliveryEdit = req.method === 'PATCH' && (/^\/(set-items|history-edit|reschedule|schedule-delivery)$/.test(req.path) || /^\/(?:shopify\/)?\d+\/address$/.test(req.path));
   return requireRole('owner', 'admin', 'supervisor', ...(deliveryEdit ? ['coordinador'] : []))(req, res, next);
+});
+
+router.get('/reports/customers-without-address', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
+  try {
+    const csv = await missingCustomerLocationsCsv(getPool(), req.orgId);
+    res.set('Cache-Control', 'no-store');
+    res.attachment('clientes_entregados_sin_direccion.csv').type('text/csv').send(csv);
+  } catch (err) {
+    console.error('[Orders/customers-without-address]', err.message);
+    res.status(500).json({ error: 'No se pudo generar el listado de clientes sin dirección.' });
+  }
 });
 
 router.patch('/delivery-zone', async (req, res) => {
@@ -1566,6 +1578,7 @@ router.patch('/mark-dispatched', async (req, res) => {
       [method, amounts.cash, amounts.transfer, req.userId, cashReceived, key, req.orgId]
     );
 
+    await saveMissingCustomerLocation(client, req.orgId, source, updated);
     if (routeIds.length) {
       const stopKey = `${source}_${key}`;
       if (method) {
