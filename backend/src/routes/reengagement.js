@@ -2304,6 +2304,11 @@ router.post('/campaigns/:id/finish', async (req, res) => {
 router.get('/campaigns', async (req, res) => {
   try {
     const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
+    const campaignDate = req.query.date ?? null;
+    if (campaignDate !== null && (typeof campaignDate !== 'string'
+      || !require('../services/business-date').isValidISODate(campaignDate))) {
+      return res.status(400).json({ success: false, error: 'Indica una fecha válida para el historial.' });
+    }
     // Red de seguridad: si el webhook de pago llegó antes de que la auditoría
     // del destinatario terminara, la lectura del historial abre igualmente el
     // cortacircuito y deja la causa persistida.
@@ -2357,8 +2362,12 @@ router.get('/campaigns', async (req, res) => {
        LEFT JOIN broadcast_campaign_recipients r ON r.campaign_id = c.id
        LEFT JOIN messages m ON m.whatsapp_message_id = r.whatsapp_message_id
        WHERE c.organization_id = $1
-       GROUP BY c.id ORDER BY c.created_at DESC LIMIT $2`,
-      [req.orgId, limit]
+         AND ($3::date IS NULL OR (
+           c.created_at >= ($3::date::timestamp AT TIME ZONE 'America/Santiago')
+           AND c.created_at < (($3::date + 1)::timestamp AT TIME ZONE 'America/Santiago')
+         ))
+       GROUP BY c.id ORDER BY c.created_at DESC, c.id DESC LIMIT $2`,
+      [req.orgId, limit, campaignDate]
     );
     const ids = rows.map(row => row.id);
     let reasons = [];
@@ -2389,9 +2398,23 @@ router.get('/campaigns', async (req, res) => {
       );
       reasons = result.rows;
     }
-    res.json({ success: true, recoveredChats, recoveredRecipients, campaigns: rows.map(row => ({
+    let sales;
+    let salesWindowHours;
+    let salesUnavailable = false;
+    if (req.query.includeSales === 'true') {
+      const { getBroadcastSales, SALES_WINDOW_HOURS } = require('../services/broadcast-sales');
+      salesWindowHours = SALES_WINDOW_HOURS;
+      try {
+        sales = await getBroadcastSales(getPool(), req.orgId, ids);
+      } catch (error) {
+        salesUnavailable = true;
+        console.error('[BroadcastSales]', error.code || error.name);
+      }
+    }
+    res.json({ success: true, recoveredChats, recoveredRecipients, salesWindowHours, salesUnavailable, campaigns: rows.map(row => ({
       ...row,
       reasons: reasons.filter(reason => String(reason.campaign_id) === String(row.id)),
+      sales: sales && !row.test_mode ? (sales.get(String(row.id)) || {}) : undefined,
     })) });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
