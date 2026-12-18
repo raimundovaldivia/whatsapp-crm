@@ -83,11 +83,9 @@ async function getOrderProductCatalog(pool, orgId, rawPhone, { includeSpecialPri
           (
             context.client_type = 'empresa'
             AND (
-              (context.has_overrides AND price_override.custom_price IS NOT NULL)
-              OR (
-                NOT context.has_overrides
-                AND (p.is_business = TRUE OR NOT context.has_business_products)
-              )
+              p.is_business = TRUE
+              OR price_override.custom_price IS NOT NULL
+              OR (NOT context.has_business_products AND NOT context.has_overrides)
             )
           )
           OR (
