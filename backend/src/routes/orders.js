@@ -1623,12 +1623,11 @@ function dispatchSummary(order) {
 
 const REVERSIBLE_ORDER_STATUSES = ['draft', 'sent', 'payment_received', 'nuevo', 'por_despachar', 'asignado_ruta', 'en_camino', 'no_entregado', 'entregado'];
 
-router.patch('/:id/unmark-paid', unmarkPaid);
-router.patch('/shopify/:id/unmark-paid', unmarkPaid);
+router.patch('/:id/unmark-paid', (req, res) => unmarkPaid(req, res, 'bot'));
+router.patch('/shopify/:id/unmark-paid', (req, res) => unmarkPaid(req, res, 'shopify'));
 
-async function unmarkPaid(req, res) {
-  const isBot = !req.path.startsWith('/shopify/');
-  const source = isBot ? 'bot' : 'shopify';
+async function unmarkPaid(req, res, source) {
+  const isBot = source === 'bot';
   const rawId = req.params.id;
   const id = isBot ? Number(rawId) : rawId;
   const validId = isBot ? /^[1-9]\d*$/.test(rawId) && id <= 2147483647
@@ -1718,10 +1717,12 @@ async function unmarkPaid(req, res) {
     const { rows: [updated] } = await client.query(
       `UPDATE ${table}
           SET ${statusColumn} = $1, payment_previous_status = NULL,
-              payment_marked_at = NULL, payment_marked_by = NULL, payment_record_source = NULL,
+              payment_marked_at = CASE WHEN $4::boolean THEN NULL ELSE payment_marked_at END,
+              payment_marked_by = CASE WHEN $4::boolean THEN NULL ELSE payment_marked_by END,
+              payment_record_source = CASE WHEN $4::boolean THEN NULL ELSE payment_record_source END,
               updated_at = NOW()
         WHERE ${key} = $2 AND organization_id = $3 RETURNING *`,
-      [status, id, req.orgId]
+      [status, id, req.orgId, manualHistory]
     );
     await client.query('COMMIT');
     return res.json({ success: true, data: dispatchSummary(updated) });

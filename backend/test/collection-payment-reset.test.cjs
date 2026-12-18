@@ -33,7 +33,9 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
     );
     INSERT INTO orders (id, organization_id, status, delivered_at) VALUES
       (1, 1, 'entregado', '2026-12-09 13:00'), (2, 2, 'entregado', '2026-12-09 13:00'),
-      (3, 1, 'entregado', NULL), (4, 1, 'entregado', NULL);
+      (3, 1, 'entregado', NULL), (4, 1, 'entregado', NULL), (5, 1, 'paid', '2026-12-09 13:00');
+    UPDATE orders SET payment_previous_status='entregado', payment_marked_at='2026-12-09 13:10'
+      WHERE id=5;
     INSERT INTO shopify_orders (shopify_order_id, organization_id, financial_status, crm_status, delivered_at)
       VALUES ('gid://shopify/Order/42', 1, 'partially_paid', 'entregado', '2026-12-09 13:00');
     INSERT INTO payment_proofs VALUES
@@ -92,6 +94,11 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
     assert.equal((await mark('bot', id)).statusCode, 200);
     assert.equal((await reset(id, await tokenFor(id))).statusCode, 409);
   }
+
+  const originalMark = await tokenFor(5);
+  const existingAction = await invoke('/:id/unmark-paid', { params: { id: '5' } });
+  assert.equal(existingAction.body.data.status, 'entregado');
+  assert.equal(await tokenFor(5), originalMark);
 
   const shopifyId = 'gid://shopify/Order/42';
   assert.equal((await mark('shopify', shopifyId)).statusCode, 200);
