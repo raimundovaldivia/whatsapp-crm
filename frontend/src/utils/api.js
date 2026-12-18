@@ -52,7 +52,7 @@ export const conversationsAPI = {
   setLimboReason: (id, reason, note = '') => api.patch(`/conversations/${id}/limbo-reason`, { reason, note }).then(r => r.data.data),
   listStickers: () => api.get('/conversations/stickers').then(r => r.data.data),
   sendMedia: (id, data) => api.post(`/conversations/${id}/media`, data, { timeout: 120000 }).then(r => r.data.data),
-  getPaymentOptions: (id) => api.get(`/conversations/${id}/payment-options`).then(r => r.data.data),
+  getPaymentOptions: (id, options) => api.get(`/conversations/${id}/payment-options`, options).then(r => r.data.data),
   sendPaymentOptions: (id) => api.post(`/conversations/${id}/payment-options`).then(r => r.data.data),
   setAgentMode: (id, mode) => api.patch(`/conversations/${id}/agent-mode`, { mode }).then(r => r.data.data),
   markAsRead: (id) => api.patch(`/conversations/${id}/read`),
