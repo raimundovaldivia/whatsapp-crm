@@ -5,8 +5,8 @@
  *
  * Sin efectos externos: no toca base de datos, WhatsApp ni IA. El llamador
  * persiste el resultado. Reglas acordadas:
- *  - Vale la última oferta enviada a un cliente; al enviar una nueva, las
- *    anteriores pendientes quedan `superseded`.
+ *  - Los descuentos porcentuales vigentes conviven. Por producto se aplica
+ *    el mayor porcentaje sobre el precio vigente del cliente.
  *  - Alcance por defecto explícito: todas las unidades del producto ofrecido,
  *    salvo que el campo `scope` indique un tope.
  *  - Para crear un pedido nuevo la oferta debe estar `sent` y dentro de vigencia.
@@ -77,7 +77,10 @@ function applyCampaignDiscounts(items, discounts) {
   const subtotals = new Map();
   return items.flatMap(item => {
     if (!item.matched || item.free_gift || item.locked_quote || item.campaign_group_id != null) return [item];
-    const rule = discounts.find(discount => !discount.productIds || discount.productIds.includes(String(item.product_id)));
+    const rule = discounts.reduce((best, discount) => {
+      const applies = !discount.productIds || discount.productIds.includes(String(item.product_id));
+      return applies && (!best || Number(discount.pct) > Number(best.pct)) ? discount : best;
+    }, null);
     if (!rule) return [item];
     const basePrice = Number(item.price);
     if (!Number.isFinite(basePrice) || basePrice <= 0 || !Number.isSafeInteger(item.quantity) || item.quantity < 1) return [item];
@@ -403,11 +406,9 @@ function toPromotionContext(offer, now = new Date()) {
 const isExpiredOffer = (offer, now = new Date()) => isExpired(offer, now);
 
 function availableSentOffers(offers, now = new Date()) {
-  const sorted = [...offers].sort((a, b) => new Date(b.sent_at || b.created_at) - new Date(a.sent_at || a.created_at)
-    || Number(b.id) - Number(a.id));
-  const broadIndex = sorted.findIndex(isOrderDiscount);
-  const latest = broadIndex === 0 ? sorted.slice(0, 1) : broadIndex > 0 ? sorted.slice(0, broadIndex) : sorted;
-  return latest.filter(offer => offer.status === 'sent' && !isExpired(offer, now));
+  return offers.filter(offer => offer.status === 'sent' && !isExpired(offer, now))
+    .sort((a, b) => new Date(b.sent_at || b.created_at) - new Date(a.sent_at || a.created_at)
+      || Number(b.id) - Number(a.id));
 }
 
 /** Varias ofertas vigentes (una por producto) como un solo contexto de precios. */
