@@ -227,3 +227,11 @@
 /* Product favorites */
 .dr-card{position:relative}.dr-favorite{position:absolute;z-index:6;top:12px;right:12px;width:42px;height:42px;padding:0;border:1px solid rgba(46,37,25,.12);border-radius:50%;display:grid;place-items:center;background:rgba(255,253,248,.94);color:#5f5547;box-shadow:0 6px 20px rgba(45,34,20,.16);backdrop-filter:blur(8px)}.dr-favorite:hover{color:#a7423c;transform:translateY(-1px)}.dr-favorite.active{background:#fff3f0;color:#a7423c;border-color:rgba(167,66,60,.28)}.dr-favorite:disabled{opacity:.65;cursor:wait}.dr-favorite svg{width:20px;height:20px}.dr-product-img>.dr-product-favorite{width:46px;height:46px;top:16px;right:16px;object-fit:initial}.dr-favorite-error{position:sticky;top:0;z-index:130;margin:0;padding:10px 18px;background:#f8ddd8;color:#7e302a;text-align:center;font-size:12px;font-weight:600}
 @media(max-width:760px){.dr-favorite{top:8px;right:8px;width:38px;height:38px}.dr-favorite svg{width:18px;height:18px}.dr-product-img>.dr-product-favorite{width:42px;height:42px;top:12px;right:12px}}
+
+.dr-holiday{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1.25rem clamp(1.25rem,5vw,5rem);background:#711b25;color:#fff6df}
+.dr-holiday h2{margin:0 0 .35rem;font-size:clamp(1.2rem,2.5vw,1.85rem);line-height:1.2}
+.dr-holiday p{margin:0;line-height:1.45}
+.dr-holiday button{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;flex-shrink:0;border:0;border-radius:.5rem;padding:.75rem 1rem;background:#fff6df;color:#711b25;font:inherit;font-weight:700;cursor:pointer}
+.dr-holiday button:focus-visible{outline:2px solid #fff6df;outline-offset:4px}
+.dr-holiday button svg{width:1rem;height:1rem}
+@media (max-width:620px){.dr-holiday{align-items:flex-start;flex-direction:column}}

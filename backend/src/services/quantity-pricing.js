@@ -2,6 +2,7 @@
 
 // One organization-owned catalog configuration, shared by web and bot.
 const SETTING = 'catalog_quantity_prices';
+const HOLIDAY_OFFER = { percent: 20, endsAt: '2027-01-02T00:00:00-03:00' };
 function parseConfig(raw) {
   let config;
   try { config = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return {}; }
@@ -94,8 +95,24 @@ function withShipping(quote, rule) {
   const deliveryFee = !freeByTray && productsTotal > 0 && productsTotal < rule.freeFrom ? rule.fee : 0;
   return { ...quote, productsTotal, deliveryFee, total: productsTotal + deliveryFee };
 }
-function storePrices(items, products, context) {
-  const xlPricing = require('./xl-welcome-pricing');
-  return apply(xlPricing.apply(items, xlPricing.forStore(context)), products);
+function holidayOffer(isDiezRios, now = Date.now()) {
+  return isDiezRios && now < Date.parse(HOLIDAY_OFFER.endsAt) ? HOLIDAY_OFFER : null;
 }
-module.exports = { storePrices, SETTING, parseConfig, loadConfig, decorate, totalFor, apply, aiText, parseShipping, loadShipping, shippingForStore, isPurchasedEggTray, withShipping };
+function isHolidayTray(item) {
+  return isPurchasedEggTray(item)
+    && /\b(?:xl|l|m)\b/i.test(item.title || '')
+    && !/\b(?:combo|pack|promo|promoci[oó]n)\b/i.test(item.title || '');
+}
+function storePrices(items, products, context, now = Date.now()) {
+  const xlPricing = require('./xl-welcome-pricing');
+  const priced = apply(xlPricing.apply(items, xlPricing.forStore(context)), products);
+  const offer = holidayOffer(context?.enabled, now);
+  if (!offer) return priced;
+  return priced.map(item => {
+    if (!isHolidayTray(item)) return item;
+    const lineTotal = Math.round(item.price * item.quantity);
+    const discount = Math.round(lineTotal * offer.percent / 100);
+    return { ...item, price: (lineTotal - discount) / item.quantity, holiday_discount: discount };
+  });
+}
+module.exports = { storePrices, holidayOffer, isHolidayTray, SETTING, parseConfig, loadConfig, decorate, totalFor, apply, aiText, parseShipping, loadShipping, shippingForStore, isPurchasedEggTray, withShipping };
