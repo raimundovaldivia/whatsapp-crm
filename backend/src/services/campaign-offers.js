@@ -72,17 +72,15 @@ function discountProducts(catalog) {
     && (product.stock == null || Number(product.stock) === -1 || Number(product.stock) > 0));
 }
 
-function applyCampaignDiscounts(items, discounts, catalog) {
+function applyCampaignDiscounts(items, discounts) {
   if (!discounts?.length) return items;
   const subtotals = new Map();
   return items.flatMap(item => {
     if (!item.matched || item.free_gift || item.locked_quote || item.campaign_group_id != null) return [item];
     const rule = discounts.find(discount => !discount.productIds || discount.productIds.includes(String(item.product_id)));
     if (!rule) return [item];
-    const product = catalog.find(candidate => String(candidate.product_id) === String(item.product_id)
-      && String(candidate.variant_id || '') === String(item.variant_id || ''));
-    const basePrice = Number(product?.price);
-    if (!(basePrice > 0) || !Number.isSafeInteger(item.quantity) || item.quantity < 1) return [item];
+    const basePrice = Number(item.price);
+    if (!Number.isFinite(basePrice) || basePrice <= 0 || !Number.isSafeInteger(item.quantity) || item.quantity < 1) return [item];
 
     // Redondear una sola vez por oferta y conservar precios unitarios enteros en el pedido.
     const previous = subtotals.get(rule.id) ?? 0;

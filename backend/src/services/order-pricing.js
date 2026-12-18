@@ -354,7 +354,10 @@ function priceItems(items = [], products = [], opts = {}) {
     }
     return [promoted, ...quantityPricing.apply([ordinary], products, specialPrices)];
   });
-  const discounted = require('./campaign-offers').applyCampaignDiscounts(allocated, opts.campaignDiscounts, catalog);
+  const customerPriced = opts.campaignDiscounts?.length && opts.customerPricing?.enabled
+    ? require('./xl-welcome-pricing').apply(allocated, opts.customerPricing)
+    : allocated;
+  const discounted = require('./campaign-offers').applyCampaignDiscounts(customerPriced, opts.campaignDiscounts);
   merged.splice(0, merged.length, ...discounted);
 
   const subtotal = merged.reduce((s, it) => s + it.price * it.quantity, 0);

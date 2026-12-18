@@ -3371,6 +3371,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const pricingOptions = {
     specialPrices: promotionApplies ? specialPrices : baseSpecialPrices,
     campaignDiscounts: promotionApplies ? promotionContext.campaignDiscounts : [],
+    customerPricing: orderCtx.xlContext,
     categoryDiscounts: promotionApplies ? promotionContext.categoryDiscounts : [],
     secondUnitDiscounts: promotionApplies ? promotionContext.secondUnitDiscounts : [],
     discountPct: promotionApplies && promotionContext.discountPct

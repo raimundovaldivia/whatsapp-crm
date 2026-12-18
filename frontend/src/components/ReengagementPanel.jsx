@@ -1568,7 +1568,7 @@ function CampaignDiscountFields({ offer, number, products, excludedProducts, dis
         </label>;
       })}
     </fieldset>}
-    <p className="campaign-offer-note">El descuento se aplica al precio de catálogo de los productos. El despacho se calcula por separado.</p>
+    <p className="campaign-offer-note">El descuento se calcula sobre el precio vigente de cada cliente, incluido su precio promocional o pactado si corresponde. El despacho se calcula por separado.</p>
   </fieldset>;
 }
 
