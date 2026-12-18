@@ -15,6 +15,7 @@ const { getPool }    = require('../db/database');
 const shopifyApi = require('../services/shopify-api');
 const { client: aiClient, modelFor, responseText } = require('../services/ai-provider');
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { PREVIOUS_CAMPAIGN_REASON, campaignExclusionId, normalizeCampaignPhone, previousCampaignRecipients } = require('../services/broadcast-campaign-exclusion');
 const { runBacktesting, applyCalibration } = require('../services/reengagement-calibration');
 const { activateDivaForAutomatedMessage } = require('../services/conversation-mode');
 const campaignGuard = require('../services/broadcast-campaign-guard');
@@ -2004,9 +2005,18 @@ router.post('/campaigns', async (req, res) => {
     if (req.body.weeklyLeadsOnly !== undefined && typeof req.body.weeklyLeadsOnly !== 'boolean') {
       return res.status(400).json({ error: 'El filtro de leads sin campaña debe ser verdadero o falso' });
     }
+    const excludedCampaignId = req.body.excludedCampaignId == null ? null : campaignExclusionId(req.body.excludedCampaignId);
+    if (req.body.excludedCampaignId != null) {
+      if (!excludedCampaignId) return res.status(400).json({ error: 'Selecciona una campaña válida para excluir.' });
+      const sourceCampaign = await getBroadcastCampaign(req.orgId, excludedCampaignId);
+      if (!sourceCampaign || sourceCampaign.test_mode) {
+        return res.status(404).json({ error: 'Campaña de exclusión no encontrada.' });
+      }
+    }
     const campaignSettings = {
       ...pacing, includeActiveOrders: req.body.includeActiveOrders === true,
       ...(req.body.weeklyLeadsOnly === true ? { weeklyLeadsOnly: true } : {}),
+      ...(excludedCampaignId && !testMode ? { excludedCampaignId } : {}),
     };
     const totalCount = Number(total);
     let scheduledFor = null;
@@ -2135,16 +2145,24 @@ router.post('/campaigns/:id/start', async (req, res) => {
     const busy = locked.test_mode
       ? new Set()
       : await require('../services/broadcast-resume').reserveCampaignPhones(client, req.orgId, campaign.id, [...phones]);
+    const excludedPrevious = new Set();
+    if (!locked.test_mode && locked.pacing_settings?.excludedCampaignId) {
+      const previouslySent = await previousCampaignRecipients(client, req.orgId, locked.pacing_settings.excludedCampaignId, [...phones]);
+      if (!previouslySent) throw Object.assign(new Error('Campaña de exclusión no encontrada.'), { status: 409 });
+      for (const phone of phones) {
+        if (!busy.has(phone) && previouslySent.has(normalizeCampaignPhone(phone))) excludedPrevious.add(phone);
+      }
+    }
     const excludedWeekly = new Set();
     if (!locked.test_mode && locked.pacing_settings?.weeklyLeadsOnly) {
       const { weeklyCampaignLeadPhones } = require('../services/broadcast-weekly-coverage');
       const eligible = new Set(await weeklyCampaignLeadPhones(client, req.orgId));
       for (const phone of phones) {
-        if (!busy.has(phone) && !eligible.has(phone)) excludedWeekly.add(phone);
+        if (!busy.has(phone) && !excludedPrevious.has(phone) && !eligible.has(phone)) excludedWeekly.add(phone);
       }
     }
     for (const item of prepared) {
-      if (busy.has(item.phone) || excludedWeekly.has(item.phone)) continue;
+      if (busy.has(item.phone) || excludedPrevious.has(item.phone) || excludedWeekly.has(item.phone)) continue;
       for (const offer of item.offers) {
         const draft = await offerStore.createDraft(client, req.orgId, offerConversations.get(item.phone),
           { ...offer, recipients: [item.phone] });
@@ -2159,7 +2177,8 @@ router.post('/campaigns/:id/start', async (req, res) => {
         CASE WHEN value->>'phone' = ANY($4::text[]) THEN 'done' ELSE 'pending' END,
         CASE WHEN value->>'phone' = ANY($4::text[]) THEN jsonb_build_object(
           'phone', value->>'phone', 'success', false, 'skipped', true,
-          'error', CASE WHEN value->>'phone' = ANY($6::text[]) THEN $7::text ELSE $5::text END) END
+          'error', CASE WHEN value->>'phone' = ANY($6::text[]) THEN $7::text
+                        WHEN value->>'phone' = ANY($8::text[]) THEN $9::text ELSE $5::text END) END
       FROM jsonb_array_elements($3::jsonb) WITH ORDINALITY
       RETURNING item, state, result
     )
@@ -2167,11 +2186,12 @@ router.post('/campaigns/:id/start', async (req, res) => {
       (campaign_id, organization_id, destination_phone, original_phone, contact_name, template_name, result_status, error_message)
     SELECT $1, $2, item->>'phone', item->>'originalPhone', item->>'contactName', item->>'templateName', 'skipped', result->>'error'
     FROM enrolled WHERE state = 'done'`, [campaign.id, req.orgId, JSON.stringify(prepared),
-      [...busy, ...excludedWeekly], reason, [...excludedWeekly], weeklyReason]);
+      [...busy, ...excludedWeekly, ...excludedPrevious], reason, [...excludedWeekly], weeklyReason, [...excludedPrevious], PREVIOUS_CAMPAIGN_REASON]);
     const queueEnrollment = {
-      enqueued: prepared.length - busy.size - excludedWeekly.size,
+      enqueued: prepared.length - busy.size - excludedWeekly.size - excludedPrevious.size,
       excludedQueued: busy.size,
       ...(excludedWeekly.size ? { excludedWeekly: excludedWeekly.size } : {}),
+      ...(excludedPrevious.size ? { excludedPrevious: excludedPrevious.size } : {}),
     };
     const pacing = { queueEnrollment };
     if (locked.pacing_settings?.generationMode === 'instruction') {
@@ -2432,6 +2452,20 @@ router.get('/campaigns/weekly-coverage', async (req, res) => {
   } catch (error) {
     console.error('[CampaignCoverage] no se pudo consultar la cobertura semanal:', error.message);
     res.status(500).json({ error: 'No se pudo consultar qué contactos están sin campaña.' });
+  }
+});
+
+router.get('/campaigns/:id/excluded-phones', async (req, res) => {
+  const campaignId = campaignExclusionId(req.params.id);
+  if (!campaignId) return res.status(400).json({ error: 'Campaña inválida.' });
+  try {
+    const phones = await previousCampaignRecipients(getPool(), req.orgId, campaignId);
+    if (!phones) return res.status(404).json({ error: 'Campaña de exclusión no encontrada.' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ phones: [...phones] });
+  } catch (error) {
+    console.error('[CampaignExclusion]', error.code || error.name);
+    return res.status(500).json({ error: 'No se pudieron consultar los destinatarios de la campaña.' });
   }
 });
 
@@ -2868,6 +2902,7 @@ async function sendBulk(req, res) {
   let pacing = req.body.pacingSettings || {};
   let nextSendDelaySeconds;
   let excludeOrdersThisWeek = false;
+  let excludedCampaignId = null;
   let excludeActiveOrders = false;
   let sendingProvider = req.body.sendingProvider || null;
   let sendingChannelId = req.body.sendingChannelId || null;
@@ -2893,6 +2928,7 @@ async function sendBulk(req, res) {
     }
     pacing = campaign.pacing_settings || {};
     excludeOrdersThisWeek = pacing.excludeOrdersThisWeek === true;
+    excludedCampaignId = campaign.test_mode ? null : pacing.excludedCampaignId;
     excludeActiveOrders = pacing.includeActiveOrders === false && !campaign.test_mode;
     sendingProvider = campaign.sending_provider || 'kapso';
     sendingChannelId = campaign.sending_channel_id || null;
@@ -2964,6 +3000,15 @@ async function sendBulk(req, res) {
         await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });
         results.push({ phone: item.phone, success: false, skipped: true, error: reason });
         continue;
+      }
+      if (excludedCampaignId) {
+        const previouslySent = await previousCampaignRecipients(getPool(), req.orgId, excludedCampaignId, [item.phone]);
+        if (!previouslySent) throw new Error('Campaña de exclusión no encontrada.');
+        if (previouslySent.has(normalizeCampaignPhone(item.phone))) {
+          await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: PREVIOUS_CAMPAIGN_REASON });
+          results.push({ phone: item.phone, success: false, skipped: true, error: PREVIOUS_CAMPAIGN_REASON });
+          continue;
+        }
       }
       if (excludeOrdersThisWeek && await require('../services/broadcast-resume').hasOrderThisWeek(getPool(), req.orgId, item.phone)) {
         const reason = 'Hizo un pedido esta semana (hora de Chile)';
