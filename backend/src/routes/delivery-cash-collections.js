@@ -35,8 +35,8 @@ async function lastDestination(pool, orgId, ref, order) {
     `SELECT stop
        FROM delivery_routes r
        CROSS JOIN LATERAL jsonb_array_elements(
-         CASE WHEN jsonb_array_length(COALESCE(r.optimized_route, '[]')) > 0
-              THEN r.optimized_route ELSE COALESCE(r.orders, '[]') END
+         CASE WHEN jsonb_typeof(r.optimized_route)='array' AND r.optimized_route <> '[]'::jsonb THEN r.optimized_route
+              WHEN jsonb_typeof(r.orders)='array' THEN r.orders ELSE '[]'::jsonb END
        ) stop
       WHERE r.organization_id=$1 AND r.stop_statuses->>$2 IN ('entregado','partial')
         AND (stop->>'source') || '_' || (stop->>'id')=$2
