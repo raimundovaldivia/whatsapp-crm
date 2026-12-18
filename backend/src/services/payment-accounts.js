@@ -60,6 +60,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
               o.status, o.payment_method,
               COALESCE(o.delivered_at, o.created_at) AS charge_date,
               o.payment_marked_at AS payment_date,
+              o.payment_marked_at::text AS payment_mark, o.payment_record_source,
+              o.payment_previous_status, o.shopify_order_id IS NOT NULL AS linked_shopify,
               COALESCE(o.charge_request_count, 0) AS charge_request_count,
               c.id AS linked_conversation_id
          FROM orders o
@@ -88,6 +90,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
                    ELSE 0 END,
               s.financial_status,
               s.payment_method, COALESCE(s.delivered_at,s.shopify_created_at,s.synced_at), s.payment_marked_at,
+              s.payment_marked_at::text, s.payment_record_source, s.payment_previous_status, FALSE,
               COALESCE(s.charge_request_count, 0), NULL::integer
          FROM shopify_orders s
          LEFT JOIN LATERAL (
@@ -240,6 +243,12 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       customer_reviewable_proof_id: reviewableProofs.get(normalizePhone(row.phone)) || null,
       collection_status: collectionStates.get(`${row.source}:${row.id}`) || null,
       cash_payment_date: cashPaymentDate, transfer_payment_date: transferPaymentDate,
+      payment_mark: row.payment_mark,
+      can_reset_payment: String(row.status).toLowerCase() === 'paid' && !row.linked_shopify && !bank
+        && !proof?.bank_movement_id && (proof?.verification_method === 'chat_installment'
+          || !['verified', 'pre_verified'].includes(proof?.status))
+        && (row.payment_record_source === 'manual_history' || (row.source === 'bot' && !row.payment_record_source
+          && (!row.payment_mark || (row.payment_previous_status && row.payment_method !== 'efectivo')))),
       payment_date: transferPaymentDate || cashPaymentDate, paid: balance === 0,
       evidence: {
         voucher_id: proof?.id || null, voucher_status: proof?.verification_method === 'chat_installment' ? 'installment' : proof?.status || null,
