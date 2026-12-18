@@ -123,6 +123,13 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
         {report.receipts.map(row => <div key={row.key} style={{ padding: '10px 0', borderBottom: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', gap: 12 }}><div>{row.customer} · {row.label}<div style={{ color: colors.textSecondary, fontSize: 12 }}>{row.day} · {row.driver}</div></div><strong>{clp(row.cash)}</strong></div>)}
         {report.unresolved.length > 0 && <p style={{ color: colors.yellow, fontSize: 12 }}>Por revisar: {report.unresolved.map(row => row.label).join(', ')}</p>}
       </div>
+      {!!report.transferInstallments?.length && <div style={{ ...box, marginTop: 14 }}>
+        <h4 style={{ marginTop: 0 }}>Abonos por transferencia ({report.transferInstallments.length})</h4>
+        {report.transferInstallments.map(row => <div key={row.key} style={{ padding: '10px 0', borderBottom: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+          <div>{row.customer} · {row.label}<div style={{ color: colors.textSecondary, fontSize: 12 }}>{row.day} · {row.driver}</div></div>
+          <strong>{clp(row.amount)}</strong>
+        </div>)}
+      </div>}
     </>}
   </div>;
 }

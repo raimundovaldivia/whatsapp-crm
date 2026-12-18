@@ -84,6 +84,8 @@ function evidenceLabel(order) {
   return { text:'Sin respaldo de pago', color:'#94a3b8' };
 }
 
+const todayChile = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Santiago' });
+
 export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } = {}) {
   const { colors, isDark } = useTheme();
   const [month, setMonth] = useState(todayMonth());
@@ -125,6 +127,9 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const reminderDialogRef = useRef(null);
   const installmentDialogRef = useRef(null);
   const [installment, setInstallment] = useState(null);
+  const [installmentReceivers, setInstallmentReceivers] = useState([]);
+  const [loadingReceivers, setLoadingReceivers] = useState(false);
+  const receiverRequestRef = useRef(0);
   const [installmentError, setInstallmentError] = useState('');
   const busy = savingPayment !== null || sendingReminders;
 
@@ -498,10 +503,25 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       }}>Ver chat</button>
   );
 
-  const openInstallment = order => {
-    setInstallment({ order, amount: '', method: 'transferencia', requestId: crypto.randomUUID() });
+  const openInstallment = async order => {
+    const request = ++receiverRequestRef.current;
+    const sessionToken = authSession.token;
+    const isCurrent = () => request === receiverRequestRef.current && authSession.isCurrent(sessionToken);
+    setInstallment({ order, amount: '', method: 'transferencia', receivedOn: todayChile(), receivedBy: '', requestId: crypto.randomUUID() });
     setInstallmentError('');
+    setInstallmentReceivers([]);
+    setLoadingReceivers(true);
     installmentDialogRef.current.showModal();
+    try {
+      const { data } = await api.get('/payment-proofs/accounts/installments/receivers');
+      if (!isCurrent()) return;
+      setInstallmentReceivers(data.receivers);
+      if (!data.receivers.length) setInstallmentError('No hay personas disponibles para recibir el abono.');
+    } catch (err) {
+      if (isCurrent()) setInstallmentError(err.response?.data?.error || 'No se pudo cargar el equipo. Cierra el formulario y vuelve a abrirlo.');
+    } finally {
+      if (isCurrent()) setLoadingReceivers(false);
+    }
   };
 
   const updateInstallment = change => {
@@ -511,8 +531,12 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
 
   const saveInstallment = async event => {
     event.preventDefault();
-    if (!installment || paymentRequestRef.current || loading) return;
-    const { order, amount, method, requestId } = installment;
+    if (!installment || paymentRequestRef.current || loading || loadingReceivers) return;
+    const { order, amount, method, requestId, receivedOn, receivedBy } = installment;
+    if (!receivedOn || receivedOn > todayChile() || !receivedBy) {
+      setInstallmentError('Selecciona quién recibió el abono e ingresa la fecha de recepción.');
+      return;
+    }
     const sessionToken = authSession.token;
     const pesos = Number(amount);
     if (!/^[1-9][0-9]*$/.test(amount) || !Number.isSafeInteger(pesos) || pesos > order.balance) {
@@ -525,7 +549,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     setPaymentNotice('');
     try {
       const { data: result } = await api.post('/payment-proofs/accounts/installments', {
-        source: order.source, id: order.id, amount: pesos, method, requestId,
+        source: order.source, id: order.id, amount: pesos, method, requestId, receivedOn, receivedBy: Number(receivedBy),
       });
       if (!authSession.isCurrent(sessionToken)) return;
       installmentDialogRef.current.close();
@@ -841,6 +865,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                     <summary>Abonado {CLP(order.installments.reduce((sum, payment) => sum + payment.amount, 0))}</summary>
                     <ul>{order.installments.map(payment => <li key={payment.id}>
                       {fmtDate(payment.date)} · {CLP(payment.amount)} · {payment.method}
+                      {payment.received_by_name && ` · Recibió ${payment.received_by_name}`}
                     </li>)}</ul>
                   </details>}
                   {!isCashOrder(order) && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>}
@@ -909,10 +934,21 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
               <option value="efectivo">Efectivo</option>
             </select>
           </label>
+          <label style={{ display:'block', marginTop:12 }}>Recibido por
+            <select required disabled={busy || loadingReceivers} style={{ ...inputStyle, display:'block', marginTop:4, maxWidth:'100%' }}
+              value={installment.receivedBy} onChange={event => updateInstallment({ receivedBy:event.target.value })}>
+              <option value="">{loadingReceivers ? 'Cargando equipo…' : 'Selecciona una persona'}</option>
+              {installmentReceivers.map(receiver => <option key={receiver.id} value={receiver.id}>{receiver.name}</option>)}
+            </select>
+          </label>
+          <label style={{ display:'block', marginTop:12 }}>Fecha de recepción
+            <input type="date" required max={todayChile()} disabled={busy} style={{ ...inputStyle, display:'block', marginTop:4 }}
+              value={installment.receivedOn} onChange={event => updateInstallment({ receivedOn:event.target.value })} />
+          </label>
           {installmentError && <p role="alert">{installmentError}</p>}
           <div className="payment-accounts__confirm-actions">
             <button type="button" style={inputStyle} disabled={busy} onClick={() => installmentDialogRef.current.close()}>Cancelar</button>
-            <button type="submit" style={{ ...inputStyle, color:colors.green, borderColor:colors.green }} disabled={busy}>
+            <button type="submit" style={{ ...inputStyle, color:colors.green, borderColor:colors.green }} disabled={busy || loadingReceivers || !installment.receivedBy}>
               {busy ? 'Guardando…' : 'Guardar abono'}
             </button>
           </div>
