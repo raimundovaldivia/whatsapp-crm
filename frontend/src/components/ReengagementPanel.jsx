@@ -1898,6 +1898,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [campaignsLoading, setCampaignsLoading] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyDate, setHistoryDate] = useState('');
+  const [campaignExclusion, setCampaignExclusion] = useState(null);
+  const campaignExclusionBlocked = Boolean(campaignExclusion && !campaignExclusion.phones);
+  const selectingCampaignExclusion = campaignExclusionBlocked && !campaignExclusion.error;
+  const campaignExclusionButton = ui.btn(colors, 'secondary', { padding: '5px 9px', fontSize: 12, whiteSpace: 'normal' });
   const [salesStatus, setSalesStatus] = useState({});
   const campaignRequest = useRef(0);
   const [expandedCampaign, setExpandedCampaign] = useState(null);
@@ -1947,7 +1951,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, customOrderCount, purchaseAge,
     customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders,
     promotionalPricing, promotionalPricingPhones, purchaseDueToday, campaignOffers, campaignShippingEnabled,
-    campaignDeliveryFee, campaignFreeFrom, campaignMaxTrays, weeklyLeadPhones, weeklyLeadSelection]);
+    campaignDeliveryFee, campaignFreeFrom, campaignMaxTrays, weeklyLeadPhones, weeklyLeadSelection, campaignExclusion]);
 
   async function openContactOrders(event, contact) {
     event.stopPropagation();
@@ -2011,6 +2015,24 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       setJourneys(data.journeys || []);
     } catch { setJourneys([]); }
   }, []);
+
+  async function selectCampaignExclusion(campaign) {
+    setHistoryOpen(false);
+    setCampaignExclusion({ campaign, phones: null });
+    setPreviewIdx(0);
+    try {
+      const { data } = await api.get(`/reengagement/campaigns/${campaign.id}/excluded-phones`);
+      if (!Array.isArray(data.phones)) throw new Error('Respuesta inválida');
+      setCampaignExclusion({ campaign, phones: new Set(data.phones) });
+    } catch {
+      setCampaignExclusion({ campaign, phones: null, error: true });
+    }
+  }
+
+  function isExcludedByCampaign(phone) {
+    const digits = String(phone || '').trim().split('@')[0].split(':')[0].replace(/\D/g, '').replace(/^00(?=[1-9])/, '');
+    return campaignExclusion?.phones?.has(normPhone(digits)) ?? false;
+  }
 
   function openJourneyBuilder() {
     const firstTemplate = selTpl?.name || templates[0]?.name || '';
@@ -2584,7 +2606,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       ...contactsByPhone.get(phone), phone, contact_type: 'lead', opt_out: false,
     }))
     : listPhones ? [...contacts, ...listExtras] : contacts;
-  const filtered = pool.filter(c => {
+  const matchingAudience = pool.filter(c => {
     if (!matchesPurchaseDueToday(c)) return false;
     if (!matchesPromotionalPricing(c)) return false;
     if (!allowActiveOrders && (!activeOrderPhones || activeOrderPhones.has(normPhone(c.phone)))) return false;
@@ -2602,6 +2624,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     return true;
   });
 
+  const filtered = campaignExclusion?.phones
+    ? matchingAudience.filter(contact => !isExcludedByCampaign(contact.phone))
+    : matchingAudience;
+  const campaignExcludedCount = matchingAudience.length - filtered.length;
   const audienceAll = selectedAudience(filtered, currentSelection);
   // Límite opcional: se envía solo a las N personas con compra más reciente de la selección.
   const audience = limitCount ? limitToMostRecent(audienceAll, limitCount) : audienceAll;
@@ -2842,7 +2868,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   async function restorePromotionDrafts(event) {
     const input = event.target;
     const file = input.files?.[0];
-    if (!file || sending || drafting || reviewPlan || loadingWeeklyLeads) return;
+    if (!file || sending || drafting || reviewPlan || loadingWeeklyLeads || campaignExclusionBlocked) return;
     if (!isDirect || testMode || !selectedMethod?.available) { showToast('Selecciona Evolution conectado, sin modo prueba.', 'error'); input.value = ''; return; }
     if (file.size > 1000000) { showToast('El archivo de borradores supera 1 MB.', 'error'); input.value = ''; return; }
     const run = ++draftRunRef.current;
@@ -2871,7 +2897,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   function prepareReview({ previewOnly = false } = {}) {
-    if (drafting || sending || reviewPlan || loadingWeeklyLeads) return;
+    if (drafting || sending || reviewPlan || loadingWeeklyLeads || campaignExclusionBlocked) return;
     if (!checkPurchaseDueDate()) return;
     if (loading || audienceError || checkingActiveOrders || checkingPromotionalPricing) { showToast('Espera a que se verifique la selección.', 'error'); return; }
     if (!previewOnly && selectedCount > 5000) { showToast('Selecciona hasta 5.000 clientes por envío.', 'error'); return; }
@@ -2969,7 +2995,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   async function confirmSend() {
-    if (!reviewPlan?.entries?.length || sendingRef.current) return;
+    if (!reviewPlan?.entries?.length || sendingRef.current || campaignExclusionBlocked) return;
+    if (campaignExclusion && reviewPlan.entries.some(({ item }) => isExcludedByCampaign(item.originalPhone || item.phone))) {
+      showToast('Vuelve a preparar los mensajes con la exclusión de campaña aplicada.', 'error');
+      return;
+    }
     if (!checkPurchaseDueDate()) return;
     if (weeklyLeadsOnly && reviewPlan.entries.some(({ item }) => !weeklyLeadPhones.has(normPhone(item.originalPhone || item.phone)))) {
       showToast('Vuelve a preparar los mensajes con el filtro de leads sin campaña.', 'error');
@@ -3008,6 +3038,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         testPhone: reviewPlan.testPhone || null,
         includeActiveOrders: allowActiveOrders,
         ...(weeklyLeadsOnly ? { weeklyLeadsOnly: true } : {}),
+        ...(campaignExclusion && !reviewPlan.testMode ? { excludedCampaignId: campaignExclusion.campaign.id } : {}),
         sendingProvider: reviewPlan.sendingProvider,
         sendingChannelId: reviewPlan.sendingChannelId,
         pacingSettings: { intervalSeconds: Number(reviewPlan.intervalSeconds), batchSize: Number(reviewPlan.batchSize), batchPauseSeconds: Number(reviewPlan.batchPauseSeconds) },
@@ -3023,11 +3054,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           { items, ...(approval ? { approval } : {}) }, { timeout: 45000 });
         setReviewPlan(null);
         setHistoryOpen(true);
-        if (data.excludedQueued > 0 || data.excludedWeekly > 0) {
+        if (data.excludedQueued > 0 || data.excludedWeekly > 0 || data.excludedPrevious > 0) {
           showToast([
             `${data.enqueued} en cola.`,
             data.excludedQueued > 0 && `${data.excludedQueued} omitidos por estar en otra cola.`,
             data.excludedWeekly > 0 && `${data.excludedWeekly} ya no cumplen el filtro semanal.`,
+            data.excludedPrevious > 0 && `${data.excludedPrevious} ya recibieron la campaña seleccionada.`,
           ].filter(Boolean).join(' '));
         } else {
           showToast(scheduledFor
@@ -3670,6 +3702,24 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             </div>
 
           </details>}
+          <div className="reengagement-campaign__row" style={{ marginTop: 10, fontSize: 12, color: colors.textSecondary }}>
+            <button type="button" style={campaignExclusionButton} disabled={sending || drafting || !!reviewPlan || selectingCampaignExclusion}
+              onClick={() => setHistoryOpen(true)}>
+              {campaignExclusion ? 'Cambiar campaña de referencia' : 'Excluir destinatarios de una campaña'}
+            </button>
+            {campaignExclusion && <>
+              <span role="status">
+                {campaignExclusion.campaign.template_name} · #{campaignExclusion.campaign.id}
+                {campaignExclusion.phones ? ` · ${campaignExcludedCount.toLocaleString('es-CL')} excluidos del público`
+                  : campaignExclusion.error ? ' · No se pudo cargar la exclusión' : ' · Consultando destinatarios…'}
+              </span>
+              {campaignExclusion.error && <button type="button" style={campaignExclusionButton}
+                onClick={() => selectCampaignExclusion(campaignExclusion.campaign)}>Reintentar</button>}
+              {(campaignExclusion.phones || campaignExclusion.error) && <button type="button" style={campaignExclusionButton}
+                disabled={sending || drafting || !!reviewPlan}
+                onClick={() => { setCampaignExclusion(null); setPreviewIdx(0); }}>Quitar filtro</button>}
+            </>}
+          </div>
         </section>
 
         {canConfigureOffers && (
@@ -3751,7 +3801,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           </button>}
 
           {/* Enviar */}
-          <button onClick={() => prepareReview()} disabled={sending || drafting || loading || loadingWeeklyLeads || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
+          <button onClick={() => prepareReview()} disabled={sending || drafting || loading || loadingWeeklyLeads || campaignExclusionBlocked || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
             display: 'flex', alignItems: 'center', gap: '6px',
             padding: '7px 16px', borderRadius: colors.radiusMd, border: 'none',
             backgroundColor: (selectedCount > 0 && messageReady) ? colors.green : colors.bgHover,
@@ -3894,6 +3944,12 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                     </div>
                   ))}
                 </button>
+                {!campaign.test_mode && <div style={{ padding: '0 12px 8px' }}>
+                  <button type="button" style={campaignExclusionButton} disabled={sending || drafting || !!reviewPlan || selectingCampaignExclusion}
+                    onClick={() => selectCampaignExclusion(campaign)}>
+                    Excluir sus destinatarios del próximo envío
+                  </button>
+                </div>}
                 {campaign.server_managed && <div style={{ padding: '8px 12px', fontSize: 12 }}>
                   {campaign.status === 'processing' ? 'Enviando desde el servidor · puedes cerrar el navegador' : campaign.status === 'completed' ? 'Envío finalizado' : 'Envío detenido'}
                   {Number(campaign.queue_unknown_count) > 0 && <div style={{ color: colors.yellow }}>Hay mensajes pendientes de revisión. No los reenvíes sin confirmar su estado.</div>}
