@@ -524,7 +524,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     cashVisitDialog.current.showModal();
     try {
       const { data } = await api.get('/delivery/cash-collections/options', { params:{ source:order.source, id:order.id } });
-      setCashVisit({ order, ...data, routeId:data.routes.length === 1 ? String(data.routes[0].id) : '' });
+      setCashVisit({ order, ...data, routeId:'' });
     } catch (err) {
       setCashVisit({ order, error:err.response?.data?.error || 'No se pudo consultar el cobro.' });
     }
@@ -532,13 +532,14 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
 
   async function saveCashVisit(event) {
     event.preventDefault();
-    if (!cashVisit?.routeId || cashVisit.saving) return;
+    if (!cashVisit?.destination?.trim() || cashVisit.saving) return;
     setCashVisit({ ...cashVisit, saving:true, error:'' });
     try {
       const { order, routeId, destination, routes } = cashVisit;
-      await api.post('/delivery/cash-collections', { source:order.source, id:order.id, routeId, destination });
+      await api.post('/delivery/cash-collections', { source:order.source, id:order.id, routeId:routeId || null, destination });
       cashVisitDialog.current.close();
-      setPaymentNotice(`Cobro de ${order.label} agendado en ${routes.find(route => String(route.id) === routeId).name}.`);
+      setPaymentNotice(routeId ? `Cobro de ${order.label} agendado en ${routes.find(route => String(route.id) === routeId).name}.`
+        : `Pedido de cobro de ${order.label} guardado en Despachos.`);
     } catch (err) {
       setCashVisit({ ...cashVisit, error:err.response?.data?.error || 'No se pudo agendar el cobro.' });
     }
@@ -831,28 +832,29 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           <h3 id="cash-visit-title">Agendar cobro en efectivo · {cashVisit.order.label}</h3>
           <p>Saldo pendiente <strong>{CLP(cashVisit.balance ?? cashVisit.order.balance)}</strong></p>
           {cashVisit.loading && <p>Cargando rutas de hoy…</p>}
-          {cashVisit.scheduled && <p>Ya está agendado en {cashVisit.scheduled.route_name}.</p>}
-          {cashVisit.routes && !cashVisit.scheduled && (cashVisit.routes.length ? <>
-            <label style={{ display:'block', marginBottom:12 }}>Ruta de hoy
-              <select style={{ ...inputStyle, display:'block', marginTop:4 }} required disabled={cashVisit.saving} value={cashVisit.routeId}
+          {cashVisit.scheduled && <p>{cashVisit.scheduled.route_name
+            ? `Ya está agendado en ${cashVisit.scheduled.route_name}.` : 'Ya está en Despachos, pendiente de ruta.'}</p>}
+          {cashVisit.routes && !cashVisit.scheduled && <>
+            {cashVisit.routes.length > 0 && <label style={{ display:'block', marginBottom:12 }}>Ruta de hoy
+              <select style={{ ...inputStyle, display:'block', marginTop:4 }} disabled={cashVisit.saving} value={cashVisit.routeId}
                 onChange={event => setCashVisit({ ...cashVisit, routeId:event.target.value })}>
-                <option value="">Selecciona una ruta</option>
+                <option value="">Dejar en Despachos para asignar después</option>
                 {cashVisit.routes.map(route => <option key={route.id} value={route.id}>{route.name} · {route.driver_name}</option>)}
               </select>
-            </label>
+            </label>}
             <label style={{ display:'block' }}>Dirección o pin
               <input style={{ ...inputStyle, display:'block', marginTop:4, width:'100%' }} required maxLength={300}
                 disabled={cashVisit.saving} value={cashVisit.destination}
                 onChange={event => setCashVisit({ ...cashVisit, destination:event.target.value })} />
             </label>
-          </> : <p>Hoy no hay rutas abiertas con repartidor asignado.</p>)}
+          </>}
           {cashVisit.error && <p role="alert">{cashVisit.error}</p>}
           <div className="payment-accounts__confirm-actions">
             <button type="button" style={inputStyle} disabled={cashVisit.saving || cashVisit.loading}
               onClick={() => cashVisitDialog.current.close()}>Cerrar</button>
-            {cashVisit.routes?.length > 0 && !cashVisit.scheduled && <button type="submit" style={inputStyle}
-              disabled={cashVisit.saving || !cashVisit.routeId || !cashVisit.destination?.trim()}>
-              {cashVisit.saving ? 'Agendando…' : 'Agendar en la ruta'}
+            {cashVisit.routes && !cashVisit.scheduled && <button type="submit" style={inputStyle}
+              disabled={cashVisit.saving || !cashVisit.destination?.trim()}>
+              {cashVisit.saving ? 'Guardando…' : cashVisit.routeId ? 'Agendar en la ruta' : 'Dejar en Despachos'}
             </button>}
           </div>
         </form>}

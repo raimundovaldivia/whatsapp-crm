@@ -92,7 +92,7 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
 
   function openRoute(route) {
     const stops = stopsOf(route);
-    if (stops.length === 0) {
+    if (stops.length === 0 && !route.cash_collections?.length) {
       Alert.alert('Ruta vacía', 'Esta ruta no tiene paradas.');
       return;
     }
@@ -181,6 +181,7 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
           const { stops, statuses, done, partial, fail, postponed, pend, pct, priorityCount, coverageReviewCount } = summarize(route);
           const color = STATUS_COLOR[route.status] || C.muted;
           const isActive = route.status === 'sent' || route.status === 'in_progress';
+          const cashCount = route.cash_collections?.length || 0;
           return (
             <TouchableOpacity key={route.id} style={s.routeCard} onPress={() => openRoute(route)} activeOpacity={0.85}>
               <View style={s.routeHeader}>
@@ -208,6 +209,10 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
                   <Text style={s.statNum}>{stops.length}</Text>
                   <Text style={s.statLabel}>Paradas</Text>
                 </View>
+                {cashCount > 0 && <View style={s.statItem}>
+                  <Text style={s.statNum}>{cashCount}</Text>
+                  <Text style={s.statLabel}>Cobros</Text>
+                </View>}
                 {!!route.total_distance && (
                   <View style={s.statItem}>
                     <Text style={s.statNum}>{route.total_distance}</Text>

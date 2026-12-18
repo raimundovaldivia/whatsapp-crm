@@ -46,6 +46,12 @@ async function ensureOrderNoticeLanes(client) {
 
 async function ensureDeliveryCashCollections(client) {
   await client.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'delivery-cash-collections.sql'), 'utf8'));
+  await client.query(`DO $ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='delivery_cash_collections'::regclass
+      AND attname='route_id' AND attnotnull) THEN
+      ALTER TABLE delivery_cash_collections ALTER COLUMN route_id DROP NOT NULL;
+    END IF;
+  END $`);
 }
 
 async function ensureOrderInstallments(client) {

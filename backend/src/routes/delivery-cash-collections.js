@@ -73,6 +73,31 @@ function handle(handler, { transaction = false } = {}) {
   };
 }
 
+async function pendingCashCollections(pool, orgId) {
+  const { rows } = await pool.query(
+    `SELECT c.* FROM delivery_cash_collections c LEFT JOIN delivery_routes r
+       ON r.id=c.route_id AND r.organization_id=c.organization_id
+     WHERE c.organization_id=$1 AND c.status='pending' AND (c.route_id IS NULL OR r.status='cancelled')
+     ORDER BY c.created_at, c.id`, [orgId]);
+  return rows;
+}
+
+async function assignCashCollections(client, orgId, routeId, ids) {
+  if (!ids.length) return;
+  const { rowCount } = await client.query(
+    `UPDATE delivery_cash_collections c SET route_id=$3
+      WHERE c.organization_id=$1 AND c.id=ANY($2::uuid[]) AND c.status='pending'
+        AND (c.route_id IS NULL OR EXISTS (
+          SELECT 1 FROM delivery_routes r WHERE r.id=c.route_id
+            AND r.organization_id=c.organization_id AND r.status='cancelled'
+        ))`, [orgId, ids, routeId]);
+  if (rowCount !== ids.length) throw error(409, 'Algún cobro ya fue asignado o resuelto. Actualiza los pedidos pendientes.');
+}
+
+router.get('/pending', managers, handle(async (pool, req) => ({
+  collections: await pendingCashCollections(pool, req.orgId),
+})));
+
 router.get('/options', managers, handle(async (pool, req) => {
   const ref = orderReference(req.query);
   const order = await getOrder(pool, req.orgId, ref);
@@ -82,24 +107,27 @@ router.get('/options', managers, handle(async (pool, req) => {
     pool.query(`SELECT r.id, r.name, COALESCE(u.name,r.driver_name) AS driver_name FROM delivery_routes r
       JOIN users u ON u.id=r.driver_user_id AND u.organization_id=r.organization_id
       WHERE r.organization_id=$1 AND ${activeToday} ORDER BY r.started_at DESC NULLS LAST, r.sent_at DESC`, [req.orgId]),
-    pool.query(`SELECT c.id, c.route_id, r.name AS route_name FROM delivery_cash_collections c
-      JOIN delivery_routes r ON r.id=c.route_id AND r.organization_id=c.organization_id
+    pool.query(`SELECT c.id, CASE WHEN r.status <> 'cancelled' THEN c.route_id END AS route_id,
+      CASE WHEN r.status <> 'cancelled' THEN r.name END AS route_name FROM delivery_cash_collections c
+      LEFT JOIN delivery_routes r ON r.id=c.route_id AND r.organization_id=c.organization_id
       WHERE c.organization_id=$1 AND c.source=$2 AND c.order_id=$3 AND c.status='pending'
-      AND r.status <> 'cancelled' AND ${routeDate} = ${today}`, [req.orgId, ref.source, ref.key]),
+      AND (c.route_id IS NULL OR r.status='cancelled' OR ${routeDate} = ${today})`, [req.orgId, ref.source, ref.key]),
   ]);
   return { balance, destination, routes: routes.rows, scheduled: scheduled.rows[0] || null };
 }));
 
 router.post('/', managers, handle(async (client, req) => {
   const ref = orderReference(req.body);
-  const routeId = Number(req.body.routeId);
+  const routeId = req.body.routeId == null ? null : Number(req.body.routeId);
   const destination = typeof req.body.destination === 'string' ? req.body.destination.trim() : '';
-  if (!Number.isInteger(routeId) || routeId < 1 || routeId > 2147483647 || !destination || destination.length > 300)
-    throw error(400, 'Selecciona la ruta y confirma la dirección o el pin.');
-  const { rows: [route] } = await client.query(
-    `SELECT r.id FROM delivery_routes r WHERE r.id=$1 AND r.organization_id=$2 AND ${activeToday} FOR UPDATE`,
-    [routeId, req.orgId]);
-  if (!route) throw error(409, 'La ruta debe estar asignada y abierta para hoy.');
+  if ((routeId !== null && (!Number.isInteger(routeId) || routeId < 1 || routeId > 2147483647))
+      || !destination || destination.length > 300) throw error(400, 'Confirma la dirección o el pin.');
+  if (routeId !== null) {
+    const { rows: [route] } = await client.query(
+      `SELECT r.id FROM delivery_routes r WHERE r.id=$1 AND r.organization_id=$2 AND ${activeToday} FOR UPDATE`,
+      [routeId, req.orgId]);
+    if (!route) throw error(409, 'La ruta debe estar asignada y abierta para hoy.');
+  }
   const order = await getOrder(client, req.orgId, ref, true);
   const balance = await openInstallmentBalance(client, req.orgId, ref.source, ref.key, order);
   await client.query(`UPDATE delivery_cash_collections c SET status='not_collected', resolved_at=NOW()
@@ -111,7 +139,11 @@ router.post('/', managers, handle(async (client, req) => {
     [req.orgId, ref.source, ref.key]);
   if (previous) {
     if (previous.route_id === routeId && previous.destination === destination) return { collection: previous };
-    throw error(409, 'El pedido ya tiene un cobro agendado.');
+    if (!previous.route_id && routeId && previous.destination === destination) {
+      await assignCashCollections(client, req.orgId, routeId, [previous.id]);
+      return { collection: { ...previous, route_id: routeId } };
+    }
+    throw error(409, 'El pedido ya tiene un cobro creado.');
   }
   const label = normalizeOrderLabel(order.order_number || order.name, ref.source, ref.key) || `#${ref.key}`;
   const { rows: [collection] } = await client.query(
@@ -147,7 +179,15 @@ router.patch('/:id', drivers, handle(async (client, req) => {
     `UPDATE delivery_cash_collections SET status=$1, collected_amount=$2, resolved_at=NOW(),
         receiver_id=$3, receiver_name=$4 WHERE id=$5 RETURNING *`,
     [amount ? 'collected' : 'not_collected', amount, amount ? item.driver_user_id : null, amount ? item.driver_name : null, id]);
+  await client.query(`UPDATE delivery_routes r SET status='completed', completed_at=NOW()
+    WHERE r.id=$1 AND r.organization_id=$2 AND r.status IN ('sent','in_progress')
+      AND r.orders='[]'::jsonb
+      AND NOT EXISTS (SELECT 1 FROM delivery_cash_collections c
+        WHERE c.organization_id=r.organization_id AND c.route_id=r.id AND c.status='pending')`,
+    [item.route_id, req.orgId]);
   return { collection, balance: payment?.balance };
 }, { transaction: true }));
 
 module.exports = router;
+module.exports.pendingCashCollections = pendingCashCollections;
+module.exports.assignCashCollections = assignCashCollections;
