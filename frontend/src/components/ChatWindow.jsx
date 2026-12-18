@@ -1,3 +1,4 @@
+import WhatsAppProfilePicture from './WhatsAppProfilePicture.jsx';
 import BillingProfilesModal, { OrderBillingSelect, useBillingSelection } from './BillingProfiles.jsx';
 import ManualOrderPricing, { useManualOrderPricing } from './ManualOrderPricing.jsx';
 import { PromotionalPricingDialog } from './PromotionalPricingControl.jsx';
@@ -1389,9 +1390,9 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             width: isMobile ? '34px' : '40px', height: isMobile ? '34px' : '40px',
             borderRadius: '50%', backgroundColor: colors.tealSoft, flexShrink: 0,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            fontWeight: 600, color: 'white', fontSize: '13px',
+            fontWeight: 600, color: 'white', fontSize: '13px', position: 'relative',
           }}>
-            {initials}
+            <WhatsAppProfilePicture conversation={conversation} initials={initials} />
           </div>
           <div style={{ minWidth: 0, flex: 1, overflow: 'hidden' }}>
             <div

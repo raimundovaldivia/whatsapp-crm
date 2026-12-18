@@ -47,6 +47,57 @@ function client(config) {
   });
 }
 
+const profilePictures = new Map();
+const PROFILE_PICTURE_CACHE_LIMIT = 5000;
+
+function profilePictureCdnUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const url = new URL(value);
+    const whatsappHost = url.hostname === 'whatsapp.net' || url.hostname.endsWith('.whatsapp.net');
+    if (url.protocol === 'https:' && whatsappHost && !url.port && !url.username && !url.password) {
+      return url.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function fetchProfilePicture(phone, config) {
+  const number = String(phone ?? '').replace(/\D/g, '');
+  if (!/^\d{7,15}$/.test(number)) return null;
+
+  const key = JSON.stringify([outboundKey(config), number]);
+  const cached = profilePictures.get(key);
+  if (cached?.expiresAt > Date.now()) return cached.result;
+
+  const entry = { expiresAt: Infinity };
+  entry.result = (async () => {
+    try {
+      const { instance } = credentials(config);
+      const { data } = await client(config).post(
+        `/chat/fetchProfilePictureUrl/${encodeURIComponent(instance)}`,
+        { number },
+        { timeout: 4000, maxRedirects: 0 },
+      );
+      const url = profilePictureCdnUrl(data?.profilePictureUrl);
+      entry.expiresAt = Date.now() + (url ? 10 * 60_000 : 2 * 60_000);
+      return url;
+    } catch {
+      entry.expiresAt = Date.now() + 30_000;
+      return null;
+    }
+  })();
+
+  profilePictures.delete(key);
+  if (profilePictures.size >= PROFILE_PICTURE_CACHE_LIMIT) {
+    profilePictures.delete(profilePictures.keys().next().value);
+  }
+  profilePictures.set(key, entry);
+  return entry.result;
+}
+
 async function latestDirectMessage(phone, config) {
   const number = String(phone).replace(/\D/g, '');
   if (!number) return null;
@@ -366,7 +417,7 @@ async function configureWebhook(config, webhookUrl, options = {}) {
 }
 
 module.exports = {
-  latestDirectMessage, isApiMessage, mediaReference, downloadMessageMedia, downloadMediaReference,
+  fetchProfilePicture, latestDirectMessage, isApiMessage, mediaReference, downloadMessageMedia, downloadMediaReference,
   sendTextMessage, sendMediaMessage, sendReaction, markAsRead, parseWebhookMessage, parseWebhookReaction, parseStatusUpdate,
   parseConnectionUpdate, normalizeConnectionState,
   getConnectionState, getConnectedPhone, createInstance, getConnectQr, configureWebhook,

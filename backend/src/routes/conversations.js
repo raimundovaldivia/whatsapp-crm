@@ -7,6 +7,7 @@ const whatsappService = require('../services/whatsapp');
 const twilioService   = require('../services/twilio-whatsapp');
 const kapsoService    = require('../services/kapso-whatsapp');
 const whatsappProvider = require('../services/whatsapp-provider');
+const { fetchProfilePicture } = require('../services/evolution-whatsapp');
 const { diagnoseSendError } = require('../services/evolution-send-diagnostics');
 const outboundMedia = require('../services/outbound-media');
 const paymentOptions = require('../services/payment-options');
@@ -172,6 +173,30 @@ router.get('/export-day', async (req, res) => {
   } catch (err) {
     console.error('[Conversations/exportDay]', err.message);
     res.status(500).json({ success: false, error: 'No se pudieron exportar los chats.' });
+  }
+});
+
+router.get('/:id/profile-picture', async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0 || id > 2147483647) return res.sendStatus(404);
+
+  try {
+    const conversation = await db.getConversationById(id, req.orgId);
+    if (!conversation) return res.sendStatus(404);
+    if (conversation.source_channel !== 'whatsapp' || conversation.whatsapp_provider !== 'evolution') {
+      return res.json({ data: null });
+    }
+
+    const config = conversation.whatsapp_channel_id
+      ? await db.getWhatsappChannel(req.orgId, conversation.whatsapp_channel_id)
+      : await db.getWhatsappConfig(req.orgId);
+    const url = config?.provider === 'evolution'
+      ? await fetchProfilePicture(conversation.phone_number, config)
+      : null;
+    return res.json({ data: url });
+  } catch {
+    return res.sendStatus(503);
   }
 });
 
