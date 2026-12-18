@@ -1,4 +1,5 @@
 import './CampaignOfferFields.css';
+import './ReengagementCampaign.css';
 import { AUDIENCE_SEGMENTS, parseOrderCountRange, matchesAudienceSegment, audienceSegmentLabel } from '../utils/audience-segments.mjs';
 import CampaignProductFilter from './CampaignProductFilter.jsx';
 import PendingCampaignEditor from './PendingCampaignEditor.jsx';
@@ -3362,291 +3363,314 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
       {detailJourneyId && <JourneyDetails id={detailJourneyId} onClose={() => setDetailJourneyId(null)} onSaved={loadJourneys} />}
 
-      {/* Toolbar */}
-      <section aria-label="Método de envío" style={{ flexShrink: 0, padding: '12px 20px', color: colors.textPrimary,
-        backgroundColor: colors.bgPanel, borderBottom: `2px solid ${colors.green}`, display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-        <div style={{ minWidth: 145 }}>
-          <div style={{ fontWeight: 800, fontSize: 14 }}>¿Cómo quieres enviar?</div>
-          <div style={{ fontSize: 11, color: colors.textMuted, marginTop: 4 }}>Elige el método de esta campaña</div>
-        </div>
-        <div role="group" aria-label="Elegir Kapso o Evolution" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          {(sendingMethods.length ? [
-            ...sendingMethods,
-            ...(!sendingMethods.some(method => method.provider === 'evolution')
-              ? [{ provider: 'evolution', channelId: null, label: 'Directo · Evolution', available: false }] : []),
-          ] : [
-            { provider: 'kapso', label: 'Kapso · API oficial', available: false },
-            { provider: 'evolution', label: 'Directo · Evolution', available: false },
-          ]).filter(method => !frequencyAudience || method.provider === 'evolution').map(method => {
-            const methodKey = method.provider === 'evolution' ? `evolution:${method.channelId}` : 'kapso';
-            const isSelected = sendingMethodKey === methodKey && method.available;
-            return <button key={methodKey} type="button" aria-pressed={isSelected}
-              disabled={!method.available || methodsLoading || sending || !!reviewPlan}
-              onClick={() => setSendingMethodKey(methodKey)}
-              style={{ minWidth: 205, textAlign: 'left', padding: '10px 14px', borderRadius: 8,
-                border: `2px solid ${isSelected ? colors.green : colors.border}`,
-                backgroundColor: isSelected ? `${colors.green}22` : colors.bgCard, color: colors.textPrimary,
-                cursor: method.available && !sending && !reviewPlan ? 'pointer' : 'default' }}>
-              <div style={{ fontSize: 13, fontWeight: 800 }}>{isSelected ? '✓ ' : ''}{method.label}</div>
-              <div style={{ fontSize: 11, marginTop: 4, color: colors.textSecondary }}>
-                {methodsLoading ? 'Consultando conexión…' : !method.available
-                  ? (method.warning || (methodsError ? 'Conexión sin verificar' : 'No conectado · revisar Ajustes'))
-                  : method.provider === 'evolution' ? 'Lotes y pausas configurables' : 'Plantillas de WhatsApp'}
-              </div>
-            </button>;
-          })}
-        </div>
-        {!sending && !reviewPlan && <button type="button" onClick={() => loadSendingMethods()} disabled={methodsLoading}
-          style={{ background: 'transparent', border: `1px solid ${colors.border}`, color: colors.textSecondary, borderRadius: 6, padding: '7px 10px', cursor: 'pointer' }}>
-          {methodsLoading ? 'Cargando…' : 'Actualizar conexiones'}
-        </button>}
-        {methodsError && <div role="alert" style={{ width: '100%', color: colors.red, fontSize: 12 }}>{methodsError}</div>}
-        {frequencyAudience && !methodsLoading && !selectedMethod && <div role="status" style={{ width: '100%', fontSize: 12 }}>Elige una conexión Evolution disponible. Si no hay ninguna, conéctala en Ajustes.</div>}
-        {reviewPlan && <div style={{ width: '100%', fontSize: 12 }}>Cierra la revisión para cambiar el método de envío.</div>}
-        {selectedMethod && <div style={{ fontSize: 12, marginTop: 6 }}>
-          {selectedMethod.provider === 'evolution' && <>
-            <CampaignPacingFields pacing={directPacing} setPacing={setDirectPacing} manualReplies={manualReplies}
-              setManualReplies={setManualReplies} disabled={sending || !!reviewPlan}
-              manualDisabled={sending || drafting || !!reviewPlan} colors={colors} />
-          </>}
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
-            Inicio programado (opcional, hora de Chile)
-            <input type="datetime-local" value={scheduledFor} disabled={sending || !!reviewPlan}
-              onChange={event => setScheduledFor(event.target.value)}
-              style={{ width: 230, padding: 8, background: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 6 }} />
-          </label>
-          {selectedMethod.provider === 'evolution'
-            ? <>El envío directo solo sale entre 08:00 y 21:00 (hora de Chile). Si programas una hora fuera de ese rango, espera a la siguiente ventana. La pausa entre lotes reemplaza el intervalo habitual si es mayor. Luego continúa automáticamente.</>
-            : <>La campaña oficial queda guardada en el servidor y comienza a la hora programada.</>}
-          {' '}Puedes cerrar el navegador después de confirmar; el servidor continúa el envío.
-        </div>}
-      </section>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px 20px', borderBottom: `1px solid ${colors.border}`, backgroundColor: colors.bgPanel, flexWrap: 'wrap' }}>
-
-        {/* Límite de cantidad: las N personas con compra más reciente */}
-        {!frequencyAudience && <>
-        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <input type="checkbox" checked={weeklyLeadsOnly}
-            disabled={loading || loadingWeeklyLeads || sending || drafting || !!reviewPlan || journeyPlanning}
-            onChange={toggleWeeklyLeadAudience} />
-          {loadingWeeklyLeads ? 'Consultando leads…' : 'Leads sin campaña esta semana'}
-          {weeklyLeadsOnly && <span role="status">· {weeklyLeadPhones.size} disponibles · {selectedCount} seleccionados</span>}
-        </label>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, fontSize: 13 }}>
-          Elegir solo
-          <input type="number" min="1" step="1" value={limitCount} placeholder="todos"
-            onChange={e => setLimitCount(e.target.value)}
-            style={{ width: 90, padding: '7px 10px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: '13px' }} />
-          personas (las de compra más reciente)
-        </label>
-
-        {/* Lista de números pegada (uno por línea o separados por coma) */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flex: '1 1 100%' }}>
-          <textarea
-            value={phoneListText}
-            onChange={e => setPhoneListText(e.target.value)}
-            placeholder="Pega números para enviar solo a esos (uno por línea o separados por coma). Ej: 56912345678"
-            rows={2}
-            style={{ width: '100%', padding: '7px 12px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: '13px', fontFamily: 'inherit', resize: 'vertical' }}
-          />
-          {listPhones && <div style={{ fontSize: 12, color: colors.textSecondary }}>
-            {listPhones.size} números válidos pegados · {listExtras.length} no están en contactos (entran como leads)
-          </div>}
-        </div>
-
-        {/* Search */}
-        <input
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          placeholder="Buscar por nombre o teléfono..."
-          style={{ flex: 1, minWidth: '180px', padding: '7px 12px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: '13px', outline: 'none' }}
-        />
-
-        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <input type="checkbox" checked={allowActiveOrders} disabled={Boolean(purchaseDueToday) || sending || drafting || !!reviewPlan || journeyPlanning}
-            onChange={event => { setIncludeActiveOrders(event.target.checked); setPreviewIdx(0); }} />
-          Incluir clientes con pedidos vigentes
-        </label>
-
-        <CampaignProductFilter products={filterProducts} productTypes={filterProductTypes} term={prodTerm}
-          disabled={sending || !!reviewPlan || journeyPlanning} onApply={applyProducts} onClear={clearProduct} />
-
-        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
-          Público
-          <select aria-label="Tipo de público" value={audienceType} disabled={sending || !!reviewPlan}
-            onChange={event => {
-              const type = event.target.value;
-              setAudienceType(type);
-              const allowed = new Set(offerProductsForAudience(offerProducts, type).map(product => String(product.id)));
-              setCampaignOffers(current => current.filter(offer => offerProductIds(offer).every(id => allowed.has(id))));
-              setPreviewIdx(0);
-            }}
-            style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
-            <option value="all">Personas y empresas</option>
-            <option value="natural">Personas naturales</option>
-            <option value="empresa">Empresas</option>
-          </select>
-        </label>
-
-        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
-          Segmento
-          <select aria-label="Segmento del público" value={audienceSegment} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
-            onChange={event => {
-              setAudienceSegment(event.target.value);
-              // "Sin compras" no tiene fecha de último pedido: el filtro de fecha quedaría vacío.
-              if (event.target.value === 'lead') setPurchaseAge('all');
-              setPreviewIdx(0);
-            }}
-            style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
-            {Object.entries(AUDIENCE_SEGMENTS).map(([value, { label }]) =>
-              <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        {audienceSegment === 'custom' && (
-          <div role="group" aria-label="Rango de cantidad de pedidos" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: colors.textSecondary }}>
-            {[['min', 'Mínimo'], ['max', 'Máximo']].map(([field, label]) => (
-              <label key={field} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                {label}
-                <input type="number" min="0" step="1" aria-label={`${label} de pedidos`}
-                  placeholder={field === 'min' ? '0' : 'Sin tope'} value={customOrderCount[field]}
-                  aria-invalid={invalidOrderCountRange} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
-                  onChange={event => {
-                    setCustomOrderCount({ ...customOrderCount, [field]: event.target.value });
-                    setPreviewIdx(0);
-                  }}
-                  style={{ width: 76, padding: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 7 }} />
-              </label>
-            ))}
-            {invalidOrderCountRange && <span role="status">Indica un mínimo o máximo válido de pedidos.</span>}
+      <div className="reengagement-campaign" style={{
+        '--campaign-panel': colors.bgPanel, '--campaign-card': colors.bgCard,
+        '--campaign-border': colors.border, '--campaign-text': colors.textPrimary,
+        '--campaign-muted': colors.textSecondary, '--campaign-accent': colors.green,
+      }}>
+        <section className="reengagement-campaign__section" aria-labelledby="campaign-channel">
+          <div className="reengagement-campaign__heading">
+            <h3 id="campaign-channel">Canal de envío</h3>
+            {!sending && !reviewPlan && <button type="button" onClick={() => loadSendingMethods()} disabled={methodsLoading}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'transparent', border: `1px solid ${colors.border}`, color: colors.textSecondary, borderRadius: 6, padding: '7px 10px', cursor: 'pointer' }}>
+              <RefreshCw size={13} aria-hidden="true" />
+              {methodsLoading ? 'Cargando…' : 'Actualizar conexiones'}
+            </button>}
           </div>
-        )}
+          <div className="reengagement-campaign__channels" role="group" aria-label="Elegir canal">
+            {(sendingMethods.length ? [
+              ...sendingMethods,
+              ...(!sendingMethods.some(method => method.provider === 'evolution')
+                ? [{ provider: 'evolution', channelId: null, label: 'Directo · Evolution', available: false }] : []),
+            ] : [
+              { provider: 'kapso', label: 'Kapso · API oficial', available: false },
+              { provider: 'evolution', label: 'Directo · Evolution', available: false },
+            ]).filter(method => !frequencyAudience || method.provider === 'evolution').map(method => {
+              const methodKey = method.provider === 'evolution' ? `evolution:${method.channelId}` : 'kapso';
+              const isSelected = sendingMethodKey === methodKey && method.available;
+              return <button key={methodKey} type="button" aria-pressed={isSelected}
+                disabled={!method.available || methodsLoading || sending || !!reviewPlan}
+                onClick={() => setSendingMethodKey(methodKey)}
+                style={{ minWidth: 0, textAlign: 'left', padding: '8px 12px', borderRadius: 8,
+                  border: `1px solid ${isSelected ? colors.green : colors.border}`,
+                  backgroundColor: isSelected ? `${colors.green}22` : colors.bgCard, color: colors.textPrimary,
+                  cursor: method.available && !sending && !reviewPlan ? 'pointer' : 'default' }}>
+                <div style={{ fontSize: 13, fontWeight: 800 }}>{isSelected ? '✓ ' : ''}{method.label}</div>
+                <div style={{ fontSize: 11, marginTop: 4, color: colors.textSecondary }}>
+                  {methodsLoading ? 'Consultando conexión…' : !method.available
+                    ? (method.warning || (methodsError ? 'Conexión sin verificar' : 'No conectado · revisar Ajustes'))
+                    : method.provider === 'evolution' ? 'Lotes y pausas configurables' : 'Plantillas de WhatsApp'}
+                </div>
+              </button>;
+            })}
+          </div>
+          {methodsError && <div role="alert" style={{ width: '100%', color: colors.red, fontSize: 12 }}>{methodsError}</div>}
+          {frequencyAudience && !methodsLoading && !selectedMethod && <div role="status" style={{ width: '100%', fontSize: 12 }}>Elige una conexión Evolution disponible. Si no hay ninguna, conéctala en Ajustes.</div>}
+          {reviewPlan && <div style={{ width: '100%', fontSize: 12 }}>Cierra la revisión para cambiar el método de envío.</div>}
+          {!isDirect && <div className="reengagement-campaign__template">
+            {tplLoading ? (
+              <span style={{ color: colors.textMuted, fontSize: '13px' }}>Cargando templates...</span>
+            ) : templates.length === 0 ? (
+              <span style={{ color: colors.red, fontSize: '13px' }}>Sin templates aprobados</span>
+            ) : (
+              <select
+                aria-label="Plantilla de WhatsApp"
+                value={selTpl?.name || ''}
+                onChange={e => setSelTpl(templates.find(t => t.name === e.target.value) || null)}
+                style={{ padding: '7px 10px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: '13px', cursor: 'pointer' }}>
+                {templates.map(t => (
+                  <option key={t.name} value={t.name}>{t.name}</option>
+                ))}
+              </select>
+            )}
+          </div>}
+        </section>
 
-        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
-          Precio promocional
-          <select value={promotionalPricing} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
-            onChange={event => {
-              if (!filterByPromotionalPricing) {
-                setPromotionalPricingPhones(null);
-                setPromotionalPricingError(false);
-              }
-              setPromotionalPricing(event.target.value);
-              setPreviewIdx(0);
-            }}
-            style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
-            <option value="all">Todos</option>
-            <option value="with">Con precio promocional</option>
-            <option value="without">Sin precio promocional</option>
-          </select>
-        </label>
+        {selectedMethod && <section className="reengagement-campaign__section" aria-labelledby="campaign-schedule">
+          <div className="reengagement-campaign__heading">
+            <h3 id="campaign-schedule">Programación</h3>
+            {isDirect && <span className="reengagement-campaign__hours">
+              <Clock size={14} aria-hidden="true" /> {selectedMethod.sendWindowLabel || '08:00–21:00'} · Hora de Chile
+            </span>}
+          </div>
+          <div className="reengagement-campaign__schedule">
+            <label className="reengagement-campaign__date">
+              Inicio programado (opcional)
+              <input type="datetime-local" value={scheduledFor} disabled={sending || !!reviewPlan}
+                onChange={event => setScheduledFor(event.target.value)} />
+            </label>
+            {isDirect && <div className="reengagement-campaign__pacing">
+              <CampaignPacingFields pacing={directPacing} setPacing={setDirectPacing} manualReplies={manualReplies}
+                setManualReplies={setManualReplies} disabled={sending || !!reviewPlan}
+                manualDisabled={sending || drafting || !!reviewPlan} colors={colors} />
+            </div>}
+          </div>
+          <p className="reengagement-campaign__note">
+            {isDirect
+              ? 'Fuera de horario, los mensajes pendientes se reanudan automáticamente en la siguiente ventana.'
+              : 'La campaña oficial comienza a la hora programada.'}
+            {' '}Puedes cerrar el navegador después de confirmar.
+          </p>
+        </section>}
 
-        <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
-          Último pedido
-          <select aria-label="Tiempo sin pedir" value={purchaseAge} disabled={sending || !!reviewPlan}
-            onChange={e => {
-              setPurchaseAge(e.target.value);
-              // Sin compras y fecha de último pedido son excluyentes: elegir una fecha quita "Sin compras".
-              if (e.target.value !== 'all' && audienceSegment === 'lead') setAudienceSegment('all');
-              setPreviewIdx(0);
-            }}
-            style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
-            <option value="all">Cualquier fecha</option>
-            <option value="range_7_29">Entre 7 y 29 días</option>
-            <option value="range_30_60">Entre 30 y 60 días</option>
-            {[7, 15, 30, 60, 90].map(days => <option key={days} value={String(days)}>Hace más de {days} días</option>)}
-            <option value="custom">Otra cantidad de días</option>
-          </select>
-          {purchaseAge === 'custom' && <input aria-label="Días sin pedir" type="number" min="1" max="3650" step="1"
-            value={customPurchaseDays} disabled={sending || !!reviewPlan} onChange={e => setCustomPurchaseDays(e.target.value)}
-            style={{ width: 65, padding: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 7 }} />}
-        </label>
-        {purchaseAge !== 'all' && <span style={{ fontSize: 11, color: colors.textMuted }}>
-          Sólo clientes con fecha de pedido registrada. Se envía únicamente a los seleccionados de este grupo.
-        </span>}
+        <section className="reengagement-campaign__section" aria-labelledby="campaign-audience">
+          <div className="reengagement-campaign__heading">
+            <h3 id="campaign-audience">Destinatarios <span>{selectedCount.toLocaleString('es-CL')} seleccionados</span></h3>
+            <div className="reengagement-campaign__row">
+              <button
+                onClick={() => {
+                  setHistoryOpen(true);
+                  loadCampaigns();
+                }}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px',
+                  borderRadius: 7, border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.bgCard, color: colors.textSecondary,
+                  fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap',
+                }}
+                title="Ver campañas anteriores y el estado de cada envío"
+              >
+                <History size={14} />
+                Historial
+                {campaigns.length > 0 && (
+                  <span style={{ minWidth: 18, height: 18, padding: '0 5px', borderRadius: 9, backgroundColor: `${colors.blue}22`, color: colors.blue, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 800 }}>
+                    {campaigns.length}
+                  </span>
+                )}
+              </button>
 
-        <button type="button" aria-pressed={Boolean(purchaseDueToday)}
-          disabled={purchaseDueToday?.loading || sending || drafting || !!reviewPlan || journeyPlanning || journeyBusy}
-          onClick={() => {
-            if (purchaseDueToday) {
-              setPurchaseDueToday(null);
-              setPreviewIdx(0);
-            } else loadPurchaseDueToday();
-          }}
-          title="Próxima compra estimada para hoy según el historial, en hora de Chile. Excluye pedidos vigentes y contactos dados de baja."
-          style={{
-            padding: '6px 11px', borderRadius: 7, fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap',
-            border: `1px solid ${purchaseDueToday ? colors.green : colors.border}`,
-            backgroundColor: purchaseDueToday ? `${colors.green}18` : 'transparent',
-            color: purchaseDueToday ? colors.green : colors.textSecondary,
-          }}>
-          {purchaseDueToday?.loading ? 'Calculando compra prevista…' : 'Compra prevista hoy'}
-          {purchaseDueToday?.phones && !loading && !checkingActiveOrders && !checkingPromotionalPricing && ` (${filtered.length})`}
-        </button>
+              {!frequencyAudience && <button
+                onClick={openJourneyBuilder}
+                disabled={contacts.length === 0 || templates.length === 0}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px',
+                  borderRadius: 7, border: `1px solid ${colors.green}66`,
+                  backgroundColor: `${colors.green}16`, color: colors.green,
+                  fontSize: 12, fontWeight: 750, cursor: contacts.length && templates.length ? 'pointer' : 'not-allowed',
+                  whiteSpace: 'nowrap', opacity: contacts.length && templates.length ? 1 : 0.5,
+                }}
+                title="Crear una secuencia automática con el público seleccionado"
+              >
+                <Zap size={14} /> Secuencia
+              </button>}
+            </div>
+          </div>
+          <div className="reengagement-campaign__row">
+            {!frequencyAudience && <>
+            <input
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              aria-label="Buscar destinatarios"
+              placeholder="Buscar por nombre o teléfono..."
+              style={{ flex: 1, minWidth: 180, padding: '7px 12px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: 13 }}
+            />
+            <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input type="checkbox" checked={weeklyLeadsOnly}
+                disabled={loading || loadingWeeklyLeads || sending || drafting || !!reviewPlan || journeyPlanning}
+                onChange={toggleWeeklyLeadAudience} />
+              {loadingWeeklyLeads ? 'Consultando leads…' : 'Leads sin campaña esta semana'}
+              {weeklyLeadsOnly && <span role="status">· {weeklyLeadPhones.size} disponibles · {selectedCount} seleccionados</span>}
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 13 }}>
+              Limitar a
+              <input type="number" min="1" step="1" value={limitCount} placeholder="Todos" title="Prioriza a los clientes con compras más recientes"
+                onChange={e => setLimitCount(e.target.value)}
+                style={{ width: 90, padding: '7px 10px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: '13px' }} />
+              destinatarios
+            </label>
 
-        <button onClick={toggleDeliveryAudience} disabled={deliveryBusy}
-          title="Pedidos que salieron a ruta ayer y no quedaron entregados"
-          style={{
-            padding:'6px 11px', borderRadius:'7px', fontSize:'12px', fontWeight:700,
-            cursor:deliveryBusy ? 'wait' : 'pointer', whiteSpace:'nowrap', flexShrink:0,
-            border:`1px solid ${deliveryPhones ? '#fb923c' : colors.border}`,
-            backgroundColor:deliveryPhones ? '#fb923c22' : 'transparent',
-            color:deliveryPhones ? '#fb923c' : colors.textMuted,
-          }}>
-          {deliveryBusy ? 'Revisando ruta…' : `${deliveryPhones ? '✓ ' : ''}No entregados ayer${deliveryPhones ? ` (${deliveryPhones.size})` : ''}`}
-        </button>
-        </>}
+            <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input type="checkbox" checked={allowActiveOrders} disabled={Boolean(purchaseDueToday) || sending || drafting || !!reviewPlan || journeyPlanning}
+                onChange={event => { setIncludeActiveOrders(event.target.checked); setPreviewIdx(0); }} />
+              Incluir clientes con pedidos vigentes
+            </label>
 
-        {/* Template selector */}
-        {!isDirect && (tplLoading ? (
-          <span style={{ color: colors.textMuted, fontSize: '13px' }}>Cargando templates...</span>
-        ) : templates.length === 0 ? (
-          <span style={{ color: colors.red, fontSize: '13px' }}>Sin templates aprobados</span>
-        ) : (
-          <select
-            value={selTpl?.name || ''}
-            onChange={e => setSelTpl(templates.find(t => t.name === e.target.value) || null)}
-            style={{ padding: '7px 10px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: '13px', cursor: 'pointer' }}>
-            {templates.map(t => (
-              <option key={t.name} value={t.name}>{t.name}</option>
-            ))}
-          </select>
-        ))}
+            <CampaignProductFilter products={filterProducts} productTypes={filterProductTypes} term={prodTerm}
+              disabled={sending || !!reviewPlan || journeyPlanning} onApply={applyProducts} onClear={clearProduct} />
 
-        <button
-          onClick={() => {
-            setHistoryOpen(true);
-            loadCampaigns();
-          }}
-          style={{
-            display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px',
-            borderRadius: 7, border: `1px solid ${colors.border}`,
-            backgroundColor: colors.bgCard, color: colors.textSecondary,
-            fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap',
-          }}
-          title="Ver campañas anteriores y el estado de cada envío"
-        >
-          <History size={14} />
-          Historial
-          {campaigns.length > 0 && (
-            <span style={{ minWidth: 18, height: 18, padding: '0 5px', borderRadius: 9, backgroundColor: `${colors.blue}22`, color: colors.blue, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 10, fontWeight: 800 }}>
-              {campaigns.length}
-            </span>
-          )}
-        </button>
+            <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+              Público
+              <select aria-label="Tipo de público" value={audienceType} disabled={sending || !!reviewPlan}
+                onChange={event => {
+                  const type = event.target.value;
+                  setAudienceType(type);
+                  const allowed = new Set(offerProductsForAudience(offerProducts, type).map(product => String(product.id)));
+                  setCampaignOffers(current => current.filter(offer => offerProductIds(offer).every(id => allowed.has(id))));
+                  setPreviewIdx(0);
+                }}
+                style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
+                <option value="all">Personas y empresas</option>
+                <option value="natural">Personas naturales</option>
+                <option value="empresa">Empresas</option>
+              </select>
+            </label>
 
-        {!frequencyAudience && <button
-          onClick={openJourneyBuilder}
-          disabled={contacts.length === 0 || templates.length === 0}
-          style={{
-            display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px',
-            borderRadius: 7, border: `1px solid ${colors.green}66`,
-            backgroundColor: `${colors.green}16`, color: colors.green,
-            fontSize: 12, fontWeight: 750, cursor: contacts.length && templates.length ? 'pointer' : 'not-allowed',
-            whiteSpace: 'nowrap', opacity: contacts.length && templates.length ? 1 : 0.5,
-          }}
-          title="Crear una secuencia automática con el público seleccionado"
-        >
-          <Zap size={14} /> Secuencia
-        </button>}
+            <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+              Segmento
+              <select aria-label="Segmento del público" value={audienceSegment} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+                onChange={event => {
+                  setAudienceSegment(event.target.value);
+                  // "Sin compras" no tiene fecha de último pedido: el filtro de fecha quedaría vacío.
+                  if (event.target.value === 'lead') setPurchaseAge('all');
+                  setPreviewIdx(0);
+                }}
+                style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
+                {Object.entries(AUDIENCE_SEGMENTS).map(([value, { label }]) =>
+                  <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+            {audienceSegment === 'custom' && (
+              <div role="group" aria-label="Rango de cantidad de pedidos" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: colors.textSecondary }}>
+                {[['min', 'Mínimo'], ['max', 'Máximo']].map(([field, label]) => (
+                  <label key={field} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    {label}
+                    <input type="number" min="0" step="1" aria-label={`${label} de pedidos`}
+                      placeholder={field === 'min' ? '0' : 'Sin tope'} value={customOrderCount[field]}
+                      aria-invalid={invalidOrderCountRange} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+                      onChange={event => {
+                        setCustomOrderCount({ ...customOrderCount, [field]: event.target.value });
+                        setPreviewIdx(0);
+                      }}
+                      style={{ width: 76, padding: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 7 }} />
+                  </label>
+                ))}
+                {invalidOrderCountRange && <span role="status">Indica un mínimo o máximo válido de pedidos.</span>}
+              </div>
+            )}
+
+            <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+              Precio promocional
+              <select value={promotionalPricing} disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+                onChange={event => {
+                  if (!filterByPromotionalPricing) {
+                    setPromotionalPricingPhones(null);
+                    setPromotionalPricingError(false);
+                  }
+                  setPromotionalPricing(event.target.value);
+                  setPreviewIdx(0);
+                }}
+                style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
+                <option value="all">Todos</option>
+                <option value="with">Con precio promocional</option>
+                <option value="without">Sin precio promocional</option>
+              </select>
+            </label>
+
+            <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+              Último pedido
+              <select aria-label="Tiempo sin pedir" value={purchaseAge} disabled={sending || !!reviewPlan}
+                onChange={e => {
+                  setPurchaseAge(e.target.value);
+                  // Sin compras y fecha de último pedido son excluyentes: elegir una fecha quita "Sin compras".
+                  if (e.target.value !== 'all' && audienceSegment === 'lead') setAudienceSegment('all');
+                  setPreviewIdx(0);
+                }}
+                style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }}>
+                <option value="all">Cualquier fecha</option>
+                <option value="range_7_29">Entre 7 y 29 días</option>
+                <option value="range_30_60">Entre 30 y 60 días</option>
+                {[7, 15, 30, 60, 90].map(days => <option key={days} value={String(days)}>Hace más de {days} días</option>)}
+                <option value="custom">Otra cantidad de días</option>
+              </select>
+              {purchaseAge === 'custom' && <input aria-label="Días sin pedir" type="number" min="1" max="3650" step="1"
+                value={customPurchaseDays} disabled={sending || !!reviewPlan} onChange={e => setCustomPurchaseDays(e.target.value)}
+                style={{ width: 65, padding: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 7 }} />}
+            </label>
+            {purchaseAge !== 'all' && <span style={{ fontSize: 11, color: colors.textMuted }}>
+              Sólo clientes con fecha de pedido registrada. Se envía únicamente a los seleccionados de este grupo.
+            </span>}
+
+            <button type="button" aria-pressed={Boolean(purchaseDueToday)}
+              disabled={purchaseDueToday?.loading || sending || drafting || !!reviewPlan || journeyPlanning || journeyBusy}
+              onClick={() => {
+                if (purchaseDueToday) {
+                  setPurchaseDueToday(null);
+                  setPreviewIdx(0);
+                } else loadPurchaseDueToday();
+              }}
+              title="Próxima compra estimada para hoy según el historial, en hora de Chile. Excluye pedidos vigentes y contactos dados de baja."
+              style={{
+                padding: '6px 11px', borderRadius: 7, fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap',
+                border: `1px solid ${purchaseDueToday ? colors.green : colors.border}`,
+                backgroundColor: purchaseDueToday ? `${colors.green}18` : 'transparent',
+                color: purchaseDueToday ? colors.green : colors.textSecondary,
+              }}>
+              {purchaseDueToday?.loading ? 'Calculando compra prevista…' : 'Compra prevista hoy'}
+              {purchaseDueToday?.phones && !loading && !checkingActiveOrders && !checkingPromotionalPricing && ` (${filtered.length})`}
+            </button>
+
+            <button onClick={toggleDeliveryAudience} disabled={deliveryBusy}
+              title="Pedidos que salieron a ruta ayer y no quedaron entregados"
+              style={{
+                padding:'6px 11px', borderRadius:'7px', fontSize:'12px', fontWeight:700,
+                cursor:deliveryBusy ? 'wait' : 'pointer', whiteSpace:'nowrap', flexShrink:0,
+                border:`1px solid ${deliveryPhones ? '#fb923c' : colors.border}`,
+                backgroundColor:deliveryPhones ? '#fb923c22' : 'transparent',
+                color:deliveryPhones ? '#fb923c' : colors.textMuted,
+              }}>
+              {deliveryBusy ? 'Revisando ruta…' : `${deliveryPhones ? '✓ ' : ''}No entregados ayer${deliveryPhones ? ` (${deliveryPhones.size})` : ''}`}
+            </button>
+            </>}
+
+          </div>
+          {!frequencyAudience && <details className="reengagement-campaign__phones">
+            <summary>{listPhones ? `Números pegados (${listPhones.size})` : 'Pegar números de WhatsApp'}</summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8 }}>
+              <textarea
+                value={phoneListText}
+                onChange={e => setPhoneListText(e.target.value)}
+                placeholder="Pega números para enviar solo a esos (uno por línea o separados por coma). Ej: 56912345678"
+                aria-label="Números de WhatsApp"
+                rows={2}
+                style={{ width: '100%', padding: '7px 12px', borderRadius: colors.radiusMd, border: `1px solid ${colors.border}`, backgroundColor: colors.bgCard, color: colors.textPrimary, fontSize: '13px', fontFamily: 'inherit', resize: 'vertical' }}
+              />
+              {listPhones && <div style={{ fontSize: 12, color: colors.textSecondary }}>
+                {listPhones.size} números válidos pegados · {listExtras.length} no están en contactos (entran como leads)
+              </div>}
+            </div>
+
+          </details>}
+        </section>
 
         {canConfigureOffers && (
           <fieldset className="campaign-offer-section" disabled={sending || drafting || !!reviewPlan} style={campaignOfferTheme(colors)}>
@@ -3716,28 +3740,29 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
           </fieldset>
         )}
 
-        {/* Test mode */}
-        {!repurchase && <button onClick={() => setTestMode(t => !t)} style={{
-          padding: '6px 10px', borderRadius: '7px', border: `1px solid ${testMode ? colors.yellow + '66' : colors.border}`,
-          backgroundColor: testMode ? colors.yellow + '22' : 'transparent',
-          color: testMode ? colors.yellow : colors.textMuted,
-          fontSize: '12px', fontWeight: 600, cursor: 'pointer',
-        }}>
-          🧪 Prueba
-        </button>}
+        <div className="reengagement-campaign__actions">
+          {!repurchase && <button onClick={() => setTestMode(t => !t)} style={{
+            padding: '6px 10px', borderRadius: '7px', border: `1px solid ${testMode ? colors.yellow + '66' : colors.border}`,
+            backgroundColor: testMode ? colors.yellow + '22' : 'transparent',
+            color: testMode ? colors.yellow : colors.textMuted,
+            fontSize: '12px', fontWeight: 600, cursor: 'pointer',
+          }}>
+            🧪 Prueba
+          </button>}
 
-        {/* Enviar */}
-        <button onClick={() => prepareReview()} disabled={sending || drafting || loading || loadingWeeklyLeads || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
-          display: 'flex', alignItems: 'center', gap: '6px',
-          padding: '7px 16px', borderRadius: colors.radiusMd, border: 'none',
-          backgroundColor: (selectedCount > 0 && messageReady) ? colors.green : colors.bgHover,
-          color: (selectedCount > 0 && messageReady) ? '#fff' : colors.textMuted,
-          fontSize: '13px', fontWeight: 700, cursor: (sending || selectedCount === 0 || !messageReady) ? 'not-allowed' : 'pointer',
-          opacity: sending ? 0.7 : 1,
-        }}>
-          <Send size={14} />
-          {drafting ? `Redactando ${draftProgress.done}/${draftProgress.total}…` : sending ? (sendProgress.total ? `Enviando ${sendProgress.done}/${sendProgress.total}…` : 'Enviando…') : isFrequency ? `Generar ${testMode ? 1 : selectedCount} mensajes personalizados` : isDirect ? `Preparar ${testMode ? 1 : selectedCount} borradores` : (testMode ? 'Revisar 1 mensaje de prueba' : `Revisar envío a ${selectedCount}`)}
-        </button>
+          {/* Enviar */}
+          <button onClick={() => prepareReview()} disabled={sending || drafting || loading || loadingWeeklyLeads || !!audienceError || checkingActiveOrders || checkingPromotionalPricing || !selectedMethod?.available || selectedCount === 0 || !messageReady} style={{
+            display: 'flex', alignItems: 'center', gap: '6px',
+            padding: '7px 16px', borderRadius: colors.radiusMd, border: 'none',
+            backgroundColor: (selectedCount > 0 && messageReady) ? colors.green : colors.bgHover,
+            color: (selectedCount > 0 && messageReady) ? '#fff' : colors.textMuted,
+            fontSize: '13px', fontWeight: 700, cursor: (sending || selectedCount === 0 || !messageReady) ? 'not-allowed' : 'pointer',
+            opacity: sending ? 0.7 : 1,
+          }}>
+            <Send size={14} />
+            {drafting ? `Redactando ${draftProgress.done}/${draftProgress.total}…` : sending ? (sendProgress.total ? `Enviando ${sendProgress.done}/${sendProgress.total}…` : 'Enviando…') : isFrequency ? `Generar ${testMode ? 1 : selectedCount} mensajes personalizados` : isDirect ? `Preparar ${testMode ? 1 : selectedCount} borradores` : (testMode ? 'Revisar 1 mensaje de prueba' : `Revisar envío a ${selectedCount}`)}
+          </button>
+        </div>
       </div>
 
       {/* Test mode banner */}

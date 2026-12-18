@@ -1,11 +1,23 @@
 // Minutes in America/Santiago; PostgreSQL resolves daylight saving transitions.
+const OPEN_MINUTE = 8 * 60;
+const CLOSE_MINUTE = 21 * 60;
 function sendWindow(env = process.env) {
-  const start = Number(env.EVOLUTION_SEND_HOUR_START ?? 8) * 60;
-  const end = Number(env.EVOLUTION_SEND_HOUR_END ?? 22.5) * 60;
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 1440 || start >= end) {
-    throw new Error('Horario Evolution inválido: requiere inicio < fin entre 0 y 24 horas');
+  const configuredStart = Number(env.EVOLUTION_SEND_HOUR_START ?? 8) * 60;
+  const configuredEnd = Number(env.EVOLUTION_SEND_HOUR_END ?? 21) * 60;
+  const start = Math.max(OPEN_MINUTE, configuredStart);
+  const end = Math.min(CLOSE_MINUTE, configuredEnd);
+  if (!Number.isInteger(configuredStart) || !Number.isInteger(configuredEnd)
+      || configuredStart < 0 || configuredEnd > 1440 || start >= end) {
+    throw new Error('Horario Evolution inválido: debe haber una ventana de envío entre 08:00 y 21:00');
   }
   return { start, end };
+}
+
+function sendWindowLabel() {
+  const { start, end } = sendWindow();
+  const format = minute => [Math.floor(minute / 60), minute % 60]
+    .map(value => String(value).padStart(2, '0')).join(':');
+  return `${format(start)}–${format(end)}`;
 }
 
 async function checkSendWindow(pool) {
@@ -23,4 +35,4 @@ async function checkSendWindow(pool) {
   if (!Number.isFinite(seconds)) throw new Error('No se pudo verificar el horario de envío');
   return { allowed: seconds === 0, retryAfterSeconds: seconds, outsideSendWindow: seconds > 0 };
 }
-module.exports = { sendWindow, checkSendWindow };
+module.exports = { sendWindow, sendWindowLabel, checkSendWindow };
