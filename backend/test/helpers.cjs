@@ -114,6 +114,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === './conversation-reviews') return require('express').Router();
       if (name === './campaign-combos') return require(path.join(root, 'src/services/campaign-combos.js'));
       if (name === './campaign-shipping') return require(path.join(root, 'src/services/campaign-shipping.js'));
+      if (name === './holiday-whatsapp-offer') return require(path.join(root, 'src/services/holiday-whatsapp-offer.js'));
       if (name === './campaign-offers' || name === '../services/campaign-offers') return require(path.join(root, 'src/services/campaign-offers.js'));
       if (name === './campaign-offers-store' || name === '../services/campaign-offers-store') return {
         latestForConversation: async () => null, activeForConversation: async () => [], createDraft: async () => null, markSent: async () => null,
