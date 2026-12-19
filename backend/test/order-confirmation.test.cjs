@@ -879,6 +879,34 @@ test('WhatsApp conserva Mixta al acordar la entrega y crea un pedido con Todo ok
   assert.equal(f.calls.orders[0].totalPrice, 8000);
 });
 
+test('WhatsApp conserva Cafés al recibir la dirección y registra el pedido con Todo ok', async () => {
+  const products = [
+    { id: 41, sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', price: 9592, stock: 10 },
+    { id: 42, sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30', price: 10392, stock: 10 },
+  ];
+  const address = 'Avenida de prueba 1048';
+  const history = [
+    { direction: 'outbound', content: '¿De qué color quieres la bandeja de 30 huevos XL?' },
+    { direction: 'inbound', content: 'Cafes' },
+    { direction: 'outbound', content: 'Perfecto. Es 1 bandeja de 30 huevos XL cafés a $10.392. ¿A cuál de tus direcciones te la enviamos?' },
+    { direction: 'inbound', content: address },
+  ];
+  const initial = { ...draft(), address: null, items: [{ product_name: 'Bandeja de 30 huevos XL', quantity: 1 }] };
+  const f = fixture({ history, products, draft: initial, extract: previous => ({ ...previous, address }) });
+
+  const review = await f.pipeline.processMessage(7, 91, address);
+  assert.match(review.response, /1x Huevos XL cafés/);
+  assert.match(review.response, /¿Todo correcto\?/);
+  assert.equal(f.calls.orders.length, 0);
+  history.push({ direction: 'outbound', content: review.response });
+
+  const confirmation = await f.pipeline.processMessage(7, 91, 'Todo ok');
+  assert.equal(confirmation.newState, 'confirmed');
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.orders[0].items[0].name, products[1].title);
+  assert.equal(f.calls.orders[0].totalPrice, 10392);
+});
+
 test('el color de una cotización anterior no pasa a otro formato ni a una sesión posterior', () => {
   const { chooseColors } = require('../src/services/egg-order-color');
   const products = [

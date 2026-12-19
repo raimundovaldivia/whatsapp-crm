@@ -81,7 +81,7 @@ function acknowledgedColor(history, formatKey, formats, message, now) {
       const age = new Date(now) - new Date(inbound.created_at);
       if (!(age >= 0 && age <= 2 * 60 * 60 * 1000)) return [];
     }
-    const quote = normalize(outbound.content).split(/[.\n¿?]/, 1)[0];
+    const quote = normalize(outbound.content).split(/[\n¿?]/, 1)[0];
     const [grade, units] = formatKey.toLowerCase().split('-');
     const formatsMentioned = new Set(quote.match(/\b(?:jumbo|xl|l|m|s|primera)\b/g));
     if (formatsMentioned.size !== 1 || (!formatsMentioned.has(grade) && !(grade === 'l' && formatsMentioned.has('primera')))
