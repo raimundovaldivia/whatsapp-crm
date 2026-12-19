@@ -24,6 +24,7 @@ const campaignCombos = require('./campaign-combos');
 const campaignShipping = require('./campaign-shipping');
 const keywordOffers = require('./instagram-keyword-offers');
 const campaignOffersStore = require('./campaign-offers-store');
+const holidayWhatsappOffer = require('./holiday-whatsapp-offer');
 const eggBoxTransition = require('./egg-box-transition');
 const { isFutureOrderIntent, isSoftFutureIntent, extractScheduledOrderData, formatDateEs } = require('./scheduled-orders');
 const inboundPolicy = require('./inbound-message-policy');
@@ -533,9 +534,11 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   let boxOffer = null;
   const boxCustomer = previousXlContext.enabled && (conversation.source_channel || 'whatsapp') === 'whatsapp';
   let promotionHistory = history;
+  let whatsappAttribution = null;
   if ((promotionsEnabled || boxCustomer) && db.getLatestWhatsappAttribution) {
     try {
       const ad = await db.getLatestWhatsappAttribution(orgId, conversationId);
+      whatsappAttribution = ad;
       if (boxCustomer) {
         const channel = boxCampaign.EVOLUTION_AD_IDS.includes(ad?.ad_id) && conversation.whatsapp_channel_id
           ? await db.getWhatsappChannel(orgId, conversation.whatsapp_channel_id) : null;
@@ -590,6 +593,12 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   // la oferta personal anterior si todavía está activa.
   // Oferta de campaña (texto libre): la última enviada y vigente reemplaza la oferta automática
   // y la promoción por historial mientras siga vigente.
+  if (promotionsEnabled && whatsappAttribution) {
+    await holidayWhatsappOffer.enroll(getPool(), {
+      orgId, conversationId, conversation, attribution: whatsappAttribution,
+      isDiezRios: previousXlContext.enabled, products, now: nowCl,
+    });
+  }
   const campaignOfferRows = promotionsEnabled
     ? await campaignOffersStore.activeForConversation(getPool(), orgId, conversationId).catch(() => [])
     : [];
