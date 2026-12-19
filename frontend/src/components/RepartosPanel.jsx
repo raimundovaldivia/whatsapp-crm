@@ -131,10 +131,11 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
       pts.forEach(({ point: p, coords: ll }) => {
         allLatLngs.push(ll);
         const label = p.label != null ? String(p.label) : '';
-        const pinColor = p.coverageStatus === 'outside' ? '#ef4444' : color;
+        const coverageColor = p.coverageStatus === 'outside' ? '#ef4444' : color;
+        const pinColor = p.delivered ? '#0f766e' : coverageColor;
         const icon = L.divIcon({
           className: '',
-          html: `<div style="background:${pinColor};color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)">${label || '●'}</div>`,
+          html: `<div style="background:${pinColor};color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:${p.delivered ? 16 : 12}px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)">${p.delivered ? '✓' : label || '●'}</div>`,
           iconSize: [26, 26], iconAnchor: [13, 13],
         });
         const popup = document.createElement('div');
@@ -143,7 +144,15 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
         const address = document.createElement('div');
         address.textContent = p.address || '';
         popup.append(name, address);
-        const marker = L.marker(ll, { icon }).addTo(layer).bindPopup(popup);
+        const markerOptions = { icon };
+        if (p.delivered) {
+          const status = document.createElement('div');
+          status.textContent = `Parada ${label} · Entregada`;
+          popup.append(status);
+          markerOptions.title = status.textContent;
+          markerOptions.zIndexOffset = -1000;
+        }
+        const marker = L.marker(ll, markerOptions).addTo(layer).bindPopup(popup);
         if (p.editKey) {
           const edit = document.createElement('button');
           edit.type = 'button';
@@ -2635,6 +2644,7 @@ function HistorialRepartos({ colors }) {
                           <RouteMap colors={colors} height={248}
                             points={routeStops.map((stop, index) => ({
                               lat: stop.lat, lng: stop.lng, label: index + 1, name: stop.customerName, address: stop.fullAddress,
+                              delivered: statuses[deliveryStopKey(stop)] === 'entregado',
                               coverageStatus: stop.coverage?.status,
                               editKey: reoptimizeBusy === null && editableStops.includes(stop) ? deliveryStopKey(stop) : undefined,
                             }))}
