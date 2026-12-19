@@ -83,7 +83,7 @@ test('una indicación nueva junto a la confirmación se revisa antes de crear el
   assert.equal(result.switchToHuman, undefined);
 });
 
-for (const message of ['Todo bien', 'Esta correcto', 'Sí correcto', 'Si correcto\nGracias',
+for (const message of ['Todo bien', 'Todo ok', 'Esta correcto', 'Sí correcto', 'Si correcto\nGracias',
   'Si es correcto', 'Sí, es correcto.', 'Sí es correcto\nGracias', 'Bu\nBueno', 'Bu\r\nBueno, gracias',
   'Sí, necesito me lo envíen\nPor favor', 'Está todo correcto', 'Dale perfecto']) {
   test(`confirmación habitual cierra el resumen enviado sin reinterpretarlo: ${message}`, async () => {
@@ -103,7 +103,7 @@ for (const message of ['Todo bien', 'Esta correcto', 'Sí correcto', 'Si correct
 }
 
 test('las nuevas afirmaciones no aceptan condiciones, preguntas ni cambios', () => {
-  for (const message of ['Todo bien pero cambia a dos', 'Está correcto?', 'Si correcto pero no lo envíes',
+  for (const message of ['Todo bien pero cambia a dos', 'Todo ok pero cambia a dos', '¿Todo ok?', 'Está correcto?', 'Si correcto pero no lo envíes',
     'Sí necesito que lo envíen mañana', 'Si esta dirección', 'Si necesito que llegue hoy',
     'Todo bien si llega mañana', 'Gracias', 'Por favor',
     '¿Sí es correcto?', 'Sí es correcto pero cambia la dirección',
