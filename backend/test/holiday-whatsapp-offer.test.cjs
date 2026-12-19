@@ -24,6 +24,13 @@ const context = {
 test('elige solo bandejas navideñas y exige atribución exacta de WhatsApp', () => {
   assert.deepEqual(holiday.discountFor(context).scope.product_ids, ['51', '52', '53']);
   assert.equal(holiday.discountFor(context).scope.discount_pct, 20);
+  for (const source_url of [
+    'https://instagram.com/p/DgEINepgqsx/',
+    'https://www.instagram.com/reel/DgJbm7lAJ05/?igsh=example',
+    'https://fb.me/8A19dQxuH',
+  ]) {
+    assert.ok(holiday.discountFor({ ...context, attribution: { message_id: 55, source_url, source_id: 'unrelated-post-id' } }));
+  }
   for (const id of ['120252587156500010', '120252587156520010', '120252587156530010']) {
     assert.ok(holiday.discountFor({ ...context, attribution: { message_id: 55, source_id: id } }));
   }
@@ -31,7 +38,8 @@ test('elige solo bandejas navideñas y exige atribución exacta de WhatsApp', ()
     { conversation: { source_channel: 'instagram' } },
     { isDiezRios: false },
     { attribution: { ...context.attribution, source_type: 'manual_recovery' } },
-    { attribution: { message_id: 55, adset_id: '120252587156490010' } },
+    { attribution: { message_id: 55, adset_id: '120252587156490010', source_url: 'https://fb.me/8A19dQxuH' } },
+    { attribution: { message_id: 55, source_url: 'https://fb.me/some-other-ad' } },
     { attribution: { ...context.attribution, message_id: null } },
     { now: new Date('2027-01-02T03:00:00Z') },
   ]) assert.equal(holiday.discountFor({ ...context, ...change }), null);
@@ -67,4 +75,20 @@ test('guarda una sola oferta por cotización y el pedido canjea el mismo descuen
   assert.deepEqual(items.map(item => item.price), [8000, 7000]);
   await store.redeemGroups(pool, 1, 10, 100, items);
   assert.equal((await store.activeForConversation(pool, 1, 10))[0].status, 'redeemed');
+});
+
+test('cotiza XL cafés como a Faviola con el precio rebajado y deja fuera las aceitunas', () => {
+  const products = [
+    { id: '1', title: 'Huevos XL cafés · Bandeja de 30', price: 12990 },
+    { id: '2', title: 'Aceitunas moradas · 500 g', price: 5000 },
+  ];
+  const attribution = { message_id: 55, source_url: 'https://fb.me/8A19dQxuH' };
+  const discount = holiday.discountFor({ ...context, attribution, products });
+  const promotion = offers.toPromotionContextMany([{ id: 88, status: 'sent', scope: discount.scope, expires_at: discount.expiresAt }], context.now);
+  assert.deepEqual(holiday.priceLines(products, promotion), ['Huevos XL cafés · Bandeja de 30: $10.392 por bandeja']);
+  const items = offers.applyCampaignDiscounts([
+    { product_id: '1', price: 12990, quantity: 1, matched: true },
+    { product_id: '2', price: 5000, quantity: 1, matched: true },
+  ], promotion.campaignDiscounts);
+  assert.equal(items.reduce((total, item) => total + item.price, 0), 15392);
 });
