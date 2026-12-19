@@ -83,7 +83,7 @@ test('una indicación nueva junto a la confirmación se revisa antes de crear el
   assert.equal(result.switchToHuman, undefined);
 });
 
-for (const message of ['Todo bien', 'Esta correcto', 'Sí correcto', 'Si correcto\nGracias',
+for (const message of ['Todo bien', 'Todo ok', 'Esta correcto', 'Sí correcto', 'Si correcto\nGracias',
   'Si es correcto', 'Sí, es correcto.', 'Sí es correcto\nGracias', 'Bu\nBueno', 'Bu\r\nBueno, gracias',
   'Sí, necesito me lo envíen\nPor favor', 'Está todo correcto', 'Dale perfecto']) {
   test(`confirmación habitual cierra el resumen enviado sin reinterpretarlo: ${message}`, async () => {
@@ -103,7 +103,7 @@ for (const message of ['Todo bien', 'Esta correcto', 'Sí correcto', 'Si correct
 }
 
 test('las nuevas afirmaciones no aceptan condiciones, preguntas ni cambios', () => {
-  for (const message of ['Todo bien pero cambia a dos', 'Está correcto?', 'Si correcto pero no lo envíes',
+  for (const message of ['Todo bien pero cambia a dos', 'Todo ok pero cambia a dos', '¿Todo ok?', 'Está correcto?', 'Si correcto pero no lo envíes',
     'Sí necesito que lo envíen mañana', 'Si esta dirección', 'Si necesito que llegue hoy',
     'Todo bien si llega mañana', 'Gracias', 'Por favor',
     '¿Sí es correcto?', 'Sí es correcto pero cambia la dirección',
@@ -847,6 +847,57 @@ test('confirmar un resumen guardado sigue comprobando el precio y el stock vigen
     const result = await f.pipeline.processMessage(7, 91, 'Sí, confirmo el pedido');
     assert.equal(f.calls.orders.length, 0);
     assert.notEqual(result.newState, 'confirmed');
+  }
+});
+
+test('WhatsApp conserva Mixta al acordar la entrega y crea un pedido con Todo ok', async () => {
+  const products = [
+    { id: 41, sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', price: 8000, stock: 10 },
+    { id: 42, sku: 'DR-EGG-V2-L-30-CAFE', title: 'Huevos L cafés · Bandeja de 30', price: 8000, stock: 10 },
+  ];
+  const initial = { ...draft(), delivery_date: null, items: [{ product_name: 'Bandeja de 30 huevos L', quantity: 1 }] };
+  const history = [
+    { direction: 'outbound', content: 'La bandeja L de 30 huevos quedó en $8.000. ¿Cuántas bandejas te preparo?' },
+    { direction: 'inbound', content: 'Mixta' },
+    { direction: 'outbound', content: 'Perfecto, 1 bandeja L mixta de 30 huevos a $8.000. ¿Te la pido para hoy?' },
+    { direction: 'inbound', content: 'Solo una, vivo sólo 😁' },
+    { direction: 'outbound', content: 'Con una andas bien. Te queda en $8.000. ¿Te la pido para hoy?' },
+  ];
+  const f = fixture({ history, products, draft: initial });
+  const now = '2026-12-19T12:53:00Z';
+  const review = await f.pipeline.processMessage(7, 91, 'Ok para hoy', null, { now });
+  assert.match(review.response, /1x Huevos L mixtos/);
+  assert.match(review.response, /Fecha solicitada: 2026-12-19/);
+  assert.match(review.response, /¿Todo correcto\?/);
+  assert.equal(f.calls.orders.length, 0);
+  history.push({ direction: 'outbound', content: review.response });
+
+  await f.pipeline.processMessage(7, 91, 'Todo ok', null, { now });
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.orders[0].items[0].name, products[0].title);
+  assert.equal(f.calls.orders[0].items[0].quantity, 1);
+  assert.equal(f.calls.orders[0].totalPrice, 8000);
+});
+
+test('el color de una cotización anterior no pasa a otro formato ni a una sesión posterior', () => {
+  const { chooseColors } = require('../src/services/egg-order-color');
+  const products = [
+    { id: 41, sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30' },
+    { id: 42, sku: 'DR-EGG-V2-L-30-CAFE', title: 'Huevos L cafés · Bandeja de 30' },
+  ];
+  for (const [createdAt, quote] of [
+    ['2026-12-18T12:52:00Z', 'Perfecto, 1 bandeja L mixta de 30 huevos.'],
+    ['2026-12-19T12:52:00Z', 'Perfecto, 1 bandeja XL mixta de 30 huevos.'],
+    ['2026-12-19T12:52:00Z', 'Perfecto, 1 bandeja L café de 30 huevos.'],
+  ]) {
+    const pending = { items: [{ product_name: 'Bandeja de 30 huevos L', quantity: 1 }] };
+    const history = [
+      { direction: 'inbound', content: 'Mixta', created_at: createdAt },
+      { direction: 'outbound', content: quote },
+    ];
+    assert.match(chooseColors({ products, previous: {}, draft: pending, message: 'Ok para hoy',
+      history, deliveryFollowup: true, now: '2026-12-19T12:53:00Z' }), /¿prefieres/);
+    assert.equal(pending._egg_color_choices, undefined);
   }
 });
 

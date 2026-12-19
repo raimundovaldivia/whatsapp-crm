@@ -3370,8 +3370,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     });
   }
 
+  const deliveryReply = String(userMessage).match(/^(.*?)\s*,?\s+(para\s+.+)$/iu);
+  const deliveryFollowup = orderInputPolicy.isStandaloneDeliveryPreference(userMessage)
+    || Boolean(deliveryReply && orderInputPolicy.isBareAffirmative(deliveryReply[1])
+      && orderInputPolicy.isStandaloneDeliveryPreference(deliveryReply[2]));
   const colorQuestion = eggOrderColor.chooseColors({
-    products, previous: orderDraft, draft: updatedDraft, message: userMessage,
+    products, previous: orderDraft, draft: updatedDraft, message: userMessage, history, deliveryFollowup, now: orderNow,
     affirmative: orderInputPolicy.isBareAffirmative(userMessage) || promotions.isBareAffirmative(userMessage) || orderInputPolicy.isApprovalFragment(userMessage),
   });
   if (colorQuestion) {

@@ -62,7 +62,38 @@ function isColorOnlyReply(message) {
   return /^(?:(?:en|las?|los|ambas|todos|solo|las dos)\s+)*(?:mixt[oa]s?(?:\s*[,(:-]?\s*(?:cafes? y blanc[oa]s?|blanc[oa]s? y cafes?)\)?)?|cafes?(?: y blanc[oa]s?)?|blanc[oa]s?(?: y cafes?)?)(?:[ ,]+(?:por favor|gracias))?[.!]?$/.test(text);
 }
 
-function chooseColors({ products, previous, draft, message, affirmative }) {
+// Recover a recent customer choice only when the next reply repeated the
+// same color for the same tray format before the order draft was complete.
+function acknowledgedColor(history, formatKey, formats, message, now) {
+  const turns = history.slice(-5);
+  if (turns.at(-1)?.direction === 'inbound' && turns.at(-1).content === message) turns.pop();
+  for (let index = turns.length - 2; index >= 0; index--) {
+    const inbound = turns[index];
+    const outbound = turns[index + 1];
+    if (inbound.direction !== 'inbound') continue;
+    if (!isColorOnlyReply(inbound.content)) {
+      const quantityReply = normalize(inbound.content).replace(/\p{Extended_Pictographic}|\uFE0F/gu, '').trim();
+      if (/^(?:solo )?(?:una|un|dos|tres|\d{1,2})(?: bandejas?)?(?:,\s*(?:gracias|vivo sol[oa]))?[.!]?$/.test(quantityReply)) continue;
+      return [];
+    }
+    if (outbound.direction !== 'outbound') return [];
+    if (inbound.created_at) {
+      const age = new Date(now) - new Date(inbound.created_at);
+      if (!(age >= 0 && age <= 2 * 60 * 60 * 1000)) return [];
+    }
+    const quote = normalize(outbound.content).split(/[.\n¿?]/, 1)[0];
+    const [grade, units] = formatKey.toLowerCase().split('-');
+    const formatsMentioned = new Set(quote.match(/\b(?:jumbo|xl|l|m|s|primera)\b/g));
+    if (formatsMentioned.size !== 1 || (!formatsMentioned.has(grade) && !(grade === 'l' && formatsMentioned.has('primera')))
+      || quote.match(/\b(?:20|30)\b/)?.[0] !== units || itemFormat({ product_name: quote }, formats) !== formatKey) return [];
+    const [choice] = requestedColors(colorReplyText(inbound.content));
+    const quotedColors = requestedColors(quote);
+    return quotedColors.length === 1 && quotedColors[0] === choice ? [choice] : [];
+  }
+  return [];
+}
+
+function chooseColors({ products, previous, draft, message, affirmative, history = [], deliveryFollowup = false, now }) {
   const formats = variants(products);
   if (!formats.size) return null;
   const text = colorReplyText(message);
@@ -109,6 +140,10 @@ function chooseColors({ products, previous, draft, message, affirmative }) {
     }));
     const remembered = previousColors.length === 1 && previousColors[0] ? previousColors : null;
     let selected = previous._egg_color_choices?.[key] || remembered;
+    if (!selected && !pending && groups.size === 1 && !requested.length && deliveryFollowup) {
+      const acknowledged = acknowledgedColor(history, key, formats, message, now);
+      if (acknowledged.length) selected = acknowledged;
+    }
     if (key === target) {
       if (requested[0] === 'split') selected = quantity === 2 && options.MIXTO && options.CAFE ? ['MIXTO', 'CAFE'] : null;
       else if (requested.length) selected = requested;
