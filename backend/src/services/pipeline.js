@@ -3380,7 +3380,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   }
 
   const deliveryReply = String(userMessage).match(/^(.*?)\s*,?\s+(para\s+.+)$/iu);
-  const deliveryFollowup = orderInputPolicy.isStandaloneDeliveryPreference(userMessage)
+  const addressReply = folded(userMessage).trim().replace(/[.!]+$/u, '');
+  const confirmsAddress = Boolean(updatedDraft.address && addressReply === folded(updatedDraft.address).trim().replace(/[.!]+$/u, ''));
+  const deliveryFollowup = confirmsAddress || orderInputPolicy.isStandaloneDeliveryPreference(userMessage)
     || Boolean(deliveryReply && orderInputPolicy.isBareAffirmative(deliveryReply[1])
       && orderInputPolicy.isStandaloneDeliveryPreference(deliveryReply[2]));
   const colorQuestion = eggOrderColor.chooseColors({
