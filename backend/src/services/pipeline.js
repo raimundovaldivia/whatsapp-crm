@@ -667,7 +667,16 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
     }
   }
   productosTexto = promotions.alignPromotedAvailability(productosTexto, promotionContext);
-  const promotionSection = promotions.promptSection(promotionContext);
+  const holidayPrices = promotionContext?.active && sentCampaignOffers.some(holidayWhatsappOffer.isOffer)
+    ? holidayWhatsappOffer.priceLines(products, {
+      specialPrices, customerPricing: xlContext, campaignDiscounts: promotionContext.campaignDiscounts || [],
+    })
+    : [];
+  const promotionSection = [promotions.promptSection(promotionContext), holidayPrices.length && [
+    'La oferta navideña para bandejas XL, L y M es válida hasta el 1 de enero inclusive.',
+    'Usa estos precios verificados si preguntan por una bandeja. Para varias unidades, cotiza con el precio que calcula el pedido.',
+    ...holidayPrices,
+  ].join('\n')].filter(Boolean).join('\n');
   const leadSection = personalOffer
     ? personalOffers.promptSection(personalOffer)
     : (xlContext.enabled && !promotionContext?.active ? xlPricing.prompt(xlContext, products, salesFunnel, lastPurchase) : '');
@@ -1618,6 +1627,21 @@ REGLAS ABSOLUTAS:
     return { response: `Sí, mándame tu dirección con comuna 😊 ¿Cuántas ${label} quieres a $${price.toLocaleString('es-CL')} cada una?`,
       agentType: 'sales', newState: 'interested' };
   }
+  if (holidayPrices.length && !activeOrder && !orderDraft?.items?.length) {
+    const question = folded(userMessage).trim();
+    const basicInfo = /^(?:[¡!¿?.,\s]*hola[¡!¿?.,\s]*)?(?:quiero|quisiera) mas informacion[!.?\s]*$/u.test(question);
+    const trayPrices = /\b(?:precios?|valor(?:es)?|cuanto)\b/u.test(question) &&
+      !/\b(?:cajas?|quesos?|aceitunas?|manjar|combos?|despacho|reparto|entrega)\b/u.test(question) &&
+      !promotions.isFuturePromotionQuestion(userMessage);
+    if (basicInfo || trayPrices) {
+      const nextState = 'interested';
+      await db.updatePipelineState(conversationId, nextState, { ...(orderDraft || {}), promotion: promotions.snapshot(promotionContext) });
+      const header = '🎄 Tenemos 20% de descuento navideño en bandejas XL, L y M hasta el 1 de enero inclusive.';
+      return { response: [header, ...(trayPrices ? holidayPrices : []), '¿Qué calibre, color y cuántas bandejas te gustaría llevar?'].join('\n'),
+        agentType: 'sales', newState: nextState };
+    }
+  }
+
   // Una consulta de precio no debe saltarse una oferta vigente y mostrar
   // primero importes normales. La promoción recibida por template o por el
   // anuncio es la fuente comercial prioritaria.
