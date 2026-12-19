@@ -1,19 +1,60 @@
 'use strict';
 
 const { holidayOffer, isHolidayTray } = require('./quantity-pricing');
+const pricing = require('./order-pricing');
 
 const AD_SET_ID = '120252587156480010';
+const CAMPAIGN_ID = '120252587156470010';
 // WhatsApp referrals can contain the ad ID without the ad set ID.
 const AD_IDS = new Set(['120252587156500010', '120252587156520010', '120252587156530010']);
+
+// Evolution also sends referrals that point to the creative instead of the ad.
+const SOURCE_LINKS = new Set([
+  'instagram.com/DgEINepgqsx',
+  'instagram.com/DgJbm7lAJ05',
+  'fb.me/8A19dQxuH',
+]);
+
+function creativeLink(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) return '';
+    const host = url.hostname.replace(/^www\./, '');
+    const path = url.pathname.replace(/\/$/, '');
+    if (host === 'instagram.com' && /^\/(?:p|reel)\/[\w-]+$/.test(path)) {
+      return host + '/' + path.split('/').at(-1);
+    }
+    return host + path;
+  } catch {
+    return '';
+  }
+}
+
+function isOffer(offer) {
+  return offer.scope?.meta_adset_id === AD_SET_ID;
+}
+
+function priceLines(products, options) {
+  const eligibleIds = new Set(options.campaignDiscounts.flatMap(rule => rule.productIds || []));
+  return products.filter(product => eligibleIds.has(String(product.id)) && isHolidayTray({
+    title: product.title, quantity: 1,
+  })).flatMap(product => {
+    const [item] = pricing.priceItems([{ product_name: product.title, quantity: 1 }], products, options).items;
+    return item?.matched && item.campaign_group_id != null && item.price > 0
+      ? [product.title + ': ' + pricing.fmt(item.price) + ' por bandeja'] : [];
+  });
+}
 
 function discountFor({ isDiezRios, conversation, attribution, products, now }) {
   const holiday = holidayOffer(isDiezRios, now);
   if (!holiday || (conversation.source_channel || 'whatsapp') !== 'whatsapp' ||
-      !attribution?.message_id || attribution.source_type === 'manual_recovery') return null;
+      !attribution?.message_id || attribution.source_type === 'manual_recovery' ||
+      (attribution.campaign_id && String(attribution.campaign_id) !== CAMPAIGN_ID)) return null;
 
   const matches = attribution.adset_id
     ? String(attribution.adset_id) === AD_SET_ID
-    : AD_IDS.has(String(attribution.ad_id || attribution.source_id));
+    : [attribution.ad_id, attribution.source_id].some(id => AD_IDS.has(String(id))) ||
+      SOURCE_LINKS.has(creativeLink(attribution.source_url));
   if (!matches) return null;
 
   const eligible = products.filter(product => product.id != null && product.is_business !== true &&
@@ -58,4 +99,4 @@ async function enroll(pool, { orgId, conversationId, now, ...context }) {
   }
 }
 
-module.exports = { enroll, discountFor };
+module.exports = { enroll, discountFor, isOffer, priceLines };
