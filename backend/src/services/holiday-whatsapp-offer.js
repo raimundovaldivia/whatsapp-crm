@@ -2,6 +2,7 @@
 
 const { holidayOffer, isHolidayTray } = require('./quantity-pricing');
 const pricing = require('./order-pricing');
+const { fold } = require('./product-identity');
 
 const AD_SET_ID = '120252587156480010';
 const CAMPAIGN_ID = '120252587156470010';
@@ -34,15 +35,61 @@ function isOffer(offer) {
   return offer.scope?.meta_adset_id === AD_SET_ID;
 }
 
-function priceLines(products, options) {
+function priceOptions(products, options) {
   const eligibleIds = new Set(options.campaignDiscounts.flatMap(rule => rule.productIds || []));
   return products.filter(product => eligibleIds.has(String(product.id)) && isHolidayTray({
     title: product.title, quantity: 1,
   })).flatMap(product => {
     const [item] = pricing.priceItems([{ product_name: product.title, quantity: 1 }], products, options).items;
     return item?.matched && item.campaign_group_id != null && item.price > 0
-      ? [product.title + ': ' + pricing.fmt(item.price) + ' por bandeja'] : [];
+      ? [{ title: product.title, price: item.price }] : [];
   });
+}
+
+const TRAY_GRADES = { m: 'MEDIANOS (M)', l: 'GRANDES (L)', xl: 'EXTRAGRANDES (XL)' };
+const COLOR_LABELS = { blancos: '⚪ Blancos', mixtos: '🟠 Mixtos', cafes: '🟤 Cafés' };
+
+function priceMenu(options, { productsTotal } = {}) {
+  const formats = new Map();
+  const otherLines = [];
+  for (const { title, price } of options) {
+    const name = fold(title);
+    const grade = name.match(/\b(m|l|xl)\b/)?.[1];
+    const units = name.match(/\bbandeja(?: de)? (\d+)\b|\b(\d+) huevos?\b/)?.slice(1).find(Boolean);
+    const color = name.match(/\b(blanc[oa]s?|mixt[oa]s?|cafes?)\b/)?.[1];
+    if (!grade || !units || !color) {
+      otherLines.push(`${title}: *${pricing.fmt(price)}*`);
+      continue;
+    }
+
+    const key = `${grade}-${units}`;
+    if (!formats.has(key)) formats.set(key, { grade, units: Number(units), colors: new Map() });
+    const colorKey = color.startsWith('cafe') ? 'cafes' : color.startsWith('mixt') ? 'mixtos' : 'blancos';
+    formats.get(key).colors.set(colorKey, price);
+  }
+
+  const grades = Object.keys(TRAY_GRADES);
+  const sections = [...formats.values()]
+    .sort((a, b) => grades.indexOf(a.grade) - grades.indexOf(b.grade) || a.units - b.units)
+    .map(({ grade, units, colors }) => {
+      const lines = [`🥚 *${TRAY_GRADES[grade]} · ${units} huevos*`];
+      for (const color of Object.keys(COLOR_LABELS)) {
+        if (!colors.has(color)) continue;
+        const price = colors.get(color);
+        if (color === 'mixtos' && colors.get('cafes') === price) continue;
+        const label = color === 'cafes' && colors.get('mixtos') === price ? '🟤 Cafés / Mixtos' : COLOR_LABELS[color];
+        lines.push(`${label}: *${pricing.fmt(price)}*`);
+      }
+      return lines.join('\n');
+    });
+
+  return [
+    '🎄 *NAVIDAD EN DIEZ RÍOS*\n🎁 *20% DE DESCUENTO*\nHasta el 1 de enero inclusive.',
+    ...sections,
+    otherLines.join('\n'),
+    productsTotal != null ? `Total de productos: *${pricing.fmt(productsTotal)}*` : '',
+    '¿Cuáles te gustaría llevar? 😊',
+  ].filter(Boolean).join('\n\n');
 }
 
 function discountFor({ isDiezRios, conversation, attribution, products, now }) {
@@ -99,4 +146,4 @@ async function enroll(pool, { orgId, conversationId, now, ...context }) {
   }
 }
 
-module.exports = { enroll, discountFor, isOffer, priceLines };
+module.exports = { enroll, discountFor, isOffer, priceOptions, priceMenu };

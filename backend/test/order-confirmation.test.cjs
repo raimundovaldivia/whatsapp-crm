@@ -321,6 +321,7 @@ function fixture(options = {}) {
       activeForConversation: async () => options.campaignOffers,
     } }),
     './order-pricing': require('../src/services/order-pricing'),
+    './egg-box-price-menu': require('../src/services/egg-box-price-menu'),
     './order-quote': require('../src/services/order-quote'),
     './promotion-context': require('../src/services/promotion-context'),
     './tray-menu-offer': require('../src/services/tray-menu-offer'),

@@ -25,6 +25,7 @@ const campaignShipping = require('./campaign-shipping');
 const keywordOffers = require('./instagram-keyword-offers');
 const campaignOffersStore = require('./campaign-offers-store');
 const holidayWhatsappOffer = require('./holiday-whatsapp-offer');
+const { boxPriceReply } = require('./egg-box-price-menu');
 const eggBoxTransition = require('./egg-box-transition');
 const { isFutureOrderIntent, isSoftFutureIntent, extractScheduledOrderData, formatDateEs } = require('./scheduled-orders');
 const inboundPolicy = require('./inbound-message-policy');
@@ -668,14 +669,14 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   }
   productosTexto = promotions.alignPromotedAvailability(productosTexto, promotionContext);
   const holidayPrices = promotionContext?.active && sentCampaignOffers.some(holidayWhatsappOffer.isOffer)
-    ? holidayWhatsappOffer.priceLines(products, {
+    ? holidayWhatsappOffer.priceOptions(products, {
       specialPrices, customerPricing: xlContext, campaignDiscounts: promotionContext.campaignDiscounts || [],
     })
     : [];
   const promotionSection = [promotions.promptSection(promotionContext), holidayPrices.length && [
     'La oferta navideña para bandejas XL, L y M es válida hasta el 1 de enero inclusive.',
     'Usa estos precios verificados si preguntan por una bandeja. Para varias unidades, cotiza con el precio que calcula el pedido.',
-    ...holidayPrices,
+    ...holidayPrices.map(({ title, price }) => `${title}: ${pricing.fmt(price)} por bandeja`),
   ].join('\n')].filter(Boolean).join('\n');
   const leadSection = personalOffer
     ? personalOffers.promptSection(personalOffer)
@@ -1587,6 +1588,21 @@ REGLAS ABSOLUTAS:
     }
     return { response: keywordOffers.reply(triggeredKeyword, salesOpen), agentType: 'sales', newState: nextState };
   }
+  if ((conversation.source_channel || 'whatsapp') === 'whatsapp' && !activeOrder && !orderDraft?.items?.length
+      && previousXlContext.enabled && /\bcajas?\b/iu.test(userMessage)
+      && /\b(?:precios?|valor(?:es)?|cu[aá]nto|cuestan?|cotiz\w*|descuento)\b/iu.test(userMessage)
+      && !eggBoxTransition.isLegacyRequest(userMessage) && !promotions.isFuturePromotionQuestion(userMessage)) {
+    const boxQuote = boxPriceReply(userMessage, products, {
+      specialPrices,
+      customerPricing: xlContext,
+      campaignDiscounts: promotionContext?.active ? promotionContext.campaignDiscounts : [],
+      categoryDiscounts: promotionContext?.active ? promotionContext.categoryDiscounts : [],
+    }, { specialPrices: baseSpecialPrices }, holidayPrices);
+    if (boxQuote) {
+      await db.updatePipelineState(conversationId, 'interested', orderDraft);
+      return { response: await completeQuote(boxQuote, 'producto'), agentType: 'sales', newState: 'interested' };
+    }
+  }
   if (adOpening || adPriceReply) {
     await db.updatePipelineState(conversationId, 'interested', orderDraft);
     const delivery = boxAdDeliveryGreeting(deliverySchedule, deliveryZone, cutoffTime, nowCl, closingPolicy);
@@ -1637,8 +1653,10 @@ REGLAS ABSOLUTAS:
       const nextState = 'interested';
       await db.updatePipelineState(conversationId, nextState, { ...(orderDraft || {}), promotion: promotions.snapshot(promotionContext) });
       const header = '🎄 Tenemos 20% de descuento navideño en bandejas XL, L y M hasta el 1 de enero inclusive.';
-      return { response: [header, ...(trayPrices ? holidayPrices : []), '¿Qué calibre, color y cuántas bandejas te gustaría llevar?'].join('\n'),
-        agentType: 'sales', newState: nextState };
+      const response = trayPrices
+        ? holidayWhatsappOffer.priceMenu(holidayPrices)
+        : header + '\n¿Qué calibre, color y cuántas bandejas te gustaría llevar?';
+      return { response, agentType: 'sales', newState: nextState };
     }
   }
 
