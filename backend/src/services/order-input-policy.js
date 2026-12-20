@@ -121,7 +121,14 @@ function isStandaloneDeliveryPreference(value) {
   return /^(?:para )?(?:hoy|manana)(?: (?:en la |por la )?(?:manana|tarde|noche))?(?: (?:tipo|a las|como a las) (?:[01]?\d|2[0-3])(?::[0-5]\d)?(?:\s*(?:am|pm|h|horas))?)?[.!]?$/u.test(normalize(value));
 }
 
+function isExplicitPriceRequest(value = '') {
+  const text = normalize(value).replace(/[¿?¡!.,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^(?:por favor )?cantidad de huevos y (?:el )?(?:valor|precio) de (?:la|las) bandejas?(?: por favor)?$/u.test(text)
+    || /^(?:me gustaria|quisiera|quiero) saber (?:el )?(?:valor|precio)(?: de (?:la|las) bandejas?)?(?: por favor)?$/u.test(text);
+}
+
 function isCheckoutPriceQuestion(value = '') {
+  if (isExplicitPriceRequest(value)) return true;
   const text = normalize(value).replace(/[¿?¡!.,;:]+/g, ' ').replace(/\s+/g, ' ').trim();
   return /^(?:(?:y )?(?:en )?cuanto (?:saldria|sale|cuesta|queda|seria)(?: (?:en )?total)?|(?:y )?(?:el )?(?:precio?|total) (?:varia|cambia)(?: si (?:son|llevo|compro) (?:\d+|una|dos|tres|cuatro)(?: bandejas?)?)?|(?:y )?cuanto (?:sale[n]?|cuesta[n]?) (?:las |los )?(?:\d+|una|dos|tres|cuatro)(?: bandejas?)?|(?:y )?(?:hay|hacen|tiene) descuento por (?:llevar )?(?:\d+|una|dos|tres|cuatro)(?: bandejas?)?)$/u.test(text);
 }
@@ -193,6 +200,7 @@ module.exports = {
   isPickupRequest,
   requestsDispatchInstead,
   isCheckoutPriceQuestion,
+  isExplicitPriceRequest,
   isStandaloneDeliveryPreference,
   isRepeatedSummaryComplaint,
   unexpectedItemsFromBareAffirmative,
