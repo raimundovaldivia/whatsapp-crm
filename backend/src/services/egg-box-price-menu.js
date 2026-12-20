@@ -26,7 +26,7 @@ function matches(format, text) {
     && (!colors.length || colors.some(color => format.color?.startsWith(color)));
 }
 
-function boxMenu(text, products, pricingOptions, basePricingOptions) {
+function boxMenu(text, products, pricingOptions, basePricingOptions, holidayBoxOfferIds) {
   const groups = new Map();
   let unitPrice;
   for (const product of products) {
@@ -41,9 +41,11 @@ function boxMenu(text, products, pricingOptions, basePricingOptions) {
     unitPrice = quote.total;
     const regular = pricing.priceItems([input], products, basePricingOptions).total;
     const label = format.grade ? [GRADES[format.grade], COLORS[format.color]].filter(Boolean).join(' ') : product.title;
+    const holidayLabel = holidayBoxOfferIds.has(String(quote.items[0].campaign_group_id))
+      ? ` · ${holiday.BOX_DISCOUNT_PCT}% navideño` : '';
     const saving = regular > quote.total ? ` · Ahorras ${pricing.fmt(regular - quote.total)}` : '';
     if (!groups.has(format.units)) groups.set(format.units, []);
-    groups.get(format.units).push(`• ${label}: *${pricing.fmt(quote.total)}*${saving}`);
+    groups.get(format.units).push(`• ${label}: *${pricing.fmt(quote.total)}*${holidayLabel}${saving}`);
   }
   if (!groups.size) return null;
   const sections = [...groups].sort(([a], [b]) => a - b).map(([units, lines]) =>
@@ -52,7 +54,7 @@ function boxMenu(text, products, pricingOptions, basePricingOptions) {
   return { sections: ['🥚 *CAJAS DE HUEVOS DIEZ RÍOS*', ...sections].join('\n\n'), singleOption, unitPrice };
 }
 
-function boxPriceReply(message, products, pricingOptions, basePricingOptions, holidayPrices) {
+function boxPriceReply(message, products, pricingOptions, basePricingOptions, holidayPrices, holidayBoxOfferIds = new Set()) {
   const text = fold(message);
   if (!/\bcajas?\b/u.test(text) || !/\b(?:precios?|valor(?:es)?|cuanto|cuestan?|cotiz\w*|descuento)\b/u.test(text)
       || /\b(?:ques\w*|aceitunas?|manjar|factura|por mayor|mayorista)\b/u.test(text)
@@ -62,7 +64,7 @@ function boxPriceReply(message, products, pricingOptions, basePricingOptions, ho
   if (mixed && !holidayPrices.length) return null;
   const parts = text.split(/\by\b/u);
   const boxText = mixed ? parts.find(part => /\bcajas?\b/u.test(part) && !/\bbandejas?\b/u.test(part)) || '' : text;
-  const menu = boxMenu(boxText, products, pricingOptions, basePricingOptions);
+  const menu = boxMenu(boxText, products, pricingOptions, basePricingOptions, holidayBoxOfferIds);
   if (!menu) return null;
   if (mixed) {
     const trayText = parts.find(part => /\bbandejas?\b/u.test(part) && !/\bcajas?\b/u.test(part)) || '';

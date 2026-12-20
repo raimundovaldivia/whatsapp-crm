@@ -6,6 +6,7 @@ const { fold } = require('./product-identity');
 
 const AD_SET_ID = '120252587156480010';
 const CAMPAIGN_ID = '120252587156470010';
+const BOX_DISCOUNT_PCT = 10;
 // WhatsApp referrals can contain the ad ID without the ad set ID.
 const AD_IDS = new Set(['120252587156500010', '120252587156520010', '120252587156530010']);
 
@@ -33,6 +34,10 @@ function creativeLink(value) {
 
 function isOffer(offer) {
   return offer.scope?.meta_adset_id === AD_SET_ID;
+}
+
+function isBoxOffer(offer) {
+  return isOffer(offer) && offer.scope.holiday_format === 'boxes';
 }
 
 function priceOptions(products, options) {
@@ -92,32 +97,42 @@ function priceMenu(options, { productsTotal } = {}) {
   ].filter(Boolean).join('\n\n');
 }
 
-function discountFor({ isDiezRios, conversation, attribution, products, now }) {
+function isHolidayBox(product) {
+  const title = fold(product.title);
+  if (/\b(?:bandejas?|combo|pack|promo|promocion|regalo)\b/u.test(title) || !/\bhuevos?\b/u.test(title)) return false;
+  const units = Number(title.match(/\bcaja(?: (?:m|l|xl|jumbo|de)){0,2} (\d{2,3})\b/u)?.[1]
+    || title.match(/\b(\d{3}) huevos?\b/u)?.[1]);
+  return units >= 100 && !(units === 100 && /\b(?:xl|jumbo)\b/u.test(title));
+}
+
+function discountsFor({ isDiezRios, conversation, attribution, products, now }) {
   const holiday = holidayOffer(isDiezRios, now);
   if (!holiday || (conversation.source_channel || 'whatsapp') !== 'whatsapp' ||
       !attribution?.message_id || attribution.source_type === 'manual_recovery' ||
-      (attribution.campaign_id && String(attribution.campaign_id) !== CAMPAIGN_ID)) return null;
+      (attribution.campaign_id && String(attribution.campaign_id) !== CAMPAIGN_ID)) return [];
 
   const matches = attribution.adset_id
     ? String(attribution.adset_id) === AD_SET_ID
     : [attribution.ad_id, attribution.source_id].some(id => AD_IDS.has(String(id))) ||
       SOURCE_LINKS.has(creativeLink(attribution.source_url));
-  if (!matches) return null;
+  if (!matches) return [];
 
-  const eligible = products.filter(product => product.id != null && product.is_business !== true &&
-    product.active !== false && isHolidayTray({ title: product.title, quantity: 1 }));
-  const productIds = [...new Set(eligible.map(product => String(product.id)))];
-  if (!productIds.length) return null;
-
-  return {
-    expiresAt: holiday.endsAt,
-    scope: { discount_pct: holiday.percent, discount_target: 'selected', product_ids: productIds, meta_adset_id: AD_SET_ID },
-  };
+  const eligible = products.filter(product => product.id != null && product.is_business !== true && product.active !== false);
+  return [
+    { format: 'trays', percent: holiday.percent, products: eligible.filter(product => isHolidayTray({ title: product.title, quantity: 1 })) },
+    { format: 'boxes', percent: BOX_DISCOUNT_PCT, products: eligible.filter(isHolidayBox) },
+  ].flatMap(({ format, percent, products }) => {
+    const productIds = [...new Set(products.map(product => String(product.id)))];
+    return productIds.length ? [{
+      expiresAt: holiday.endsAt,
+      scope: { discount_pct: percent, discount_target: 'selected', product_ids: productIds, meta_adset_id: AD_SET_ID, holiday_format: format },
+    }] : [];
+  });
 }
 
 async function enroll(pool, { orgId, conversationId, now, ...context }) {
-  const discount = discountFor({ ...context, now });
-  if (!discount) return;
+  const discounts = discountsFor({ ...context, now });
+  if (!discounts.length) return;
 
   // Serialize grants for the same chat. The existing order transaction then
   // validates and redeems the saved offer just as it does for other campaigns.
@@ -127,15 +142,16 @@ async function enroll(pool, { orgId, conversationId, now, ...context }) {
     const { rows } = await client.query(
       'SELECT id FROM conversations WHERE id = $1 AND organization_id = $2 FOR UPDATE', [conversationId, orgId],
     );
-    if (rows.length) {
+    for (const discount of rows.length ? discounts : []) {
       await client.query(`INSERT INTO campaign_offers
         (organization_id, conversation_id, product_id, offer_price, scope, expires_at, status, sent_at)
         SELECT $1, $2, $3, 0, $4::jsonb, $5::timestamptz, 'sent', $6::timestamptz
           WHERE $5::timestamptz > clock_timestamp() AND NOT EXISTS (
             SELECT 1 FROM campaign_offers WHERE organization_id = $1 AND conversation_id = $2
               AND scope->>'meta_adset_id' = $7 AND status = 'sent' AND expires_at > clock_timestamp()
+              AND COALESCE(scope->>'holiday_format', 'trays') = $8
           )`, [orgId, conversationId, discount.scope.product_ids[0], JSON.stringify(discount.scope),
-        discount.expiresAt, now.toISOString(), AD_SET_ID]);
+        discount.expiresAt, now.toISOString(), AD_SET_ID, discount.scope.holiday_format]);
     }
     await client.query('COMMIT');
   } catch (error) {
@@ -146,4 +162,4 @@ async function enroll(pool, { orgId, conversationId, now, ...context }) {
   }
 }
 
-module.exports = { enroll, discountFor, isOffer, priceOptions, priceMenu };
+module.exports = { enroll, discountsFor, isOffer, isBoxOffer, BOX_DISCOUNT_PCT, priceOptions, priceMenu };
