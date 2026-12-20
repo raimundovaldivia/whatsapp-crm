@@ -1588,7 +1588,9 @@ REGLAS ABSOLUTAS:
     }
     return { response: keywordOffers.reply(triggeredKeyword, salesOpen), agentType: 'sales', newState: nextState };
   }
-  if (!activeOrder && !orderDraft?.items?.length && previousXlContext.enabled
+  if ((conversation.source_channel || 'whatsapp') === 'whatsapp' && !activeOrder && !orderDraft?.items?.length
+      && previousXlContext.enabled && /\bcajas?\b/iu.test(userMessage)
+      && /\b(?:precios?|valor(?:es)?|cu[aá]nto|cuestan?|cotiz\w*|descuento)\b/iu.test(userMessage)
       && !eggBoxTransition.isLegacyRequest(userMessage) && !promotions.isFuturePromotionQuestion(userMessage)) {
     const boxQuote = boxPriceReply(userMessage, products, {
       specialPrices,
