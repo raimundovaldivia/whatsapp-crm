@@ -673,7 +673,10 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
       specialPrices, customerPricing: xlContext, campaignDiscounts: promotionContext.campaignDiscounts || [],
     })
     : [];
-  const promotionSection = [promotions.promptSection(promotionContext), holidayPrices.length && [
+  const holidayBoxOfferIds = new Set(sentCampaignOffers.filter(holidayWhatsappOffer.isBoxOffer).map(offer => String(offer.id)));
+  const promotionSection = [promotions.promptSection(promotionContext),
+    holidayBoxOfferIds.size && `Las cajas elegibles tienen ${holidayWhatsappOffer.BOX_DISCOUNT_PCT}% navideño hasta el 1 de enero inclusive. Usa los precios que calcula el pedido.`,
+    holidayPrices.length && [
     'La oferta navideña para bandejas XL, L y M es válida hasta el 1 de enero inclusive.',
     'Usa estos precios verificados si preguntan por una bandeja. Para varias unidades, cotiza con el precio que calcula el pedido.',
     ...holidayPrices.map(({ title, price }) => `${title}: ${pricing.fmt(price)} por bandeja`),
@@ -1597,7 +1600,7 @@ REGLAS ABSOLUTAS:
       customerPricing: xlContext,
       campaignDiscounts: promotionContext?.active ? promotionContext.campaignDiscounts : [],
       categoryDiscounts: promotionContext?.active ? promotionContext.categoryDiscounts : [],
-    }, { specialPrices: baseSpecialPrices }, holidayPrices);
+    }, { specialPrices: baseSpecialPrices }, holidayPrices, holidayBoxOfferIds);
     if (boxQuote) {
       await db.updatePipelineState(conversationId, 'interested', orderDraft);
       return { response: await completeQuote(boxQuote, 'producto'), agentType: 'sales', newState: 'interested' };
@@ -1643,19 +1646,25 @@ REGLAS ABSOLUTAS:
     return { response: `Sí, mándame tu dirección con comuna 😊 ¿Cuántas ${label} quieres a $${price.toLocaleString('es-CL')} cada una?`,
       agentType: 'sales', newState: 'interested' };
   }
-  if (holidayPrices.length && !activeOrder && !orderDraft?.items?.length) {
+  if ((holidayPrices.length || holidayBoxOfferIds.size) && !activeOrder && !orderDraft?.items?.length) {
     const question = folded(userMessage).trim();
     const basicInfo = /^(?:[¡!¿?.,\s]*hola[¡!¿?.,\s]*)?(?:quiero|quisiera) mas informacion[!.?\s]*$/u.test(question);
-    const trayPrices = /\b(?:precios?|valor(?:es)?|cuanto)\b/u.test(question) &&
+    const trayPrices = holidayPrices.length && /\b(?:precios?|valor(?:es)?|cuanto)\b/u.test(question) &&
       !/\b(?:cajas?|quesos?|aceitunas?|manjar|combos?|despacho|reparto|entrega)\b/u.test(question) &&
       !promotions.isFuturePromotionQuestion(userMessage);
     if (basicInfo || trayPrices) {
       const nextState = 'interested';
       await db.updatePipelineState(conversationId, nextState, { ...(orderDraft || {}), promotion: promotions.snapshot(promotionContext) });
-      const header = '🎄 Tenemos 20% de descuento navideño en bandejas XL, L y M hasta el 1 de enero inclusive.';
+      const benefits = [
+        holidayPrices.length && '20% en bandejas XL, L y M',
+        holidayBoxOfferIds.size && `${holidayWhatsappOffer.BOX_DISCOUNT_PCT}% en cajas de huevos`,
+      ].filter(Boolean).join(' y ');
+      const nextQuestion = holidayBoxOfferIds.size
+        ? '¿Qué formato te gustaría llevar?'
+        : '¿Qué calibre, color y cuántas bandejas te gustaría llevar?';
       const response = trayPrices
         ? holidayWhatsappOffer.priceMenu(holidayPrices)
-        : header + '\n¿Qué calibre, color y cuántas bandejas te gustaría llevar?';
+        : `🎄 Tenemos ${benefits} hasta el 1 de enero inclusive.\n${nextQuestion}`;
       return { response, agentType: 'sales', newState: nextState };
     }
   }
