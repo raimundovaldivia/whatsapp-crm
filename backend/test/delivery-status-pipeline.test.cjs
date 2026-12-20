@@ -91,6 +91,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
     },
     './shopify-api': { formatProductsForAI: () => '' },
     './order-pricing': require('../src/services/order-pricing'),
+    './egg-box-price-menu': require('../src/services/egg-box-price-menu'),
     './order-quote': require('../src/services/order-quote'),
     './promotion-context': options.campaignOffers ? require('../src/services/promotion-context') : {
       fromHistory: () => null,
@@ -101,6 +102,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
       isBareAffirmative: require('../src/services/promotion-context').isBareAffirmative,
       selectedFreeGift: () => null,
       appliesToDelivery: () => false,
+      isFuturePromotionQuestion: require('../src/services/promotion-context').isFuturePromotionQuestion,
     },
     './campaign-offers-store': { activeForConversation: async () => options.campaignOffers || [], redeem: async () => null },
     './campaign-offers': require('../src/services/campaign-offers'),
