@@ -100,3 +100,25 @@ test('reconoce intención mayorista y evita falsos positivos pequeños', () => {
     assert.equal(policy.isWholesaleInquiry(text), false, text);
   }
 });
+
+test('reconoce consultas de precio formuladas como una petición en ambos flujos', () => {
+  const { isCurrentPriceQuestion } = require('../src/services/promotion-context');
+  for (const message of [
+    'Por favor cantidad de huevos y valor de la bandeja',
+    'Me gustaría saber el valor',
+    '¡Por favor, cantidad de huevos y el precio de la bandeja!',
+    'Quisiera saber el precio de las bandejas, por favor.',
+  ]) {
+    assert.equal(policy.isCheckoutPriceQuestion(message), true, message);
+    assert.equal(isCurrentPriceQuestion(message), true, message);
+  }
+  for (const message of [
+    'Por favor cantidad de huevos',
+    'Me gustaría saber el horario de reparto',
+    'Me gustaría saber el valor que transferí',
+    'El valor de la bandeja ya lo sé',
+  ]) {
+    assert.equal(policy.isCheckoutPriceQuestion(message), false, message);
+    assert.equal(isCurrentPriceQuestion(message), false, message);
+  }
+});
