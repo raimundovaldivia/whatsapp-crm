@@ -3,6 +3,7 @@
  * comerciales estructuradas. Así el precio no queda a interpretación del LLM.
  */
 const pricing = require('./order-pricing');
+const { isExplicitPriceRequest } = require('./order-input-policy');
 const keywordOffers = require('./instagram-keyword-offers');
 
 const TZ = 'America/Santiago';
@@ -860,6 +861,7 @@ function choiceReply(promotion) {
 function isCurrentPriceQuestion(message) {
   const text = String(message || '');
   if (isFuturePromotionQuestion(text)) return false;
+  if (isExplicitPriceRequest(text)) return true;
   return /(?:cu[aá]nto\s+(?:cuestan?|valen?)|qu[eé]\s+precios?|precio\s+de|tienen\s+(?:alguna\s+)?promo|promociones?\s+(?:de|en|para))/iu.test(text);
 }
 
