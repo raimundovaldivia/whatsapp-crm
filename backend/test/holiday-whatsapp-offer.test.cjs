@@ -16,23 +16,30 @@ const context = {
     { id: 52, title: 'Huevos L mixtos · Bandeja de 30' },
     { id: 53, title: 'Huevos M cafés · Bandeja de 30' },
     { id: 54, title: 'Huevos Jumbo blancos · Bandeja de 20' },
-    { id: 55, title: 'Huevos XL cafés · Caja de 180' },
+    { id: 55, title: 'Huevos XL cafés · Caja de 120' },
+    { id: 57, title: 'Huevos L cafés · Caja de 180' },
+    { id: 58, title: 'Huevos Jumbo cafés · Caja de 100' },
+    { id: 59, title: 'Huevos XL cafés · Caja de 180', is_business: true },
+    { id: 60, title: 'Huevos XL cafés · Caja de 180', active: false },
     { id: 56, title: 'Queso fresco' },
   ],
 };
 
-test('elige solo bandejas navideñas y exige atribución exacta de WhatsApp', () => {
-  assert.deepEqual(holiday.discountFor(context).scope.product_ids, ['51', '52', '53']);
-  assert.equal(holiday.discountFor(context).scope.discount_pct, 20);
+test('separa bandejas y cajas navideñas y exige atribución exacta de WhatsApp', () => {
+  const [trays, boxes] = holiday.discountsFor(context);
+  assert.deepEqual(trays.scope.product_ids, ['51', '52', '53']);
+  assert.equal(trays.scope.discount_pct, 20);
+  assert.deepEqual(boxes.scope.product_ids, ['55', '57']);
+  assert.equal(boxes.scope.discount_pct, 10);
   for (const source_url of [
     'https://instagram.com/p/DgEINepgqsx/',
     'https://www.instagram.com/reel/DgJbm7lAJ05/?igsh=example',
     'https://fb.me/8A19dQxuH',
   ]) {
-    assert.ok(holiday.discountFor({ ...context, attribution: { message_id: 55, source_url, source_id: 'unrelated-post-id' } }));
+    assert.ok(holiday.discountsFor({ ...context, attribution: { message_id: 55, source_url, source_id: 'unrelated-post-id' } }).length);
   }
   for (const id of ['120252587156500010', '120252587156520010', '120252587156530010']) {
-    assert.ok(holiday.discountFor({ ...context, attribution: { message_id: 55, source_id: id } }));
+    assert.ok(holiday.discountsFor({ ...context, attribution: { message_id: 55, source_id: id } }).length);
   }
   for (const change of [
     { conversation: { source_channel: 'instagram' } },
@@ -42,11 +49,11 @@ test('elige solo bandejas navideñas y exige atribución exacta de WhatsApp', ()
     { attribution: { message_id: 55, source_url: 'https://fb.me/some-other-ad' } },
     { attribution: { ...context.attribution, message_id: null } },
     { now: new Date('2027-01-02T03:00:00Z') },
-  ]) assert.equal(holiday.discountFor({ ...context, ...change }), null);
-  assert.ok(holiday.discountFor({ ...context, now: new Date('2027-01-02T02:59:59Z') }));
+  ]) assert.deepEqual(holiday.discountsFor({ ...context, ...change }), []);
+  assert.ok(holiday.discountsFor({ ...context, now: new Date('2027-01-02T02:59:59Z') }).length);
 });
 
-test('guarda una sola oferta por cotización y el pedido canjea el mismo descuento', async t => {
+test('agrega cajas a los chats con la oferta anterior y el pedido canjea ambos descuentos', async t => {
   const engine = new PGlite();
   t.after(() => engine.close());
   await engine.exec(`
@@ -62,19 +69,26 @@ test('guarda una sola oferta por cotización y el pedido canjea el mismo descuen
   await engine.exec(fs.readFileSync(path.join(__dirname, '../src/db/campaign-offers.sql'), 'utf8'));
   const query = (sql, args) => engine.query(sql.replaceAll('clock_timestamp()', "'2026-12-19T13:00:00Z'::timestamptz"), args);
   const pool = { query, connect: async () => ({ query, release() {} }) };
+  const [original] = holiday.discountsFor(context);
+  const { holiday_format: _format, ...legacyScope } = original.scope;
+  await query(`INSERT INTO campaign_offers (organization_id, conversation_id, product_id, offer_price, scope, expires_at, status, sent_at)
+    VALUES (1, 10, 51, 0, $1::jsonb, $2, 'sent', $3)`, [JSON.stringify(legacyScope), original.expiresAt, context.now.toISOString()]);
   await holiday.enroll(pool, context);
   await holiday.enroll(pool, context);
   const rows = await store.activeForConversation(pool, 1, 10);
-  assert.equal(rows.length, 1);
-  assert.equal(new Date(rows[0].expires_at).toISOString(), '2027-01-02T03:00:00.000Z');
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every(row => new Date(row.expires_at).toISOString() === '2027-01-02T03:00:00.000Z'));
   const promotion = offers.toPromotionContextMany(rows, context.now);
-  const items = offers.applyCampaignDiscounts([
-    { product_id: 51, price: 10000, quantity: 2, matched: true },
-    { product_id: 56, price: 7000, quantity: 1, matched: true },
-  ], promotion.campaignDiscounts);
-  assert.deepEqual(items.map(item => item.price), [8000, 7000]);
-  await store.redeemGroups(pool, 1, 10, 100, items);
-  assert.equal((await store.activeForConversation(pool, 1, 10))[0].status, 'redeemed');
+  assert.deepEqual(promotion.campaignDiscounts.map(rule => rule.pct).sort(), [10, 20]);
+  const products = context.products.map(product => ({ ...product, price: { 51: 10000, 55: 50000, 56: 7000 }[product.id] || 50000 }));
+  const inputs = [51, 55, 56].map(id => ({
+    product_id: String(id), product_name: products.find(product => product.id === id).title, quantity: id === 56 ? 1 : 2,
+  }));
+  const quote = require('../src/services/order-pricing').priceItems(inputs, products, promotion);
+  assert.deepEqual(quote.items.map(item => item.price), [8000, 45000, 7000]);
+  assert.equal(quote.total, 113000);
+  await store.redeemGroups(pool, 1, 10, 100, quote.items);
+  assert.ok((await store.activeForConversation(pool, 1, 10)).every(row => row.status === 'redeemed'));
 });
 
 test('cotiza XL cafés como a Faviola con el precio rebajado y deja fuera las aceitunas', () => {
@@ -83,7 +97,7 @@ test('cotiza XL cafés como a Faviola con el precio rebajado y deja fuera las ac
     { id: '2', title: 'Aceitunas moradas · 500 g', price: 5000 },
   ];
   const attribution = { message_id: 55, source_url: 'https://fb.me/8A19dQxuH' };
-  const discount = holiday.discountFor({ ...context, attribution, products });
+  const [discount] = holiday.discountsFor({ ...context, attribution, products });
   const promotion = offers.toPromotionContextMany([{ id: 88, status: 'sent', scope: discount.scope, expires_at: discount.expiresAt }], context.now);
   assert.deepEqual(holiday.priceOptions(products, promotion), [{ title: 'Huevos XL cafés · Bandeja de 30', price: 10392 }]);
   const items = offers.applyCampaignDiscounts([
@@ -102,7 +116,7 @@ test('muestra el menú de WhatsApp por calibre y formato con precios vigentes', 
   ].reverse().map(([label, units, price], index) => ({
     id: String(index + 1), title: `Huevos ${label} · Bandeja de ${units}`, price,
   }));
-  const discount = holiday.discountFor({ ...context, products });
+  const [discount] = holiday.discountsFor({ ...context, products });
   const promotion = offers.toPromotionContextMany([
     { id: 88, status: 'sent', scope: discount.scope, expires_at: discount.expiresAt },
   ], context.now);
@@ -169,4 +183,9 @@ test('la cotización mixta solo anuncia la oferta en el producto que corresponde
   const boxDiscount = { campaignDiscounts: [{ id: 101, pct: 20, productIds: ['61'] }] };
   const special = boxPriceReply('Precios de la caja de 120', products, boxDiscount, {}, []);
   assert.match(special, /\*\$40\.000\* · Ahorras \$10\.000/u);
+
+  const discounts = { campaignDiscounts: [...discount.campaignDiscounts, { id: 102, pct: 10, productIds: ['61'] }] };
+  const holidayQuote = boxPriceReply(message, products, discounts, {}, holidayPrices, new Set(['102']));
+  assert.match(holidayQuote, /\*\$45\.000\* · 10% navideño · Ahorras \$5\.000/u);
+  assert.match(holidayQuote, /Total de productos: \*\$54\.592\*/u);
 });
