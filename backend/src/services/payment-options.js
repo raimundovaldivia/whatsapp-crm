@@ -1,5 +1,5 @@
 const db = require('../db/database');
-const collection = require('./payment-collection');
+const { getTransferDetails } = require('./transfer-details');
 
 function clean(value) {
   return String(value || '').replace(/\r\n/g, '\n').trim();
@@ -17,21 +17,18 @@ function composePaymentOptions({ paymentMethods = '', paymentInfo = '', bankDeta
 }
 
 async function buildPaymentOptionsMessage(orgId, { transferOnly = false } = {}) {
-  const [paymentInfo, deliveryRaw, chargeSettings] = await Promise.all([
-    db.getSetting(orgId, 'payment_info'),
+  const [paymentInfo, deliveryRaw] = await Promise.all([
+    getTransferDetails(orgId),
     transferOnly ? null : db.getSetting(orgId, 'delivery_info'),
-    collection.getChargeSettings(orgId),
   ]);
   if (transferOnly) {
-    const details = clean(paymentInfo) || clean(chargeSettings?.bankDetails);
-    return details ? `*Datos de transferencia*\n\n${details}` : '';
+    return paymentInfo ? `*Datos de transferencia*\n\n${paymentInfo}` : '';
   }
   let paymentMethods = '';
   try { paymentMethods = JSON.parse(deliveryRaw || '{}')?.paymentMethods || ''; } catch {}
   return composePaymentOptions({
     paymentMethods,
     paymentInfo,
-    bankDetails: chargeSettings?.bankDetails,
   });
 }
 
