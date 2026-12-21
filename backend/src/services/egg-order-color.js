@@ -16,14 +16,23 @@ function boxFormat(value) {
   return { key: totalUnits ? `BOX-${grade}-${totalUnits}` : null, grade, units: totalUnits, kind: 'box' };
 }
 
+function trayFormat(value) {
+  const title = normalize(value);
+  if (/\b(?:cajas?|pack|combo)\b/.test(title)) return null;
+  const grade = title.match(/\b(?:jumbo|xl|l|m|s)\b/)?.[0]?.toUpperCase();
+  const units = title.match(/\bbandeja\s+(?:de\s+)?(20|30)\b/)?.[1]
+    || (/\bhuevos?\b/.test(title) ? title.match(/\(\s*(20|30)\s*\)/)?.[1] : null);
+  return grade && units ? { key: grade + '-' + units, grade, units, kind: 'tray' } : null;
+}
+
 function variants(products, specialPrices) {
   const formats = new Map();
   for (const product of products) {
     const match = /^DR-EGG-V2-(S|M|L|XL|JUMBO)-(20|30)-(MIXTO|CAFE|BLANCO)$/.exec(product.sku || '');
     if (product.active === false || product.available === false || (product.inventoryQuantity != null && Number(product.inventoryQuantity) === 0)) continue;
-    const box = match ? null : boxFormat(product.title);
     const color = match ? match[3] : requestedColors(normalize(product.title))[0];
-    const format = match ? { key: match[1] + '-' + match[2], grade: match[1], units: match[2], kind: 'tray' } : box;
+    const format = match ? { key: match[1] + '-' + match[2], grade: match[1], units: match[2], kind: 'tray' }
+      : boxFormat(product.title) || (product.is_business === true ? trayFormat(product.title) : null);
     if (!format?.key || !Object.hasOwn(colors, color)) continue;
     if (!formats.has(format.key)) formats.set(format.key, { ...format, options: {} });
     const { options } = formats.get(format.key);

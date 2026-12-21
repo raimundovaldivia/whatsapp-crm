@@ -1227,3 +1227,15 @@ test('Diva conserva el formato de caja XL en bandejas de 15 al resolver color', 
   assert.equal(chooseColors({ products, previous: draft, draft: completed, message: 'Mixta' }), null);
   assert.deepEqual(completed.items, [{ product_name: products[1].title, product_id: '102', quantity: 1 }]);
 });
+
+test('Diva reconoce la bandeja XL café de empresa con su nombre histórico', () => {
+  const { chooseColors } = require('../src/services/egg-order-color');
+  const products = [
+    { id: '48', sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30' },
+    { id: '25', title: 'HUEVO XL CAFE (30)', is_business: true },
+  ];
+  const draft = { items: [{ product_name: 'Bandeja XL de 30', quantity: 2 }] };
+  assert.equal(chooseColors({ products, previous: {}, draft, message: 'Dos bandejas XL cafés de 30', specialPrices: { 25: 7000 } }), null);
+  assert.equal(draft.items[0].product_id, '25');
+  assert.equal(draft.items[0].quantity, 2);
+});
