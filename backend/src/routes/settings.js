@@ -18,6 +18,7 @@ const { salesStateContext, enforceSalesState } = require('../services/bot-operat
 const ordersAgent     = require('../services/agents/orders');
 const kapsoPlatform   = require('../services/kapso-platform');
 const collection      = require('../services/payment-collection');
+const transferDetails = require('../services/transfer-details');
 const evolution       = require('../services/evolution-whatsapp');
 const evolutionConnection = require('../services/evolution-connection');
 const crypto          = require('node:crypto');
@@ -75,7 +76,7 @@ router.get('/', async (req, res) => {
       bot_sales_enabled:      (await db.getSetting(req.orgId, 'bot_sales_enabled')) !== 'false',
       ai_system_prompt_extra: (await db.getSetting(req.orgId, 'ai_system_prompt_extra')) || '',
       payment_mode:           (await db.getSetting(req.orgId, 'payment_mode')) || 'cod',
-      payment_info:           (await db.getSetting(req.orgId, 'payment_info')) || '',
+      payment_info:           await transferDetails.getTransferDetails(req.orgId),
       admin_alert_phone:           (await db.getSetting(req.orgId, 'admin_alert_phone')) || '',
       scheduled_dispatch_template: (await db.getSetting(req.orgId, 'scheduled_dispatch_template')) || '',
       driver_sell_enabled:         (await db.getSetting(req.orgId, 'driver_sell_enabled')) === 'true',
@@ -200,7 +201,7 @@ router.post('/test-bot', require('../middleware/commercial-access').requireSolut
       } catch {}
     }
     const paymentMode = (await db.getSetting(req.orgId, 'payment_mode')) || 'cod';
-    const paymentInfo = (await db.getSetting(req.orgId, 'payment_info')) || '';
+    const paymentInfo = await transferDetails.getTransferDetails(req.orgId);
     const botRules = (await db.getSetting(req.orgId, 'bot_improvement_rules')) || '';
     const currentSalesState = await salesStateContext(db, req.orgId);
     const storeCustomPrompt = [deliverySection, storeContext, extraPrompt, paymentInfo, botRules,
@@ -947,6 +948,26 @@ router.post('/warehouse', require('../middleware/commercial-access').requireSolu
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.get('/transfer-details', async (req, res) => {
+  try {
+    res.json({ details: await transferDetails.getTransferDetails(req.orgId) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.put('/transfer-details', async (req, res) => {
+  const { details } = req.body || {};
+  if (typeof details !== 'string' || details.length > transferDetails.MAX_LENGTH) {
+    return res.status(400).json({ error: `Ingresa un texto de hasta ${transferDetails.MAX_LENGTH} caracteres.` });
+  }
+  try {
+    res.json({ details: await transferDetails.saveTransferDetails(req.orgId, details) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
