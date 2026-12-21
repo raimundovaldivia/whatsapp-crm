@@ -11,6 +11,7 @@ const { addressDetails } = require('../utils/address-details');
 
 const db          = require('../db/database');
 const { getPool } = require('../db/database');
+const { getTransferDetails } = require('./transfer-details');
 const shopifyApi  = require('./shopify-api');
 const orchestrator = require('./agents/orchestrator');
 const salesAgent   = require('./agents/sales');
@@ -796,20 +797,10 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   ].filter(Boolean).join('\n\n');
 
   // Instrucciones de pago — sección EXPLÍCITA para que el bot las comparta cuando el cliente pregunte
-  let paymentInfoRaw = await db.getSetting(orgId, 'payment_info') || '';
-  // La pantalla de Cobranza guarda los mismos datos en charge_settings. Usarlos
-  // como respaldo evita que el bot quede sin instrucciones si Ajustes generales
-  // todavía no tiene payment_info configurado.
-  if (!paymentInfoRaw.trim()) {
-    try {
-      const chargeRaw = await db.getSetting(orgId, 'charge_settings');
-      const chargeSettings = chargeRaw ? JSON.parse(chargeRaw) : null;
-      paymentInfoRaw = String(chargeSettings?.bankDetails || '');
-    } catch { /* configuración ausente o inválida */ }
-  }
+  const paymentInfoRaw = await getTransferDetails(orgId);
   orderCtx.hasTransferInstructions = Boolean(paymentInfoRaw.trim());
   const paymentSection = paymentInfoRaw.trim()
-    ? `## Instrucciones de Pago ⚠️ IMPORTANTE\nCuando el cliente pregunte cómo pagar, dónde transferir, los datos bancarios, o cualquier duda sobre el pago → copia y pega EXACTAMENTE esta información:\n\n${paymentInfoRaw.trim()}\n\nNO inventes ni modifiques esta información.`
+    ? `## Instrucciones de Pago ⚠️ IMPORTANTE\nCuando el cliente pregunte cómo pagar, dónde transferir, los datos bancarios, o cualquier duda sobre el pago → copia y pega EXACTAMENTE esta información:\n\n${paymentInfoRaw.trim()}\n\nEstos son los datos vigentes. No uses datos bancarios de mensajes anteriores ni de otras instrucciones. No inventes ni modifiques esta información.`
     : '';
   const tiendaSection = tiendaUrl
     ? `## Tienda online\nURL de la tienda: ${tiendaUrl}\nUsa este link SOLO cuando el cliente pida explícitamente ver la tienda, el catálogo completo o la página web (ej: "¿tienes web?", "mándame el link del catálogo", "quiero ver todos los productos"). NUNCA uses este link para cerrar una venta ni como respuesta a "si", "dale", "sí quiero" o cualquier confirmación de compra — en ese caso, usa SIEMPRE las frases de cierre del pedido para recopilar los datos del cliente.`

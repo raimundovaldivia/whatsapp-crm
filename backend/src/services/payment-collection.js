@@ -19,6 +19,7 @@ const { transferBalanceSQL } = require('./order-installments');
 
 const db            = require('../db/database');
 const { getPool }   = require('../db/database');
+const { getTransferDetails } = require('./transfer-details');
 const kapsoService  = require('./kapso-whatsapp');
 const twilioService = require('./twilio-whatsapp');
 const metaService   = require('./whatsapp');
@@ -36,11 +37,7 @@ const DEFAULT_TEMPLATE =
 
 // ─── Settings de cobranza ────────────────────────────────────────────────────
 
-/**
- * Lee la configuración de cobranza de la org.
- * @returns {{ template: string, bankDetails: string, autoSendOnTransfer: boolean }}
- */
-async function getChargeSettings(orgId) {
+async function readChargeSettings(orgId) {
   let raw = null;
   try {
     raw = await db.getSetting(orgId, 'charge_settings');
@@ -51,6 +48,18 @@ async function getChargeSettings(orgId) {
     try { parsed = JSON.parse(raw); } catch { parsed = {}; }
   }
 
+  return parsed || {};
+}
+
+async function getChargeSettings(orgId) {
+  const parsed = await readChargeSettings(orgId);
+  return {
+    ...formatChargeSettings(parsed),
+    bankDetails: await getTransferDetails(orgId, parsed),
+  };
+}
+
+function formatChargeSettings(parsed) {
   return {
     template:           parsed.template           || DEFAULT_TEMPLATE,
     bankDetails:        parsed.bankDetails        || '',
@@ -69,7 +78,7 @@ async function getChargeSettings(orgId) {
 }
 
 async function saveChargeSettings(orgId, { template, bankDetails, autoSendOnTransfer, waTemplate, waTemplateLanguage, waTemplateStatus, waTemplateReason, waTemplateSubmittedAt } = {}) {
-  const current = await getChargeSettings(orgId);
+  const current = formatChargeSettings(await readChargeSettings(orgId));
   const next = {
     template:              template              ?? current.template,
     bankDetails:           bankDetails           ?? current.bankDetails,
@@ -81,7 +90,7 @@ async function saveChargeSettings(orgId, { template, bankDetails, autoSendOnTran
     waTemplateSubmittedAt: waTemplateSubmittedAt ?? current.waTemplateSubmittedAt,
   };
   await db.setSetting(orgId, 'charge_settings', JSON.stringify(next));
-  return next;
+  return { ...next, bankDetails: await getTransferDetails(orgId, next) };
 }
 
 // ─── Template de Meta: crear y consultar ─────────────────────────────────────
