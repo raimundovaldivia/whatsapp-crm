@@ -31,4 +31,23 @@ function isResetCashPayment(order) {
   return order.payment_method === 'efectivo' && order.payment_record_source === 'collection_cash_reset';
 }
 
-module.exports = { paymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment };
+function canEditOrderPaymentMethod(source, order, hasDeliveryRoute = false) {
+  const bot = source === 'bot';
+  const status = String(bot ? order.status : order.financial_status).toLowerCase();
+  const deliveryStatus = bot ? status : String(order.crm_status).toLowerCase();
+  const reset = isResetCashPayment(order);
+  const paid = status === 'paid' && !reset;
+  const mark = order.payment_marked_at ?? order.payment_mark;
+  const knownSource = [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(order.payment_record_source);
+  const localCash = bot && order.payment_method === 'efectivo' && canResetCashPayment(source, order.payment_record_source, mark);
+  if (!['efectivo', 'transferencia'].includes(order.payment_method) || (!knownSource && !localCash && !reset)
+    || ['cancelled', 'cancelado', 'failed', 'voided', 'refunded', 'partially_refunded', 'partially_paid'].includes(status)
+    || (bot && (order.shopify_order_id || order.linked_shopify))
+    || (!bot && (order.cancelled_at || order.raw_json?.cancelledAt || ['cancelled', 'cancelado'].includes(deliveryStatus)))) return false;
+  if (paid) return bot || Boolean(mark);
+  if (reset) return true;
+  return order.payment_method === 'transferencia' && Boolean(order.delivered_at || deliveryStatus === 'entregado' || hasDeliveryRoute)
+    && (!bot || status === 'entregado');
+}
+
+module.exports = { paymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod };

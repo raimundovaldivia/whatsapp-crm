@@ -12,11 +12,12 @@ import {
 
 import { ordersAPI, api, conversationsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
-import { orderPaymentResetPayload, saveCollectionPayment } from '../utils/account-collection.mjs';
+import { orderPaymentEditPayload, orderPaymentResetPayload, saveCollectionPayment } from '../utils/account-collection.mjs';
 import { comparablePhone, paymentChatChannels } from '../utils/chat-channels.js';
 import ConciliacionPanel from './ConciliacionPanel.jsx';
 import PaymentProofsPanel from './PaymentProofsPanel.jsx';
 import PaymentAccountsPanel from './PaymentAccountsPanel.jsx';
+import OrderPaymentDialog from './OrderPaymentDialog.jsx';
 import OrderChatImage from './OrderChatImage.jsx';
 import OrderChatVoucher from './OrderChatVoucher.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
@@ -40,6 +41,12 @@ const DELIVERY_FOLLOW_UP_ERRORS = {
 function normalizeChargePhone(value) {
   const digits = String(value || '').replace(/\D/g, '');
   return /^9\d{8}$/.test(digits) ? `56${digits}` : digits;
+}
+
+function toPaymentEditOrder(source, id, label, order) {
+  const cashPending = order.payment_method === 'efectivo' && order.payment_record_source === 'collection_cash_reset';
+  const status = cashPending ? 'pending' : String(source === 'bot' ? order.status : order.financial_status).toLowerCase();
+  return { ...order, source, id, label, status, payment_date: cashPending ? null : order.payment_marked_at };
 }
 
 function normalizeBotOrder(o) {
@@ -173,6 +180,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
   };
   const [botOrders,        setBotOrders]        = useState([]);
   const unmarkingPayment = useRef(false);
+  const [paymentEdit, setPaymentEdit] = useState(null);
   const [shopifyOrders,    setShopifyOrders]    = useState([]);
   const [scheduledOrders,  setScheduledOrders]  = useState([]);
   const [loading,          setLoading]          = useState(true);
@@ -403,13 +411,14 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       setOrdersLoaded(true);
       setScheduledOrders(scheduledRes.data?.orders || []);
       setShopifyLoaded(Boolean(shopifyRes));
+      const currentShopifyOrders = shopifyRes?.data?.orders || [];
       if (shopifyRes) {
-        setShopifyOrders(shopifyRes.data?.orders || []);
+        setShopifyOrders(currentShopifyOrders);
         if (shopifyRes.data?.lastSync) setLastSync(new Date(shopifyRes.data.lastSync));
       } else {
         showToast('No se pudieron cargar los pedidos de Shopify. Los totales están pendientes.', 'error');
       }
-      return currentOrders;
+      return { bot: currentOrders, shopify: currentShopifyOrders };
     } catch {
       setOrdersLoaded(false);
       showToast('Error cargando pedidos', 'error');
@@ -779,7 +788,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
         refresh: async () => {
           if (!authSession.isCurrent(sessionToken)) return null;
           const orders = await load({ keepList: true });
-          return authSession.isCurrent(sessionToken) ? orders?.find(current => current.id === order.id) : null;
+          return authSession.isCurrent(sessionToken) ? orders?.bot.find(current => current.id === order.id) : null;
         },
         save: async current => {
           const { data } = await api.patch(`/orders/${current.id}/unmark-paid`, orderPaymentResetPayload(current));
@@ -799,6 +808,27 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     } finally {
       unmarkingPayment.current = false;
     }
+  };
+
+  const savePaymentEdit = async changes => {
+    const order = paymentEdit;
+    const sessionToken = authSession.token;
+    const saved = await saveCollectionPayment({
+      order,
+      canSave: current => current.can_edit_payment_method,
+      refresh: async () => {
+        if (!authSession.isCurrent(sessionToken)) return null;
+        const lists = await load({ keepList: true });
+        if (!authSession.isCurrent(sessionToken)) return null;
+        const current = lists?.[order.source].find(row => String(order.source === 'bot' ? row.id : row.shopify_order_id) === String(order.id));
+        return current && toPaymentEditOrder(order.source, order.id, order.label, current);
+      },
+      save: current => api.patch('/orders/history-payment-method', orderPaymentEditPayload(current, changes)),
+    });
+    if (!saved || !authSession.isCurrent(sessionToken)) return;
+    if (order.status === 'paid' && order.payment_method === 'efectivo' && changes.method === 'transferencia') onOrderUnpaid?.();
+    showToast('Medio de pago actualizado');
+    await load({ keepList: true });
   };
 
   const handleDispatch = async (source, id, paymentMethod) => {
@@ -1502,6 +1532,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
           </button>
         </div>
 
+        {paymentEdit && <OrderPaymentDialog order={paymentEdit} onSave={savePaymentEdit} onClose={() => setPaymentEdit(null)} />}
         {returnOrder && <div style={{position:'fixed',inset:0,zIndex:100,background:'#0009',display:'flex',justifyContent:'center',padding:24}}><div style={{background:colors.bgPanel,width:'min(900px,100%)',borderRadius:14,overflow:'hidden',display:'flex',flexDirection:'column'}}><button onClick={()=>setReturnOrder(null)} style={{alignSelf:'end',padding:12,cursor:'pointer'}}>Cerrar</button><ReturnsPanel colors={colors} order={returnOrder}/></div></div>}
         {deliveryFollowUpResults && (
           <div role="status" style={{ padding: 12, border: `1px solid ${colors.border}`, borderRadius: 8, color: colors.textPrimary, fontSize: 13 }}>
@@ -1526,6 +1557,9 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
               {paginated.map(order => {
                 const cardActions = {
                   onReturn: () => setReturnOrder(order),
+                  onEditPayment: order.raw.can_edit_payment_method && order.raw.payment_version
+                    ? () => setPaymentEdit(toPaymentEditOrder(order.source, order.rawId, order.orderName || order.shopifyName, order.raw))
+                    : undefined,
                   onRepeat: paymentsMode ? undefined : () => setNewOrder({ repeatFrom: order }),
                   deliveryZone: deliveryZones.length > 0 && !order.raw.warehouse_sale ? (
                     <label className="order-card__zone">
@@ -1752,7 +1786,7 @@ function SelectBox({ checked, onChange, colors, label = 'Seleccionar pedido' }) 
 }
 
 // ─── Card pedido Bot ──────────────────────────────────────────────
-function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated, onRepeat, onReturn, deliveryZone }) {
+function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated, onRepeat, onReturn, onEditPayment, deliveryZone }) {
   const { colors } = useTheme();
   const [expanded,   setExpanded]   = useState(false);
   const [editMode,   setEditMode]   = useState(false);
@@ -2086,6 +2120,9 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
               </button>
             )}
             <DispatchAction source="bot" id={order.id} order={order} onDispatch={onDispatch} />
+            {onEditPayment && <button type="button" className="order-card__button" onClick={onEditPayment}>
+              <Pencil size={12} /> Cambiar medio de pago
+            </button>}
             {!['paid', 'cancelled', 'failed'].includes(order.status) && (
               <button type="button" onClick={() => onStatusChange(order.id, 'paid')} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgHover, color: colors.textPrimary, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: `1px solid ${colors.border}`, cursor: 'pointer' }}>
                 <CheckCircle size={12} /> {order.payment_method === 'transferencia' ? 'Registrar transferencia recibida' : 'Registrar pago recibido'}
@@ -2236,7 +2273,7 @@ function DeliverySchedule({ source, id, currentDate, onSaved }) {
 }
 
 // ─── Card pedido Shopify ──────────────────────────────────────────
-function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch, onRepeat, onReturn, deliveryZone }) {
+function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch, onRepeat, onReturn, onEditPayment, deliveryZone }) {
   const { colors } = useTheme();
   const [expanded, setExpanded]     = useState(false);
   const [editingAddr, setEditingAddr] = useState(false);
@@ -2392,6 +2429,9 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, o
                 <DeliverySchedule source="shopify" id={order.rawId} currentDate={order.raw?.delivery_date} onSaved={onAddressUpdated} />
               )}
               <DispatchAction source="shopify" id={order.rawId} order={order.raw} onDispatch={onDispatch} />
+            {onEditPayment && <button type="button" className="order-card__button" onClick={onEditPayment}>
+              <Pencil size={12} /> Cambiar medio de pago
+            </button>}
               <div className="order-card__actions-aside">
                 {onRepeat && order.items.length > 0 && <RepeatOrderButton onClick={onRepeat} />}
                 <RegisterReturnButton onClick={onReturn} />
