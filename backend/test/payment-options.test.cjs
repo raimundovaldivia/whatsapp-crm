@@ -2,10 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { load } = require('./helpers.cjs');
 
-function service(settings = {}, bankDetails = '') {
+function service(settings = {}) {
   return load('src/services/payment-options.js', {
-    '../db/database': { getSetting: async (_orgId, key) => settings[key] || null },
-    './payment-collection': { getChargeSettings: async () => ({ bankDetails }) },
+    '../db/database': { getSetting: async (_orgId, key) => settings[key] ?? null },
   });
 }
 
@@ -21,7 +20,37 @@ test('arma las opciones con los métodos y las instrucciones oficiales configura
 });
 
 test('usa los datos de cobranza como respaldo sin inventar información', async () => {
-  const payment = service({}, 'Banco Estado · Cuenta 456');
+  const payment = service({ charge_settings: JSON.stringify({ bankDetails: 'Banco Estado · Cuenta 456' }) });
   assert.match(await payment.buildPaymentOptionsMessage(7), /Banco Estado · Cuenta 456/);
   assert.equal(service().composePaymentOptions(), '');
+});
+
+test('Diva, el chat y Cobranza usan la cuenta vigente de cada tienda', async () => {
+  const stores = new Map([
+    [7, { payment_info: 'Cuenta anterior del bot', charge_settings: JSON.stringify({ bankDetails: 'Cuenta anterior de cobranza' }) }],
+    [8, { charge_settings: JSON.stringify({ bankDetails: 'Otra tienda' }) }],
+  ]);
+  const deps = {
+    '../db/database': {
+      getSetting: async (id, key) => stores.get(id)[key] ?? null,
+      setSetting: async (id, key, value) => { stores.get(id)[key] = value; },
+    },
+  };
+  const transfer = load('src/services/transfer-details.js', deps);
+  const options = load('src/services/payment-options.js', deps);
+  const collection = load('src/services/payment-collection.js', deps);
+
+  assert.equal((await collection.getChargeSettings(7)).bankDetails, 'Cuenta anterior del bot');
+  await transfer.saveTransferDetails(7, '  Banco vigente\r\nCuenta 123  ');
+  assert.equal(await transfer.getTransferDetails(7), 'Banco vigente\nCuenta 123');
+  assert.equal(await options.buildPaymentOptionsMessage(7, { transferOnly: true }), '*Datos de transferencia*\n\nBanco vigente\nCuenta 123');
+  assert.match(collection.buildChargeMessage(
+    { customer_name: 'Ana', order_label: 'DR-1', total_price: 1000 },
+    await collection.getChargeSettings(7),
+  ), /Banco vigente\nCuenta 123$/);
+  assert.equal(await transfer.getTransferDetails(8), 'Otra tienda');
+
+  await transfer.saveTransferDetails(7, '');
+  assert.equal((await collection.getChargeSettings(7)).bankDetails, '');
+  assert.equal(await options.buildPaymentOptionsMessage(7, { transferOnly: true }), '');
 });
