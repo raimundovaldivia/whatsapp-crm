@@ -17,7 +17,7 @@ const { getPool } = require('../db/database');
 const { installmentTotal, transferAmount } = require('../services/order-installments');
 const shopifyApi  = require('../services/shopify-api');
 const collection  = require('../services/payment-collection');
-const { paymentBreakdown, canResetCashPayment } = require('../utils/payment-breakdown');
+const { paymentBreakdown, canResetCashPayment, isResetCashPayment } = require('../utils/payment-breakdown');
 const { isValidISODate, todayISOChile } = require('../services/business-date');
 const { recordRouteOutcome } = require('../services/delivery-attempts');
 const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
@@ -188,6 +188,13 @@ router.post('/', async (req, res) => {
  * GET /api/orders
  * Todas las órdenes de la organización con info de conversación
  */
+function displayedBotStatus(order) {
+  if (isResetCashPayment(order) && ['paid', 'payment_received'].includes(order.status)) {
+    return order.delivered_at ? 'entregado' : 'nuevo';
+  }
+  return order.status;
+}
+
 router.get('/', async (req, res) => {
   try {
     const { rows: orders } = await getPool().query(
@@ -244,6 +251,7 @@ router.get('/', async (req, res) => {
         ...o,
         ...(showBilling && { billing_snapshot }),
         customer_name:    o.customer_name_resolved || o.customer_name,
+        status:           displayedBotStatus(o),
         delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
         items:            safeJSON(o.items, []),
         shipping_address: addr,
@@ -1042,6 +1050,7 @@ router.get('/:id(\\d+)', async (req, res) => {
       success: true,
       data: {
         ...order,
+        status: displayedBotStatus(order),
         items: safeJSON(order.items, []),
         shipping_address: safeJSON(order.shipping_address, {}),
       },
@@ -1484,10 +1493,11 @@ router.patch('/history-payment', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(409).json({ success: false, error: 'No se puede registrar pago en un pedido cancelado o reembolsado' });
     }
+    const cashWasReset = isResetCashPayment(order);
     const alreadyPaid = source === 'shopify'
       ? String(order.financial_status || '').toUpperCase() === 'PAID'
       : ['paid', 'payment_received'].includes(order.status);
-    if (alreadyPaid) {
+    if (alreadyPaid && !cashWasReset) {
       await client.query('COMMIT');
       return res.json({ success: true, alreadyPaid: true, order });
     }
@@ -1501,17 +1511,17 @@ router.patch('/history-payment', async (req, res) => {
     const result = source === 'shopify'
       ? await client.query(
           `UPDATE shopify_orders
-              SET payment_previous_status=financial_status,
+              SET payment_previous_status=CASE WHEN $7::boolean THEN 'pending' ELSE financial_status END,
                   financial_status='paid', payment_method=$1,
                   payment_cash_amount=$2, payment_transfer_amount=$3,
                   payment_marked_at=NOW(), payment_marked_by=$4,
                   payment_record_source='manual_history', updated_at=NOW()
             WHERE shopify_order_id=$5 AND organization_id=$6 RETURNING *`,
-          [paymentMethod, amounts.cash, amounts.transfer, req.userId, key, req.orgId]
+          [paymentMethod, amounts.cash, amounts.transfer, req.userId, key, req.orgId, cashWasReset]
         )
       : await client.query(
           `UPDATE orders
-              SET payment_previous_status=status,
+              SET payment_previous_status=$7,
                   delivered_at=CASE WHEN status='entregado'
                     THEN COALESCE(delivered_at, updated_at, created_at, NOW()) ELSE delivered_at END,
                   status='paid', payment_method=$1,
@@ -1519,9 +1529,9 @@ router.patch('/history-payment', async (req, res) => {
                   payment_marked_at=NOW(), payment_marked_by=$4,
                   payment_record_source='manual_history', updated_at=NOW()
             WHERE id=$5 AND organization_id=$6 RETURNING *`,
-          [paymentMethod, amounts.cash, amounts.transfer, req.userId, key, req.orgId]
+          [paymentMethod, amounts.cash, amounts.transfer, req.userId, key, req.orgId, displayedBotStatus(order)]
         );
-    if (order.payment_record_source === 'collection_cash_reset') {
+    if (cashWasReset) {
       await saveRoutePayment(client, req.orgId, stopKey, routeIds, paymentMethod, {
         ...amounts, ...(amounts.cash > 0 && { cashPaidOn: todayISOChile() }),
       });
@@ -1934,6 +1944,7 @@ router.patch('/:id/status', async (req, res) => {
                   THEN COALESCE(delivered_at, updated_at, created_at, NOW()) ELSE delivered_at END,
                 status = 'paid', updated_at = NOW()
           WHERE id = $1 AND organization_id = $2 AND status = ANY($3::text[])
+            AND NOT (payment_method IS NOT DISTINCT FROM 'efectivo' AND payment_record_source IS NOT DISTINCT FROM 'collection_cash_reset')
           RETURNING *`,
         [Number(req.params.id), req.orgId, REVERSIBLE_ORDER_STATUSES]
       );
@@ -1948,6 +1959,9 @@ router.patch('/:id/status', async (req, res) => {
 
     const updates = { status, updated_at: new Date() };
     if (status === 'paid') {
+      if (isResetCashPayment(order)) {
+        return res.status(409).json({ success: false, error: 'Registra el efectivo recibido desde el pedido o en Cobranza para cerrar el saldo.' });
+      }
       if (order.status === 'paid') return res.json({ success: true, data: order });
       return res.status(409).json({ success: false, error: 'Este pedido no admite una marca de pago.' });
     }

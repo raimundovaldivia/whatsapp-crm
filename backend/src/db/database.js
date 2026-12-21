@@ -3067,7 +3067,9 @@ async function bulkUpdateBotOrderStatus(orgId, ids, status) {
   if (status === 'entregado') return bulkCompleteDeliveries(orgId, 'bot', ids);
   const { rowCount } = await pool.query(
     `UPDATE orders SET status = $1
-     WHERE organization_id = $2 AND id = ANY($3::int[])`,
+     WHERE organization_id = $2 AND id = ANY($3::int[])
+       AND NOT ($1 IN ('paid', 'payment_received') AND payment_method IS NOT DISTINCT FROM 'efectivo'
+         AND payment_record_source IS NOT DISTINCT FROM 'collection_cash_reset')`,
     [status, orgId, ids]
   );
   return rowCount;

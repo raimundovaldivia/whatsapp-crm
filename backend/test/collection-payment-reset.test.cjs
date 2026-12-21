@@ -57,7 +57,7 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
     '../middleware/auth': { requireRole: () => () => {} },
     '../services/delivery-follow-up': { deliveryFollowUp: () => null },
     '../services/order-installments': { installmentTotal: async () => 7000, transferAmount: () => 18063 },
-    '../utils/payment-breakdown': { paymentBreakdown: (method, total) => ({ cash: 0, transfer: total }) },
+    '../utils/payment-breakdown': require('../src/utils/payment-breakdown'),
   };
   const route = fs.readFileSync(path.join(__dirname, '../src/routes/orders.js'), 'utf8');
   vm.runInNewContext(route, { require: name => stubs[name] || {}, module: {}, console });
