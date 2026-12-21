@@ -23,7 +23,7 @@ async function loadBotCatalog(db, orgId, { business = false } = {}) {
     bulk_min_qty: p.bulk_min_qty ?? null, inventoryQuantity: p.stock ?? null,
     quantity_prices: p.quantity_prices, box_size: p.box_size, units_per_tray: p.units_per_tray,
     imageUrl: p.image_url || null, handle: p.handle || p.title?.toLowerCase().replace(/\s+/g, '-'),
-    productType: p.category || '', active: p.active,
+    productType: p.category || '', active: p.active, is_business: p.is_business,
   }));
 }
 

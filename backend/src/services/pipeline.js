@@ -3428,7 +3428,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     || Boolean(deliveryReply && orderInputPolicy.isBareAffirmative(deliveryReply[1])
       && orderInputPolicy.isStandaloneDeliveryPreference(deliveryReply[2]));
   const colorQuestion = eggOrderColor.chooseColors({
-    products, previous: orderDraft, draft: updatedDraft, message: userMessage, history, deliveryFollowup, now: orderNow,
+    products, specialPrices: baseSpecialPrices, previous: orderDraft, draft: updatedDraft, message: userMessage, history, deliveryFollowup, now: orderNow,
     affirmative: orderInputPolicy.isBareAffirmative(userMessage) || promotions.isBareAffirmative(userMessage) || orderInputPolicy.isApprovalFragment(userMessage),
   });
   if (colorQuestion) {
