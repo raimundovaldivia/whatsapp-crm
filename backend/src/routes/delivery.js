@@ -3988,7 +3988,8 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
         const paid = st.source === 'shopify'
           ? String(ord?.financial_status || '').toLowerCase() === 'paid'
           : ord?.status === 'paid';
-        const paymentMethod = pays[key] || ord?.payment_method || null;
+        const savedAmounts = payAmounts[key] || {};
+        const paymentMethod = savedAmounts.cashPending ? null : pays[key] || ord?.payment_method || null;
         const extraList = Array.isArray(extras[key]) ? extras[key] : [];
         const partial = partials[key] && typeof partials[key] === 'object' ? partials[key] : null;
         const extraTotal = extraList.reduce((s, e) => s + (Number(e.price) || 0) * (Number(e.quantity) || 0), 0);
@@ -3997,7 +3998,6 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
           : ord
             ? (Number(ord.total_price) || 0)
             : (Number(st.totalPrice) || 0) + extraTotal;
-        const savedAmounts = payAmounts[key] || {};
         const paymentCash = Number(savedAmounts.cash ?? ord?.payment_cash_amount) || (paymentMethod === 'efectivo' ? deliveredTotal : 0);
         const paymentTransfer = Number(savedAmounts.transfer ?? ord?.payment_transfer_amount) || (paymentMethod === 'transferencia' ? deliveredTotal : 0);
 

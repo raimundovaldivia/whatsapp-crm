@@ -12,16 +12,17 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   await db.exec(`
     CREATE TABLE orders (
       id integer PRIMARY KEY, organization_id integer, status text, shopify_order_id text,
-      delivered_at timestamp, updated_at timestamp DEFAULT NOW(), total_price numeric DEFAULT 60000,
+      delivered_at timestamp, created_at timestamp DEFAULT NOW(), updated_at timestamp DEFAULT NOW(),
+      total_price numeric DEFAULT 60000,
       payment_method text DEFAULT 'efectivo', payment_previous_status text, payment_record_source text,
       payment_marked_at timestamp, payment_marked_by integer, payment_cash_amount numeric DEFAULT 60000,
       payment_transfer_amount numeric DEFAULT 0
     );
     CREATE TABLE delivery_routes (
       id integer, organization_id integer, status text, stop_statuses jsonb,
-      stop_payments jsonb, stop_payment_amounts jsonb
+      stop_payments jsonb, stop_payment_amounts jsonb, orders jsonb DEFAULT '[]'::jsonb
     );
-    CREATE TABLE payment_proofs (organization_id integer, order_id integer, status text, bank_movement_id integer);
+    CREATE TABLE payment_proofs (organization_id integer, order_id integer, status text, bank_movement_id integer, verification_method text);
     CREATE TABLE bank_movements (organization_id integer, status text, matched_orders jsonb);
     CREATE TABLE order_installments (organization_id integer, source text, order_id text, amount numeric);
     INSERT INTO orders (id, organization_id, status, delivered_at, payment_marked_at) VALUES
@@ -29,7 +30,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
       (1207,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
       (1208,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
       (1209,2,'paid','2026-12-21 13:00','2026-12-21 13:00');
-    INSERT INTO delivery_routes VALUES
+    INSERT INTO delivery_routes (id, organization_id, status, stop_statuses, stop_payments, stop_payment_amounts) VALUES
       (20,1,'completed','{"bot_1206":"entregado"}','{"bot_1206":"efectivo"}','{"bot_1206":{"cash":60000,"transfer":0}}'),
       (21,2,'completed','{"bot_1206":"entregado"}','{"bot_1206":"efectivo"}','{"bot_1206":{"cash":60000,"transfer":0}}');
     INSERT INTO bank_movements VALUES (1,'matched','[{"source":"bot","id":1207}]');
@@ -48,6 +49,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
       return Number(result.amount);
     } },
     '../middleware/auth': { requireRole: () => () => {} },
+    '../services/delivery-follow-up': { deliveryFollowUp: () => null },
     '../services/business-date': require('../src/services/business-date'),
     '../utils/payment-breakdown': require('../src/utils/payment-breakdown'),
   };
@@ -103,4 +105,40 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal(await edit(1207, 'transferencia'), 409);
   assert.equal(await edit(1208, 'transferencia'), 409);
   assert.equal(await edit(1209, 'transferencia'), 404);
+
+  async function reset(id, version) {
+    const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+    const order = await orderFor(id);
+    await handlers.get('/:id/unmark-paid')({ orgId: 1, userId: 8, params: { id: String(id) },
+      body: { cashPaymentVersion: version ?? order.version } }, res);
+    assert.notEqual(res.statusCode, 500, JSON.stringify(res.body));
+    return res;
+  }
+  assert.equal((await reset(1206, before.version)).statusCode, 409);
+  assert.equal((await reset(1207)).statusCode, 409);
+  assert.equal((await reset(1208)).statusCode, 409);
+  assert.equal((await reset(1206)).statusCode, 200);
+  const resetOrder = await orderFor(1206);
+  assert.equal(resetOrder.status, 'entregado');
+  assert.equal(resetOrder.payment_method, 'efectivo');
+  assert.equal(resetOrder.payment_marked_at, null);
+  assert.equal(Number(resetOrder.payment_cash_amount), 0);
+  assert.equal(resetOrder.delivered_at.toISOString(), before.delivered_at.toISOString());
+  const resetRoute = { ...cashRoute, ...await routeFor(20), orders: cashRoute.orders };
+  assert.equal(resetRoute.stop_statuses.bot_1206, 'entregado');
+  assert.equal(resetRoute.stop_payments.bot_1206, null);
+  assert.deepEqual(resetRoute.stop_payment_amounts.bot_1206, { cash: 0, transfer: 0, cashPending: true });
+  assert.equal((await routeFor(21)).stop_payments.bot_1206, 'efectivo');
+  const resetReport = summarize([resetRoute], [{ ...resetOrder, source: 'bot' }], [], paidOn, '2026-12-21');
+  assert.equal(resetReport.cash, 0);
+  assert.equal(resetReport.byDriver[0].deliveries, 1);
+
+  const marked = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+  await handlers.get('/history-payment')({ orgId: 1, userId: 8, body: { source: 'bot', id: 1206, paymentMethod: 'efectivo' } }, marked);
+  assert.equal(marked.statusCode, 200, JSON.stringify(marked.body));
+  assert.equal((await orderFor(1206)).status, 'paid');
+  const markedRoute = await routeFor(20);
+  assert.equal(markedRoute.stop_payments.bot_1206, 'efectivo');
+  assert.equal(markedRoute.stop_payment_amounts.bot_1206.cash, 60000);
+  assert.equal(markedRoute.stop_payment_amounts.bot_1206.cashPending, undefined);
 });

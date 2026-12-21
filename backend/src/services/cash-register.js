@@ -48,6 +48,7 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     const row = { key, day, at, customer: stop.customerName || order?.customer_name || 'Cliente',
       label: stop.orderName || '#' + stop.id, driver: driver.driver, driverId: driver.driverId, cash,
       approximateDate: !route.stop_times?.[key] };
+    if (amounts?.cashPending) continue;
     if (!method || method === 'otro' || !Number.isFinite(cash) || cash < 0 || (method === 'mixto' && (cash <= 0 || cash >= total))) {
       unresolved.push({ ...row, cash: null });
       driver.unresolved += 1;

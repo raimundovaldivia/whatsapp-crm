@@ -70,7 +70,9 @@ function paymentDescription(order) {
 
 function evidenceLabel(order) {
   const evidence = order?.evidence;
-  if (isCashOrder(order)) return { text:'Efectivo registrado', color:'#22c55e' };
+  if (isCashOrder(order)) return order.cash_amount > 0
+    ? { text:'Efectivo registrado', color:'#22c55e' }
+    : { text:'Efectivo pendiente', color:'#f59e0b' };
   if (order?.payment_method === 'mixto' && !order.paid && !evidence?.bank_movement_id && evidence?.voucher_status !== 'verified') {
     return { text:'Mixto · transferencia pendiente', color:'#f59e0b' };
   }
@@ -362,7 +364,10 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
 
   const resetPayment = async order => {
     if (paymentRequestRef.current || loading) return;
-    if (!window.confirm(`¿Restablecer el pago de ${order.label}? Se quitará la marcación manual del pedido.`)) return;
+    const effect = order.cash_reset_version
+      ? `Se quitarán ${CLP(order.cash_amount)} del efectivo registrado y el saldo quedará pendiente.`
+      : 'Se quitará la marcación manual del pedido.';
+    if (!window.confirm(`¿Restablecer el pago de ${order.label}? ${effect}`)) return;
     const sessionToken = authSession.token;
     paymentRequestRef.current = true;
     setSavingPayment(new Set([orderKey(order)]));
@@ -372,6 +377,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       const sourcePath = order.source === 'shopify' ? 'shopify/' : '';
       await api.patch(`/orders/${sourcePath}${encodeURIComponent(order.id)}/unmark-paid`, {
         paymentMark: order.payment_mark,
+        ...(order.cash_reset_version && { cashPaymentVersion: order.cash_reset_version }),
       });
       if (!authSession.isCurrent(sessionToken)) return;
       setPaymentNotice(`Se restableció el pago de ${order.label}.`);
