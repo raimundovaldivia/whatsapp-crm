@@ -83,6 +83,8 @@ function instructionClauses(value = '') {
 
 function isReviewedAffirmative(value = '', draft = {}) {
   if (isBareAffirmative(value)) return true;
+  const text = normalize(value);
+  if (/^(?:(?:el|mi) )?pedido(?: realizado)? (?:esta bien|esta correcto|es correcto)(?:[,. ]+nada que cambiar)?(?:[,. ]+(?:muchas )?gracias)?[.!]*$/u.test(text)) return true;
   if (!draft._reviewed_order || String(value).length > 1000 || /[¿?]/u.test(value)) return false;
   let reviewed;
   try { reviewed = JSON.parse(draft._reviewed_order); } catch { return false; }

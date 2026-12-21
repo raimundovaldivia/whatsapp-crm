@@ -161,6 +161,26 @@ test('un fragmento solo pide aclaración y su corrección posterior cierra el mi
   assert.equal(f.calls.orders.length, 1);
 });
 
+test('acepta una aprobación explícita del pedido después de un agradecimiento', async () => {
+  const history = [];
+  const f = fixture({ history });
+  const review = await f.pipeline.processMessage(7, 91, 'Estos son mis datos');
+  history.push({ direction: 'outbound', content: review.response });
+  const reminder = await f.pipeline.processMessage(7, 91, 'Muchas gracias.');
+  assert.equal(f.calls.orders.length, 0);
+  assert.match(reminder.response, /¿Confirmas el pedido/);
+  history.push({ direction: 'outbound', content: reminder.response });
+
+  const extractions = f.calls.extractions;
+  const confirmation = await f.pipeline.processMessage(7, 91, 'El pedido realizado está bien, nada que cambiar.');
+  assert.equal(f.calls.extractions, extractions);
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.orders[0].items[0].quantity, 1);
+  assert.equal(confirmation.switchToHuman, undefined);
+  assert.equal(confirmation.newState, 'confirmed');
+  assert.match(confirmation.response, /DR-812/);
+});
+
 test('una respuesta ambigua no repite el resumen ni crea una orden; insistir deriva', async () => {
   const history = [];
   const f = fixture({ history });
