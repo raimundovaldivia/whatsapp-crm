@@ -1,7 +1,7 @@
 const db = require('../db/database');
 const { createBotExecution } = require('./bot-execution');
 const pipeline = require('./pipeline');
-const { resumeDivaOnInbound } = require('./conversation-mode');
+const { resumeDivaOnInbound, releaseCampaignHoldForOrder } = require('./conversation-mode');
 const { notifyAdminHumanPendingReply } = require('./notifications');
 const provider = require('./whatsapp-provider');
 const { isTerminalConversationReply } = require('./inbound-message-policy');
@@ -68,8 +68,13 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
     const isSticker = parsed.type === 'sticker';
     if (isSticker && updatedConv.agent_mode !== 'ai') return execution.record('skipped', { reason: 'TEAM_HANDLING' });
     if (updatedConv.campaign_manual_hold) {
-      await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
-      return execution.record('skipped', { reason: 'CAMPAIGN_MANUAL_HOLD' });
+      if (!await releaseCampaignHoldForOrder(org.id, updatedConv, parsed, db)) {
+        await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
+        return execution.record('skipped', { reason: 'CAMPAIGN_MANUAL_HOLD' });
+      }
+      updatedConv = await db.getConversationById(conversation.id);
+      io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
+      await execution.record('campaign_hold_released', { reason: 'ORDER_REQUEST' });
     }
 
     if (updatedConv.agent_mode !== 'ai') {
@@ -106,7 +111,7 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
     const respond = async () => {
       if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return execution.record('skipped', { reason: 'DIVA_DISABLED' });
       const beforeResponse = await db.getConversationById(conversation.id);
-      if (!beforeResponse || beforeResponse.agent_mode !== 'ai') return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_RESPONSE', mode: beforeResponse?.agent_mode });
+      if (!beforeResponse || beforeResponse.agent_mode !== 'ai' || beforeResponse.campaign_manual_hold) return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_RESPONSE', mode: beforeResponse?.agent_mode });
       let textToProcess = parsed.text;
       if (scheduleResponse && !isSticker) {
         const messages = await db.getLastMessages(conversation.id, 20);
