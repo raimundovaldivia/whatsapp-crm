@@ -23,6 +23,7 @@ const TABS = [
   { key: 'whatsapp',  label: 'WhatsApp',   icon: MessageCircle },
   { key: 'ia',        label: 'IA & Bot',   icon: Brain },
   { key: 'templates', label: 'Templates',  icon: FileText },
+  { key: 'transferencia', label: 'Transferencia', icon: CreditCard },
   { key: 'cobranza',  label: 'Cobranza',   icon: DollarSign },
   { key: 'modulos',   label: 'Módulos',    icon: LayoutGrid },
 ];
@@ -1273,7 +1274,6 @@ function IATab({ onSwitchTab }) {
   const [zone,           setZone]           = useState('');
   const [minimum,        setMinimum]        = useState('');
   const [paymentMethods, setPaymentMethods] = useState('');
-  const [paymentInfo,    setPaymentInfo]    = useState(''); // instrucciones de pago para el bot
   const [deliverySaved,  setDeliverySaved]  = useState(false);
   const [salesEnabled, setSalesEnabled] = useState(true);
   const [botReadiness, setBotReadiness] = useState(null);
@@ -1342,7 +1342,6 @@ function IATab({ onSwitchTab }) {
       setMinimum(di.minimum || '');
       setPaymentMethods(di.paymentMethods || '');
       if (d?.payment_mode) setPaymentMode(d.payment_mode);
-      if (d?.payment_info !== undefined) setPaymentInfo(d.payment_info || '');
       if (d?.admin_alert_phone) setAdminAlertPhone(d.admin_alert_phone);
       if (d?.scheduled_dispatch_template !== undefined) setDispatchTemplate(d.scheduled_dispatch_template || '');
       setDriverSell(d?.driver_sell_enabled === true);
@@ -1456,7 +1455,7 @@ function IATab({ onSwitchTab }) {
       await storeSettingsAPI.saveDeliveryInfo({ schedule, zone, minimum, paymentMethods, cutoffTime });
       await storeSettingsAPI.saveStoreContext(storeContext);
       // Aplicar la activación solo después de guardar sus condiciones.
-      await api.put('/settings', { ai_enabled_global: aiEnabled, bot_sales_enabled: salesEnabled, ai_system_prompt_extra: extraPrompt, payment_mode: paymentMode, payment_info: paymentInfo, admin_alert_phone: adminAlertPhone, scheduled_dispatch_template: dispatchTemplate, driver_sell_enabled: driverSell });
+      await api.put('/settings', { ai_enabled_global: aiEnabled, bot_sales_enabled: salesEnabled, ai_system_prompt_extra: extraPrompt, payment_mode: paymentMode, admin_alert_phone: adminAlertPhone, scheduled_dispatch_template: dispatchTemplate, driver_sell_enabled: driverSell });
       const readiness = await api.get('/settings/bot-readiness');
       setBotReadiness(readiness.data);
       setSuccess('✅ Configuración guardada correctamente');
@@ -1656,25 +1655,9 @@ function IATab({ onSwitchTab }) {
             </p>
           </div>
 
-          {/* Instrucciones de pago para el bot */}
-          <div>
-            <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <CreditCard size={11} color={colors.green} />
-              <span>Instrucciones de pago <span style={{ color: colors.green, fontWeight: 700 }}>(el bot las envía cuando el cliente pregunte cómo pagar)</span></span>
-            </label>
-            <textarea
-              value={paymentInfo}
-              onChange={e => setPaymentInfo(e.target.value)}
-              rows={4}
-              placeholder={'Ejemplo:\nTransferencia bancaria:\nBanco Estado — Cta. Cte. 123456789\nRUT: 12.345.678-9\nNombre: Diez Ríos SpA\nEmail: pagos@diezrios.cl\n\nEnviar comprobante por WhatsApp.'}
-              style={{ ...inp, resize: 'vertical', lineHeight: '1.5', borderColor: paymentInfo ? `${colors.green}66` : colors.borderStrong }}
-            />
-            <p style={{ ...hintStyle, marginTop: '6px', color: paymentInfo ? colors.green : colors.textMuted }}>
-              {paymentInfo
-                ? '✓ Configurado — el bot enviará estos datos cuando un cliente pregunte cómo pagar.'
-                : 'Escribe aquí los datos bancarios o instrucciones de pago. El bot los enviará textualmente cuando alguien pregunte "¿cómo pago?", "¿dónde transfiero?", etc.'}
-            </p>
-          </div>
+          <button type="button" onClick={() => onSwitchTab('transferencia')} style={{ color: colors.tealSoft, background: 'none', border: 0, padding: 0, cursor: 'pointer', textAlign: 'left' }}>
+            Editar datos de transferencia
+          </button>
 
           {/* Modo de pago */}
           <div>
@@ -2311,7 +2294,60 @@ function ModulosTab() {
   );
 }
 
-function CobranzaTab({ onOpenTemplates }) {
+function TransferDetailsTab() {
+  const { colors } = useTheme();
+  const [details, setDetails] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.get('/settings/transfer-details', { signal: controller.signal })
+      .then(({ data }) => setDetails(data.details))
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setFeedback({ type: 'error', message: 'No se pudieron cargar los datos de transferencia.' });
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
+  async function save() {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.put('/settings/transfer-details', { details });
+      setDetails(data.details);
+      setFeedback({ type: 'success', message: 'Datos de transferencia guardados.' });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err.response?.data?.error || 'No se pudieron guardar los datos.' });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: '12px' }}>
+      <label htmlFor="transfer-details" style={{ color: colors.textPrimary, fontWeight: 600 }}>Datos de transferencia</label>
+      <p style={{ color: colors.textSecondary, fontSize: '13px', margin: 0 }}>
+        Diva, el chat y los cobros usan estos datos para indicar dónde transferir.
+      </p>
+      {feedback && <Alert type={feedback.type} msg={feedback.message} colors={colors} />}
+      {details !== null && (
+        <>
+          <textarea id="transfer-details" rows={7} maxLength={2000} value={details} disabled={saving}
+            onChange={e => { setDetails(e.target.value); setFeedback(null); }}
+            placeholder="Titular, RUT, banco, tipo y número de cuenta, correo"
+            style={{ padding: '10px 14px', resize: 'vertical', lineHeight: 1.5, color: colors.textPrimary, backgroundColor: colors.bgApp, border: `1px solid ${colors.borderStrong}`, borderRadius: '8px' }}
+          />
+          <SaveBtn loading={saving} onClick={save} label="Guardar datos de transferencia" colors={colors} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function CobranzaTab({ onOpenTemplates, onOpenTransferDetails }) {
   const { colors } = useTheme();
   const [loading,     setLoading]     = useState(true);
   const [saving,      setSaving]      = useState(false);
@@ -2383,7 +2419,6 @@ function CobranzaTab({ onOpenTemplates }) {
     try {
       const res = await api.post('/settings/charge-settings', {
         template,
-        bankDetails,
         autoSendOnTransfer: autoSend,
       });
       const st = res.data?.settings || {};
@@ -2523,21 +2558,12 @@ function CobranzaTab({ onOpenTemplates }) {
             </div>
           </div>
 
-          {/* Datos bancarios */}
           <div>
-            <label style={{ ...labelStyle, display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <CreditCard size={11} color={colors.textMuted} /> Datos de transferencia
-            </label>
-            <textarea
-              value={bankDetails}
-              onChange={e => setBankDetails(e.target.value)}
-              rows={4}
-              placeholder={'Diez Ríos SpA\nRUT 77.123.456-7\nBanco Estado · Cuenta Corriente 123456789\npagos@diezrios.cl'}
-              style={{ ...inp, resize: 'vertical', lineHeight: 1.5 }}
-            />
+            <button type="button" onClick={onOpenTransferDetails} style={{ color: colors.tealSoft, background: 'none', border: 0, padding: 0, cursor: 'pointer' }}>
+              Editar datos de transferencia
+            </button>
             <p style={hintStyle}>
-              Se insertan donde pongas <code style={{ color: colors.tealSoft }}>{'{datos_banco}'}</code>.
-              Si no usas el placeholder, se agregan al final del mensaje.
+              Los datos se insertan en <code>{'{datos_banco}'}</code> o al final del mensaje.
             </p>
           </div>
 
@@ -2648,7 +2674,7 @@ export default function SettingsPanel({ successMessage, onClearMessage }) {
         </div>
 
         {/* Tabs */}
-        <div style={{ display: 'flex', backgroundColor: colors.bgApp, borderRadius: '10px', padding: '4px', marginBottom: '24px', gap: '2px' }}>
+        <div style={{ display: 'flex', backgroundColor: colors.bgApp, borderRadius: '10px', padding: '4px', marginBottom: '24px', gap: '2px', flexWrap: 'wrap' }}>
           {TABS.map(t => (
             <button key={t.key} onClick={() => setActiveTab(t.key)}
               style={{
@@ -2682,7 +2708,8 @@ export default function SettingsPanel({ successMessage, onClearMessage }) {
             <TemplateManager />
           </div>
         )}
-        {activeTab === 'cobranza'  && <CobranzaTab onOpenTemplates={() => setActiveTab('templates')} />}
+        {activeTab === 'transferencia' && <TransferDetailsTab />}
+        {activeTab === 'cobranza'  && <CobranzaTab onOpenTemplates={() => setActiveTab('templates')} onOpenTransferDetails={() => setActiveTab('transferencia')} />}
         {activeTab === 'modulos'   && <ModulosTab />}
       </div>
 
