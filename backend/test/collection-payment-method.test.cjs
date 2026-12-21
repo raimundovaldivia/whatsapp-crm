@@ -56,7 +56,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   const code = fs.readFileSync(path.join(__dirname, '../src/routes/orders.js'), 'utf8');
   vm.runInNewContext(code, { require: name => stubs[name] || {}, module: {}, console });
 
-  const orderFor = async id => (await db.query('SELECT *, updated_at::text AS version FROM orders WHERE id=$1', [id])).rows[0];
+  const orderFor = async id => (await db.query('SELECT *, updated_at::text AS version, payment_marked_at::text AS payment_mark FROM orders WHERE id=$1', [id])).rows[0];
   const routeFor = async id => (await db.query('SELECT * FROM delivery_routes WHERE id=$1', [id])).rows[0];
   async function edit(id, paymentMethod, version, paidOn) {
     const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
@@ -110,7 +110,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
     const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
     const order = await orderFor(id);
     await handlers.get('/:id/unmark-paid')({ orgId: 1, userId: 8, params: { id: String(id) },
-      body: { cashPaymentVersion: version ?? order.version } }, res);
+      body: { cashPaymentVersion: version ?? order.version, paymentMark: order.payment_mark } }, res);
     assert.notEqual(res.statusCode, 500, JSON.stringify(res.body));
     return res;
   }
@@ -143,4 +143,11 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal(markedRoute.stop_payments.bot_1206, 'efectivo');
   assert.equal(markedRoute.stop_payment_amounts.bot_1206.cash, 60000);
   assert.equal(markedRoute.stop_payment_amounts.bot_1206.cashPending, undefined);
+
+  const cashVersion = (await orderFor(1206)).version;
+  await db.query("UPDATE orders SET payment_method='transferencia', updated_at=NOW() WHERE id=$1", [1206]);
+  const methodChanged = await reset(1206, cashVersion);
+  assert.equal(methodChanged.statusCode, 409);
+  assert.equal(methodChanged.body.code, 'PAYMENT_CHANGED');
+  assert.equal((await orderFor(1206)).status, 'paid');
 });

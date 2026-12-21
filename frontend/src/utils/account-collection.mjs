@@ -43,7 +43,8 @@ function isPaymentConflict(error) {
 }
 
 const paymentFields = ['source', 'id', 'status', 'payment_method', 'payment_mark', 'payment_date',
-  'amount', 'cash_amount', 'transfer_amount', 'paid_amount', 'balance'];
+  'amount', 'cash_amount', 'transfer_amount', 'paid_amount', 'balance',
+  'total_price', 'payment_cash_amount', 'payment_transfer_amount', 'payment_marked_at', 'payment_record_source'];
 
 export async function saveCollectionPayment({ order, save, refresh, canSave }) {
   try {
@@ -65,4 +66,11 @@ export async function saveCollectionPayment({ order, save, refresh, canSave }) {
     await refresh();
     return false;
   }
+}
+
+export function orderPaymentResetPayload(order) {
+  return {
+    paymentMark: order.payment_mark,
+    ...(order.payment_method === 'efectivo' && { cashPaymentVersion: order.payment_version }),
+  };
 }
