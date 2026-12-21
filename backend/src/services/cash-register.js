@@ -1,3 +1,4 @@
+const { dispatchCashReceiver } = require('../utils/payment-breakdown');
 const TZ = 'America/Santiago';
 const dayOf = value => new Date(value).toLocaleDateString('sv-SE', { timeZone: TZ });
 function validDate(value) {
@@ -19,6 +20,10 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
       delivered.set(key, { route, stop, key, at });
     }
   }
+  for (const [key, order] of orderMap) {
+    if (delivered.has(key) || warehouseKeys.has(key) || !order.dispatched_at || !order.dispatch_details?.dispatchedBy) continue;
+    delivered.set(key, { key, route: {}, stop: { id: order.id, orderName: order.order_label }, at: order.dispatched_at, manual: true });
+  }
   const receipts = [], unresolved = [];
   const drivers = new Map();
   const driverFor = (id, name) => {
@@ -30,7 +35,7 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     });
     return drivers.get(key);
   };
-  for (const { route, stop, key, at } of delivered.values()) {
+  for (const { route, stop, key, at, manual } of delivered.values()) {
     const day = dayOf(at);
     const deliveryInRange = day >= from && day <= to;
     const order = orderMap.get(key);
@@ -38,24 +43,30 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     const amounts = route.stop_payment_amounts?.[key];
     const extras = (route.stop_extras?.[key] || []).reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0);
     const total = Number(order?.total_price ?? (Number(stop.totalPrice || 0) + extras));
-    const cash = method === 'efectivo' ? total : method === 'mixto' ? Number(amounts?.cash ?? order?.payment_cash_amount) : 0;
-    const datedCash = cash > 0 && validDate(amounts?.cashPaidOn);
-    const cashDay = datedCash ? amounts.cashPaidOn : day;
+    const dispatchPerson = order?.dispatch_details?.dispatchedBy;
+    const receiver = order && dispatchCashReceiver(order);
+    const cash = method === 'efectivo' ? (manual && !receiver ? 0 : total)
+      : method === 'mixto' ? Number(amounts?.cash ?? order?.payment_cash_amount) : 0;
+    const recordedCashDay = receiver ? dayOf(order.payment_marked_at) : amounts?.cashPaidOn;
+    const datedCash = cash > 0 && validDate(recordedCashDay);
+    const cashDay = datedCash ? recordedCashDay : day;
     const cashInRange = cash > 0 && cashDay >= from && cashDay <= to;
     if (!deliveryInRange && !cashInRange) continue;
-    const driver = driverFor(route.driver_user_id, route.driver_name);
-    if (deliveryInRange) driver.deliveries += 1;
+    const driver = deliveryInRange ? driverFor(dispatchPerson?.id ?? route.driver_user_id, dispatchPerson?.name || route.driver_name) : null;
+    if (driver) driver.deliveries += 1;
     const row = { key, day, at, customer: stop.customerName || order?.customer_name || 'Cliente',
-      label: stop.orderName || '#' + stop.id, driver: driver.driver, driverId: driver.driverId, cash,
-      approximateDate: !route.stop_times?.[key] };
+      label: stop.orderName || '#' + stop.id, cash, approximateDate: !manual && !route.stop_times?.[key] };
     if (amounts?.cashPending) continue;
     if (!method || method === 'otro' || !Number.isFinite(cash) || cash < 0 || (method === 'mixto' && (cash <= 0 || cash >= total))) {
-      unresolved.push({ ...row, cash: null });
+      if (!driver) continue;
+      unresolved.push({ ...row, driver: driver.driver, driverId: driver.driverId, cash: null });
       driver.unresolved += 1;
     } else if (cashInRange) {
-      receipts.push(datedCash ? { ...row, day: cashDay, at: cashDay + 'T12:00:00.000Z', approximateDate: false } : row);
-      driver.cashDeliveries += 1;
-      driver.cash += cash;
+      const collector = driverFor(receiver?.id ?? route.driver_user_id, receiver?.name || route.driver_name);
+      const receiptDate = datedCash ? { day: cashDay, at: receiver ? order.payment_marked_at : cashDay + 'T12:00:00.000Z', approximateDate: false } : {};
+      receipts.push({ ...row, ...receiptDate, driver: collector.driver, driverId: collector.driverId });
+      collector.cashDeliveries += 1;
+      collector.cash += cash;
     }
   }
   for (const order of warehousePayments) {
@@ -114,9 +125,13 @@ async function report(pool, orgId, from, to) {
     pool.query(`SELECT id,orders,optimized_route,stop_statuses,stop_payments,stop_payment_amounts,
       stop_extras,stop_times,completed_at,sent_at,created_at,driver_user_id,driver_name FROM delivery_routes
       WHERE organization_id=$1 AND status <> 'draft' AND stop_statuses IS NOT NULL`, [orgId]),
-    pool.query(`SELECT 'bot' AS source,id::text AS id,total_price::text AS total_price,payment_method,payment_cash_amount,customer_name
+    pool.query(`SELECT 'bot' AS source,id::text AS id,total_price::text AS total_price,payment_method,payment_cash_amount,customer_name,
+        CASE WHEN status='paid' AND payment_record_source IS DISTINCT FROM 'collection_cash_reset' THEN payment_marked_at AT TIME ZONE 'UTC' END AS payment_marked_at,
+        delivered_at AT TIME ZONE 'UTC' AS dispatched_at, dispatch_details, CONCAT('#DR-',id) AS order_label
       FROM orders WHERE organization_id=$1 UNION ALL
-      SELECT 'shopify',shopify_order_id,total_price::text,payment_method,payment_cash_amount,customer_name
+      SELECT 'shopify',shopify_order_id,total_price::text,payment_method,payment_cash_amount,customer_name,
+        CASE WHEN LOWER(financial_status)='paid' AND payment_record_source IS DISTINCT FROM 'collection_cash_reset' THEN payment_marked_at AT TIME ZONE 'UTC' END,
+        delivered_at AT TIME ZONE 'UTC', dispatch_details, shopify_name
       FROM shopify_orders WHERE organization_id=$1`, [orgId]),
     pool.query(`SELECT amount,driver_user_id,driver_name,TO_CHAR(((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Santiago')::date,'YYYY-MM-DD') AS day
       FROM delivery_expenses WHERE organization_id=$1

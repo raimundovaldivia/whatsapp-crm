@@ -14,14 +14,14 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
       created_at timestamp DEFAULT NOW(), updated_at timestamp DEFAULT NOW(), delivered_at timestamp,
       payment_method text DEFAULT 'transferencia', payment_previous_status text, payment_record_source text,
       payment_marked_at timestamp, payment_marked_by integer, payment_cash_amount numeric,
-      payment_transfer_amount numeric, total_price numeric DEFAULT 18063,
+      payment_transfer_amount numeric, total_price numeric DEFAULT 18063, dispatch_details jsonb,
       last_attempt_status text, delivery_date date
     );
     CREATE TABLE shopify_orders (
       shopify_order_id text PRIMARY KEY, organization_id integer, financial_status text, crm_status text,
       payment_method text DEFAULT 'transferencia', payment_previous_status text, payment_record_source text,
       payment_marked_at timestamp, payment_marked_by integer, payment_cash_amount numeric,
-      payment_transfer_amount numeric, total_price numeric DEFAULT 18063,
+      payment_transfer_amount numeric, total_price numeric DEFAULT 18063, dispatch_details jsonb,
       delivered_at timestamp, updated_at timestamp DEFAULT NOW()
     );
     CREATE TABLE payment_proofs (

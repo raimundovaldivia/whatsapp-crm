@@ -190,7 +190,7 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001;
 let eggRepurchaseTimer;
 
-const { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema } = require('./db/setup');
+const { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails } = require('./db/setup');
 
 require('./services/database-startup').prepareDatabase(setupDatabase, process.env, () =>
   ensureDispatchAddressColumns(require('./db/database').getPool())
@@ -201,7 +201,10 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureWebOrderNoticeWordings(pool);
   await ensureOrderNoticeLanes(pool);
   await ensureCollectionHoldColumns(pool);
-  if (process.env.SKIP_DATABASE_SETUP === '1') await ensurePaymentResetColumns(pool);
+  if (process.env.SKIP_DATABASE_SETUP === '1') {
+    await ensurePaymentResetColumns(pool);
+    await ensureDispatchDetails(pool);
+  }
   await ensureOrderInstallments(pool);
   await ensureDeliveryCashCollections(pool);
   await ensurePaymentAccountCredits(pool);

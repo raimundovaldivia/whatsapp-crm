@@ -14,7 +14,7 @@ const CLOSED = new Set(['entregado', 'partial', 'cancelled', 'postponed', 'not_d
  * el pedido. La parada permanece en la ruta original como evidencia del
  * intento y deja de formar parte de la carga pendiente.
  */
-async function recordRouteOutcome(client, orgId, source, id, status, note = '') {
+async function recordRouteOutcome(client, orgId, source, id, status, note = '', occurredAt = null) {
   const stopKey = `${source}_${String(id)}`;
   const { rows } = await client.query(
     `SELECT id, status, orders, stop_statuses
@@ -41,11 +41,11 @@ async function recordRouteOutcome(client, orgId, source, id, status, note = '') 
           SET stop_statuses = COALESCE(stop_statuses, '{}'::jsonb) || jsonb_build_object($1::text, $2::text),
               stop_notes = CASE WHEN $3::text = '' THEN COALESCE(stop_notes, '{}'::jsonb)
                                 ELSE COALESCE(stop_notes, '{}'::jsonb) || jsonb_build_object($1::text, $3::text) END,
-              stop_times = COALESCE(stop_times, '{}'::jsonb) || jsonb_build_object($1::text, to_jsonb(NOW())),
+              stop_times = COALESCE(stop_times, '{}'::jsonb) || jsonb_build_object($1::text, to_jsonb(COALESCE($7::timestamptz, NOW()))),
               status = CASE WHEN $4::boolean THEN 'completed' ELSE status END,
               completed_at = CASE WHEN $4::boolean THEN COALESCE(completed_at, NOW()) ELSE completed_at END
         WHERE id = $5 AND organization_id = $6`,
-      [stopKey, status, String(note || '').slice(0, 500), allDone, route.id, orgId]
+      [stopKey, status, String(note || '').slice(0, 500), allDone, route.id, orgId, occurredAt]
     );
     touched.push(route.id);
   }
