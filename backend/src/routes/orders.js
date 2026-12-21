@@ -1623,6 +1623,106 @@ function dispatchSummary(order) {
 
 const REVERSIBLE_ORDER_STATUSES = ['draft', 'sent', 'payment_received', 'nuevo', 'por_despachar', 'asignado_ruta', 'en_camino', 'no_entregado', 'entregado'];
 
+// Corrige la contabilización sin repetir la entrega ni iniciar una cobranza.
+router.patch('/history-payment-method', async (req, res) => {
+  const { source, id, paymentMethod, paymentVersion } = req.body || {};
+  const key = typeof id === 'string' || Number.isSafeInteger(id) ? String(id) : '';
+  const bot = source === 'bot';
+  const validId = bot ? /^[1-9]\d*$/.test(key) && Number(key) <= 2147483647
+    : /^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(key);
+  if ((!bot && source !== 'shopify') || !validId || !['efectivo', 'transferencia'].includes(paymentMethod)
+      || typeof paymentVersion !== 'string' || !paymentVersion || paymentVersion.length > 80) {
+    return res.status(400).json({ error: 'Indica un pedido y un medio de pago válidos.' });
+  }
+
+  const table = bot ? 'orders' : 'shopify_orders';
+  const idColumn = bot ? 'id' : 'shopify_order_id';
+  const statusColumn = bot ? 'status' : 'financial_status';
+  const stopKey = source + '_' + key;
+  let client;
+  try {
+    client = await getPool().connect();
+    await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['charge:' + req.orgId + ':' + source + ':' + key]);
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('chat-payment-proofs'), $1::integer)", [req.orgId]);
+    const { rows: routes } = await client.query(
+      "SELECT id FROM delivery_routes WHERE organization_id=$1 AND status <> 'draft' " +
+      "AND stop_statuses->>$2 IN ('entregado', 'partial') ORDER BY id FOR UPDATE",
+      [req.orgId, stopKey]
+    );
+    const { rows: [order] } = await client.query(
+      'SELECT *, updated_at::text AS payment_version FROM ' + table +
+      ' WHERE ' + idColumn + '=$1 AND organization_id=$2 FOR UPDATE',
+      [key, req.orgId]
+    );
+    if (!order) throw Object.assign(new Error('Pedido no encontrado.'), { status: 404 });
+    if (order.payment_version !== paymentVersion) {
+      throw Object.assign(new Error('El pedido cambió. Actualiza Cobranza y revisa el pago.'), { status: 409 });
+    }
+
+    const status = String(order[statusColumn]).toLowerCase();
+    const deliveryStatus = bot ? order.status : order.crm_status;
+    const delivered = Boolean(order.delivered_at || deliveryStatus === 'entregado' || routes.length);
+    const locallyRecorded = [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(order.payment_record_source);
+    if (!locallyRecorded || (bot && order.shopify_order_id) ||
+        (!bot && (order.cancelled_at || order.raw_json?.cancelledAt || ['cancelled', 'cancelado'].includes(deliveryStatus))) ||
+        !['efectivo', 'transferencia'].includes(order.payment_method) || order.payment_method === paymentMethod ||
+        (order.payment_method === 'efectivo' && status !== 'paid') ||
+        (order.payment_method === 'transferencia' && !delivered && status !== 'paid') ||
+        (bot ? !['entregado', 'paid'].includes(status) : ['voided', 'refunded', 'partially_refunded'].includes(status)) ||
+        (!bot && status === 'paid' && !order.payment_marked_at)) {
+      throw Object.assign(new Error('Este registro no admite cambiar el medio de pago desde Cobranza.'), { status: 409 });
+    }
+
+    const { rows: [evidence] } = await client.query(
+      "SELECT EXISTS (SELECT 1 FROM payment_proofs WHERE organization_id=$1 AND $2='bot' AND order_id::text=$3 " +
+      "AND (status IN ('verified','pre_verified') OR bank_movement_id IS NOT NULL)) OR EXISTS (" +
+      "SELECT 1 FROM bank_movements b CROSS JOIN LATERAL jsonb_array_elements(" +
+      "CASE WHEN jsonb_typeof(b.matched_orders)='array' THEN b.matched_orders ELSE '[]'::jsonb END) AS matched " +
+      "WHERE b.organization_id=$1 AND b.status='matched' AND matched->>'source'=$2 AND matched->>'id'=$3) AS confirmed",
+      [req.orgId, source, key]
+    );
+    if (evidence.confirmed || await installmentTotal(client, req.orgId, source, key) > 0) {
+      throw Object.assign(new Error('El pedido tiene abonos o un pago conciliado. Revisa sus registros antes de corregirlo.'), { status: 409 });
+    }
+
+    const total = Math.round(Number(order.total_price));
+    if (!Number.isSafeInteger(total) || total <= 0) {
+      throw Object.assign(new Error('El pedido no tiene un total válido.'), { status: 409 });
+    }
+    const { cash, transfer } = paymentBreakdown(paymentMethod, total);
+    const previousStatus = REVERSIBLE_ORDER_STATUSES.includes(order.payment_previous_status)
+      ? order.payment_previous_status : 'nuevo';
+    const unpaidStatus = bot ? (delivered ? 'entregado' : previousStatus) : 'pending';
+    const nextStatus = cash > 0 ? 'paid' : unpaidStatus;
+
+    await client.query(
+      'UPDATE ' + table + ' SET payment_method=$3, payment_cash_amount=$4, payment_transfer_amount=$5, ' +
+      statusColumn + '=$6, payment_record_source=' + (order.warehouse_sale ? "'warehouse'" : "'collection_payment_edit'") + ', ' +
+      'payment_marked_at=CASE WHEN $4::numeric > 0 THEN COALESCE(delivered_at, payment_marked_at, NOW()) END, ' +
+      'payment_marked_by=CASE WHEN $4::numeric > 0 THEN $7::int END, payment_previous_status=NULL, updated_at=NOW() ' +
+      'WHERE ' + idColumn + '=$2 AND organization_id=$1',
+      [req.orgId, key, paymentMethod, cash, transfer, nextStatus, req.userId]
+    );
+    if (routes.length) {
+      await client.query(
+        "UPDATE delivery_routes SET stop_payments=COALESCE(stop_payments, '{}'::jsonb) || jsonb_build_object($2::text, $3::text), " +
+        "stop_payment_amounts=COALESCE(stop_payment_amounts, '{}'::jsonb) || jsonb_build_object($2::text, $4::jsonb) " +
+        'WHERE organization_id=$1 AND id=ANY($5::int[])',
+        [req.orgId, stopKey, paymentMethod, JSON.stringify({ cash, transfer }), routes.map(({ id }) => id)]
+      );
+    }
+    await client.query('COMMIT');
+    return res.json({ success: true });
+  } catch (err) {
+    await client?.query('ROLLBACK').catch(() => {});
+    if (!err.status) console.error('[Orders/history-payment-method]', err.message);
+    return res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo corregir el pago.' });
+  } finally {
+    client?.release();
+  }
+});
+
 router.patch('/:id/unmark-paid', (req, res) => unmarkPaid(req, res, 'bot'));
 router.patch('/shopify/:id/unmark-paid', (req, res) => unmarkPaid(req, res, 'shopify'));
 

@@ -39,7 +39,7 @@ async function getDeliveredRoutes(pool, orgId) {
   return routes;
 }
 
-async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {}) {
+async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEditPayments = false } = {}) {
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
@@ -62,6 +62,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
               o.payment_marked_at AS payment_date,
               o.payment_marked_at::text AS payment_mark, o.payment_record_source,
               o.payment_previous_status, o.shopify_order_id IS NOT NULL AS linked_shopify,
+              o.updated_at::text AS payment_version,
               COALESCE(o.charge_request_count, 0) AS charge_request_count,
               c.id AS linked_conversation_id
          FROM orders o
@@ -91,6 +92,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
               s.financial_status,
               s.payment_method, COALESCE(s.delivered_at,s.shopify_created_at,s.synced_at), s.payment_marked_at,
               s.payment_marked_at::text, s.payment_record_source, s.payment_previous_status, FALSE,
+              s.updated_at::text,
               COALESCE(s.charge_request_count, 0), NULL::integer
          FROM shopify_orders s
          LEFT JOIN LATERAL (
@@ -248,6 +250,14 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       collection_status: collectionStates.get(`${row.source}:${row.id}`) || null,
       cash_payment_date: cashPaymentDate, transfer_payment_date: transferPaymentDate,
       payment_mark: row.payment_mark,
+      editable_payment_version: canEditPayments && !row.linked_shopify && !bank && !proof?.bank_movement_id
+        && !['verified', 'pre_verified'].includes(proof?.status) && !installments.length
+        && [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(row.payment_record_source)
+        && ['efectivo', 'transferencia'].includes(row.payment_method)
+        && !['voided', 'refunded', 'partially_refunded'].includes(String(row.status).toLowerCase())
+        && (String(row.status).toLowerCase() === 'paid' ? row.source === 'bot' || row.payment_mark
+          : row.payment_method === 'transferencia' && (row.source === 'shopify' || row.status === 'entregado'))
+        ? row.payment_version : null,
       can_reset_payment: String(row.status).toLowerCase() === 'paid' && !row.linked_shopify && !bank
         && !proof?.bank_movement_id && (proof?.verification_method === 'chat_installment'
           || !['verified', 'pre_verified'].includes(proof?.status))

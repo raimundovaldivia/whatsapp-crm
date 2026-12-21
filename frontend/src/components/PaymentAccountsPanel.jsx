@@ -319,6 +319,35 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     }
   };
 
+  const editPaymentMethod = async order => {
+    if (paymentRequestRef.current || loading) return;
+    const cash = order.payment_method === 'transferencia';
+    const newMethod = cash ? 'efectivo' : 'transferencia';
+    const effect = cash ? `Se registrarán ${CLP(order.amount)} en efectivo.`
+      : `Se quitará el efectivo registrado y quedarán ${CLP(order.amount)} pendientes de confirmar por transferencia.`;
+    if (!window.confirm(`¿Cambiar el medio de pago de ${order.label} a ${newMethod}? ${effect}`)) return;
+    const sessionToken = authSession.token;
+    paymentRequestRef.current = true;
+    setSavingPayment(new Set([orderKey(order)]));
+    setPaymentNotice('');
+    setError('');
+    try {
+      await api.patch('/orders/history-payment-method', {
+        source: order.source, id: order.id, paymentMethod: newMethod, paymentVersion: order.editable_payment_version,
+      });
+      if (!authSession.isCurrent(sessionToken)) return;
+      setPaymentNotice(`Medio de pago actualizado en ${order.label}.`);
+      await load({ preserveList: true });
+    } catch (err) {
+      if (authSession.isCurrent(sessionToken)) {
+        setError(err.response?.data?.error || 'No se pudo corregir el medio de pago. Actualiza Cobranza para revisar el pedido.');
+      }
+    } finally {
+      paymentRequestRef.current = false;
+      setSavingPayment(null);
+    }
+  };
+
   const resetPayment = async order => {
     if (paymentRequestRef.current || loading) return;
     if (!window.confirm(`¿Restablecer el pago de ${order.label}? Se quitará la marcación manual del pedido.`)) return;
@@ -597,9 +626,14 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
 
   const orderPaymentAction = order => {
     const status = paymentStatus(order);
+    const editPayment = order.editable_payment_version && <button type="button" style={inputStyle} disabled={busy || loading}
+      aria-label={`Editar medio de pago de ${order.label}`} onClick={() => void editPaymentMethod(order)}>
+      {savingPayment?.has(orderKey(order)) ? 'Guardando…' : 'Editar medio de pago'}
+    </button>;
     if (status === 'paid') {
       return <div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:6 }}>
         <span style={{ color:colors.success, whiteSpace:'nowrap' }}>✓ Pagado</span>
+        {editPayment}
         {order.can_reset_payment && <button type="button" style={inputStyle} disabled={busy || loading}
           aria-label={`Restablecer pago de ${order.label}`} onClick={() => void resetPayment(order)}>
           {savingPayment?.has(orderKey(order)) ? 'Guardando…' : 'Restablecer pago'}
@@ -609,6 +643,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     if (status === 'closed') return <span style={{ color:colors.textSecondary }}>Anulado o reembolsado</span>;
     const canInstallment = Array.isArray(order.installments) && ['transferencia', 'mixto'].includes(order.payment_method) && order.balance > 0;
     return <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
+      {editPayment}
       {canInstallment && <button type="button" disabled={busy || loading} style={inputStyle}
         onClick={() => openInstallment(order)}>Registrar abono</button>}
       {canInstallment && <button type="button" disabled={busy || loading} style={inputStyle}
