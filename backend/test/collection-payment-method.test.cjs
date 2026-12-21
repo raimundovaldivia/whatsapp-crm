@@ -25,11 +25,16 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
     CREATE TABLE payment_proofs (organization_id integer, order_id integer, status text, bank_movement_id integer, verification_method text);
     CREATE TABLE bank_movements (organization_id integer, status text, matched_orders jsonb);
     CREATE TABLE order_installments (organization_id integer, source text, order_id text, amount numeric);
+    CREATE TABLE delivery_cash_collections (organization_id integer, source text, order_id text, status text, collected_amount integer);
     INSERT INTO orders (id, organization_id, status, delivered_at, payment_marked_at) VALUES
       (1206,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
       (1207,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
       (1208,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
-      (1209,2,'paid','2026-12-21 13:00','2026-12-21 13:00');
+      (1209,2,'paid','2026-12-21 13:00','2026-12-21 13:00'),
+      (1210,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
+      (1211,1,'paid','2026-12-21 13:00','2026-12-21 13:00');
+    UPDATE orders SET payment_record_source='installments' WHERE id=1211;
+    INSERT INTO delivery_cash_collections VALUES (1,'bot','1210','collected',60000);
     INSERT INTO delivery_routes (id, organization_id, status, stop_statuses, stop_payments, stop_payment_amounts) VALUES
       (20,1,'completed','{"bot_1206":"entregado"}','{"bot_1206":"efectivo"}','{"bot_1206":{"cash":60000,"transfer":0}}'),
       (21,2,'completed','{"bot_1206":"entregado"}','{"bot_1206":"efectivo"}','{"bot_1206":{"cash":60000,"transfer":0}}');
@@ -119,6 +124,9 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal(staleReset.body.code, 'PAYMENT_CHANGED');
   assert.equal((await reset(1207)).statusCode, 409);
   assert.equal((await reset(1208)).statusCode, 409);
+  assert.equal((await reset(1210)).statusCode, 409);
+  assert.equal((await reset(1211)).statusCode, 409);
+  await db.query("UPDATE orders SET payment_record_source='historical_reconciliation', updated_at=NOW() WHERE id=$1", [1206]);
   assert.equal((await reset(1206)).statusCode, 200);
   const resetOrder = await orderFor(1206);
   assert.equal(resetOrder.status, 'entregado');

@@ -1,4 +1,5 @@
 const { getPool, normalizePhone } = require('../db/database');
+const { canResetCashPayment } = require('../utils/payment-breakdown');
 const { getCustomerReviewableProofs, getPendingCharges } = require('./payment-collection');
 
 const OPENING_DATE = '2026-09-01';
@@ -240,11 +241,12 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
     });
     if (row.source === 'bot') accountByOrder.set(String(row.id), key);
     const route = routes?.get(`${row.source}_${row.id}`);
-    const canEditLocalPayment = canEditPayments && !row.linked_shopify && !bank && !proof?.bank_movement_id
-      && !['verified', 'pre_verified'].includes(proof?.status) && !installments.length
-      && [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(row.payment_record_source);
+    const canChangePayment = canEditPayments && !row.linked_shopify && !bank && !proof?.bank_movement_id
+      && !['verified', 'pre_verified'].includes(proof?.status) && !installments.length;
+    const canEditLocalPayment = canChangePayment && [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(row.payment_record_source);
     const paid = String(row.status).toLowerCase() === 'paid';
-    const canResetCash = canEditLocalPayment && paid && row.payment_method === 'efectivo' && (row.source === 'bot' || Boolean(row.payment_mark));
+    const canResetCash = canChangePayment && paid && row.payment_method === 'efectivo'
+      && canResetCashPayment(row.source, row.payment_record_source, row.payment_mark);
     accounts.get(key).orders.push({
       source: row.source, id: row.id, label: row.label, amount, status: row.status,
       conversation_id: row.conversation_id, customer_phone: row.phone || null,
