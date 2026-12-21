@@ -74,3 +74,14 @@ export function orderPaymentResetPayload(order) {
     ...(order.payment_method === 'efectivo' && { cashPaymentVersion: order.payment_version }),
   };
 }
+
+export function orderPaymentEditPayload(order, { method, paidOn, keepPending }) {
+  return {
+    source: order.source,
+    id: order.id,
+    paymentMethod: method,
+    paymentVersion: order.editable_payment_version ?? order.payment_version,
+    paidOn,
+    keepPending,
+  };
+}

@@ -17,7 +17,7 @@ const { getPool } = require('../db/database');
 const { installmentTotal, transferAmount } = require('../services/order-installments');
 const shopifyApi  = require('../services/shopify-api');
 const collection  = require('../services/payment-collection');
-const { paymentBreakdown, canResetCashPayment, isResetCashPayment } = require('../utils/payment-breakdown');
+const { paymentBreakdown, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod } = require('../utils/payment-breakdown');
 const { isValidISODate, todayISOChile } = require('../services/business-date');
 const { recordRouteOutcome } = require('../services/delivery-attempts');
 const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
@@ -252,6 +252,7 @@ router.get('/', async (req, res) => {
         ...(showBilling && { billing_snapshot }),
         customer_name:    o.customer_name_resolved || o.customer_name,
         status:           displayedBotStatus(o),
+        can_edit_payment_method: showBilling && canEditOrderPaymentMethod('bot', o),
         delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
         items:            safeJSON(o.items, []),
         shipping_address: addr,
@@ -399,6 +400,8 @@ router.get('/shopify', async (req, res) => {
     const { rows } = await pool.query(`
       SELECT
         so.*,
+        so.updated_at::text AS payment_version,
+        so.payment_marked_at::text AS payment_mark,
         ct.address1   AS contact_address1,
         ct.address2 AS contact_address2, ct.address_description AS contact_description,
         ct.city       AS contact_city,
@@ -421,7 +424,8 @@ router.get('/shopify', async (req, res) => {
     // La dirección guardada con el pedido incluye el departamento de esa entrega.
     // Los pedidos sin dirección pueden usar la ficha del contacto.
     const orders = rows.map(o => {
-      const result = { ...o, delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o) };
+      const result = { ...o, delivery_follow_up: deliveryFollowUp.deliveryFollowUp(o),
+        can_edit_payment_method: ['owner', 'admin', 'supervisor'].includes(req.role) && canEditOrderPaymentMethod('shopify', o) };
       result.delivery_zone = orderDeliveryLocation(o, 'shopify').zone;
       const location = shopifyAddress(o);
       result.shipping_address1 = location.address || o.contact_address1;
@@ -1661,13 +1665,13 @@ const REVERSIBLE_ORDER_STATUSES = ['draft', 'sent', 'payment_received', 'nuevo',
 
 // Corrige la contabilización sin repetir la entrega ni iniciar una cobranza.
 router.patch('/history-payment-method', async (req, res) => {
-  const { source, id, paymentMethod, paymentVersion, paidOn = null } = req.body || {};
+  const { source, id, paymentMethod, paymentVersion, paidOn = null, keepPending = false } = req.body || {};
   const key = typeof id === 'string' || Number.isSafeInteger(id) ? String(id) : '';
   const bot = source === 'bot';
   const validId = bot ? /^[1-9]\d*$/.test(key) && Number(key) <= 2147483647
     : /^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(key);
   if ((!bot && source !== 'shopify') || !validId || !['efectivo', 'transferencia'].includes(paymentMethod)
-      || typeof paymentVersion !== 'string' || !paymentVersion || paymentVersion.length > 80) {
+      || typeof paymentVersion !== 'string' || !paymentVersion || paymentVersion.length > 80 || typeof keepPending !== 'boolean') {
     return res.status(400).json({ error: 'Indica un pedido y un medio de pago válidos.' });
   }
 
@@ -1699,15 +1703,12 @@ router.patch('/history-payment-method', async (req, res) => {
     const status = String(order[statusColumn]).toLowerCase();
     const deliveryStatus = bot ? order.status : order.crm_status;
     const delivered = Boolean(order.delivered_at || deliveryStatus === 'entregado' || routeIds.length);
-    const locallyRecorded = [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(order.payment_record_source);
-    if (!locallyRecorded || (bot && order.shopify_order_id) ||
-        (!bot && (order.cancelled_at || order.raw_json?.cancelledAt || ['cancelled', 'cancelado'].includes(deliveryStatus))) ||
-        !['efectivo', 'transferencia'].includes(order.payment_method) ||
-        (order.payment_method === 'efectivo' && status !== 'paid') ||
-        (order.payment_method === 'transferencia' && !delivered && status !== 'paid') ||
-        (bot ? !['entregado', 'paid'].includes(status) : ['voided', 'refunded', 'partially_refunded'].includes(status)) ||
-        (!bot && status === 'paid' && !order.payment_marked_at)) {
-      throw Object.assign(new Error('Este registro no admite editar el pago desde Cobranza.'), { status: 409 });
+    const wasPaid = status === 'paid' && !isResetCashPayment(order);
+    if (!canEditOrderPaymentMethod(source, order, routeIds.length > 0)) {
+      throw Object.assign(new Error('Este pedido no admite cambiar el medio de pago desde Resel.'), { status: 409 });
+    }
+    if (keepPending && (wasPaid || paidOn !== null)) {
+      throw Object.assign(new Error('Revisa el estado del pago antes de cambiar el medio.'), { status: 409 });
     }
 
     const { rows: [evidence] } = await client.query(
@@ -1715,15 +1716,18 @@ router.patch('/history-payment-method', async (req, res) => {
       "AND (status IN ('verified','pre_verified') OR bank_movement_id IS NOT NULL)) OR EXISTS (" +
       "SELECT 1 FROM bank_movements b CROSS JOIN LATERAL jsonb_array_elements(" +
       "CASE WHEN jsonb_typeof(b.matched_orders)='array' THEN b.matched_orders ELSE '[]'::jsonb END) AS matched " +
-      "WHERE b.organization_id=$1 AND b.status='matched' AND matched->>'source'=$2 AND matched->>'id'=$3) AS confirmed",
-      [req.orgId, source, key]
+      "WHERE b.organization_id=$1 AND b.status='matched' AND matched->>'source'=$2 AND matched->>'id'=$3) OR EXISTS (" +
+      "SELECT 1 FROM delivery_cash_collections WHERE organization_id=$1 AND source=$2 AND order_id=$3 " +
+      "AND status='collected' AND collected_amount > 0) OR EXISTS (SELECT 1 FROM delivery_routes " +
+      "WHERE organization_id=$1 AND id=ANY($4::int[]) AND stop_payments->>$5='mixto') AS confirmed",
+      [req.orgId, source, key, routeIds, stopKey]
     );
     if (evidence.confirmed || await installmentTotal(client, req.orgId, source, key) > 0) {
       throw Object.assign(new Error('El pedido tiene abonos o un pago conciliado. Revisa sus registros antes de corregirlo.'), { status: 409 });
     }
 
     const dateOnly = paymentMethod === order.payment_method;
-    if (dateOnly && (status !== 'paid' || paidOn === null)) {
+    if (dateOnly && (!wasPaid || paidOn === null)) {
       throw Object.assign(new Error('Selecciona la fecha de un pago registrado o cambia el medio de pago.'), { status: 400 });
     }
     if (!dateOnly && paymentMethod === 'transferencia' && paidOn !== null) {
@@ -1734,10 +1738,12 @@ router.patch('/history-payment-method', async (req, res) => {
     if (!Number.isSafeInteger(total) || total <= 0) {
       throw Object.assign(new Error('El pedido no tiene un total válido.'), { status: 409 });
     }
-    const { cash, transfer } = paymentBreakdown(paymentMethod, total);
+    const { cash: fullCash, transfer } = paymentBreakdown(paymentMethod, total);
+    const cash = keepPending ? 0 : fullCash;
+    const cashPending = paymentMethod === 'efectivo' && cash === 0;
     const previousStatus = REVERSIBLE_ORDER_STATUSES.includes(order.payment_previous_status)
       ? order.payment_previous_status : 'nuevo';
-    const unpaidStatus = bot ? (delivered ? 'entregado' : previousStatus) : 'pending';
+    const unpaidStatus = bot ? (delivered ? 'entregado' : wasPaid ? previousStatus : displayedBotStatus(order)) : 'pending';
     const nextStatus = cash > 0 ? 'paid' : unpaidStatus;
 
     if (dateOnly) {
@@ -1750,7 +1756,7 @@ router.patch('/history-payment-method', async (req, res) => {
         payment_marked_by=CASE WHEN $4::numeric > 0 THEN $7::int END, payment_previous_status=NULL, updated_at=NOW()
         WHERE ${idColumn}=$2 AND organization_id=$1`,
         [req.orgId, key, paymentMethod, cash, transfer, nextStatus, req.userId, paidOn,
-          order.warehouse_sale ? 'warehouse' : 'collection_payment_edit']
+          cashPending ? 'collection_cash_reset' : order.warehouse_sale ? 'warehouse' : 'collection_payment_edit']
       );
     }
     if (routeIds.length && (!dateOnly || cash > 0)) {
@@ -1760,8 +1766,8 @@ router.patch('/history-payment-method', async (req, res) => {
           WHERE organization_id=$1 AND id=ANY($4::int[]) AND COALESCE(stop_payments->>$2, 'efectivo')='efectivo'`,
           [req.orgId, stopKey, paidOn, routeIds]);
       } else {
-        const amounts = { cash, transfer, ...(cash > 0 && paidOn && { cashPaidOn: paidOn }) };
-        await saveRoutePayment(client, req.orgId, stopKey, routeIds, paymentMethod, amounts);
+        const amounts = { cash, transfer, ...(cash > 0 && paidOn && { cashPaidOn: paidOn }), ...(cashPending && { cashPending: true }) };
+        await saveRoutePayment(client, req.orgId, stopKey, routeIds, cashPending ? null : paymentMethod, amounts);
       }
     }
     await client.query('COMMIT');

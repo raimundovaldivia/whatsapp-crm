@@ -63,10 +63,10 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
 
   const orderFor = async id => (await db.query('SELECT *, updated_at::text AS version, payment_marked_at::text AS payment_mark FROM orders WHERE id=$1', [id])).rows[0];
   const routeFor = async id => (await db.query('SELECT * FROM delivery_routes WHERE id=$1', [id])).rows[0];
-  async function edit(id, paymentMethod, version, paidOn) {
+  async function edit(id, paymentMethod, version, paidOn, keepPending) {
     const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
     const paymentVersion = version ?? (await orderFor(id)).version;
-    await handlers.get('/history-payment-method')({ orgId: 1, userId: 8, body: { source: 'bot', id, paymentMethod, paymentVersion, paidOn } }, res);
+    await handlers.get('/history-payment-method')({ orgId: 1, userId: 8, body: { source: 'bot', id, paymentMethod, paymentVersion, paidOn, keepPending } }, res);
     assert.notEqual(res.statusCode, 500, JSON.stringify(res.body));
     return res.statusCode;
   }
@@ -126,6 +126,8 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal((await reset(1208)).statusCode, 409);
   assert.equal((await reset(1210)).statusCode, 409);
   assert.equal((await reset(1211)).statusCode, 409);
+  assert.equal(await edit(1210, 'transferencia', null, null, true), 409);
+  assert.equal(await edit(1206, 'transferencia', null, null, true), 409);
   await db.query("UPDATE orders SET payment_record_source='historical_reconciliation', updated_at=NOW() WHERE id=$1", [1206]);
   assert.equal((await reset(1206)).statusCode, 200);
   const resetOrder = await orderFor(1206);
@@ -142,6 +144,22 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   const resetReport = summarize([resetRoute], [{ ...resetOrder, source: 'bot' }], [], paidOn, '2026-12-21');
   assert.equal(resetReport.cash, 0);
   assert.equal(resetReport.byDriver[0].deliveries, 1);
+
+  assert.equal(await edit(1206, 'transferencia', null, null, true), 200);
+  const pendingTransfer = await orderFor(1206);
+  assert.equal(pendingTransfer.status, 'entregado');
+  assert.equal(pendingTransfer.payment_method, 'transferencia');
+  assert.equal(pendingTransfer.payment_marked_at, null);
+  assert.equal(Number(pendingTransfer.payment_transfer_amount), 60000);
+  assert.equal(pendingTransfer.delivered_at.toISOString(), before.delivered_at.toISOString());
+  assert.deepEqual((await routeFor(20)).stop_payment_amounts.bot_1206, { cash: 0, transfer: 60000 });
+  assert.equal(await edit(1206, 'efectivo', null, null, true), 200);
+  const cashAfterSwitch = await orderFor(1206);
+  assert.equal(cashAfterSwitch.status, 'entregado');
+  assert.equal(cashAfterSwitch.payment_method, 'efectivo');
+  assert.equal(cashAfterSwitch.payment_marked_at, null);
+  assert.equal(Number(cashAfterSwitch.payment_cash_amount), 0);
+  assert.deepEqual((await routeFor(20)).stop_payment_amounts.bot_1206, { cash: 0, transfer: 0, cashPending: true });
 
   const blocked = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
   await handlers.get('/:id/status')({ orgId: 1, userId: 8, params: { id: '1206' }, body: { status: 'paid' } }, blocked);
@@ -205,5 +223,6 @@ test('Cobranza muestra el efectivo restablecido como pendiente, aunque el estado
   assert.equal(pending.balance, 90000);
   assert.equal(pending.payment_date, undefined);
   assert.equal(pending.can_reset_payment, false);
+  assert.equal(pending.editable_payment_version, 'version');
   assert.equal(paid.payment_date, '2026-12-21T14:00:00.000Z');
 });

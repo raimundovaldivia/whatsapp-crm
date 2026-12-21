@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { orderPaymentResetPayload, saveCollectionPayment } from './account-collection.mjs';
+import { orderPaymentEditPayload, orderPaymentResetPayload, saveCollectionPayment } from './account-collection.mjs';
 
 const order = {
   id: '1206', source: 'bot', status: 'paid', payment_method: 'efectivo',
@@ -79,4 +79,14 @@ test('Pedidos recarga una edición del total y requiere una nueva confirmación'
   });
   assert.equal(saved, false);
   assert.equal(attempts, 1);
+});
+
+test('Pedidos y Cobranza envían la misma corrección de medio y conservan el saldo pendiente', () => {
+  const changes = { method: 'transferencia', paidOn: null, keepPending: true };
+  const raw = { source: 'bot', id: '1206', payment_version: '2026-12-21 13:00:00.123456' };
+  const account = { source: raw.source, id: raw.id, editable_payment_version: raw.payment_version };
+  const expected = { source: 'bot', id: '1206', paymentMethod: 'transferencia',
+    paymentVersion: raw.payment_version, paidOn: null, keepPending: true };
+  assert.deepEqual(orderPaymentEditPayload(raw, changes), expected);
+  assert.deepEqual(orderPaymentEditPayload(account, changes), expected);
 });

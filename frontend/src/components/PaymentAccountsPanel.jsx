@@ -5,7 +5,8 @@ import { authSession } from '../utils/browser-session.js';
 import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
 import { useTheme } from '../theme.js';
 import './PaymentAccountsPanel.css';
-import { collectionOrders, groupByDeliveryRoute, saveCollectionPayment } from '../utils/account-collection.mjs';
+import OrderPaymentDialog from './OrderPaymentDialog.jsx';
+import { collectionOrders, groupByDeliveryRoute, orderPaymentEditPayload, saveCollectionPayment } from '../utils/account-collection.mjs';
 
 const CLP = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
 const todayMonth = () => new Date().toLocaleDateString('en-CA', { year:'numeric', month:'2-digit', timeZone:'America/Santiago' }).slice(0, 7);
@@ -128,12 +129,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [reminderResults, setReminderResults] = useState(null);
   const reminderDialogRef = useRef(null);
   const installmentDialogRef = useRef(null);
-  const paymentEditDialog = useRef(null);
   const [paymentEdit, setPaymentEdit] = useState(null);
-  const paymentEditHasDate = paymentEdit && (paymentEdit.method === 'efectivo'
-    || (paymentEdit.method === paymentEdit.order.payment_method && paymentStatus(paymentEdit.order) === 'paid'));
-  const paymentEditChanged = paymentEdit && (paymentEdit.method !== paymentEdit.order.payment_method
-    || (paymentEditHasDate && paymentEdit.paidOn !== paymentEdit.originalDate));
   const [installment, setInstallment] = useState(null);
   const [installmentReceivers, setInstallmentReceivers] = useState([]);
   const [loadingReceivers, setLoadingReceivers] = useState(false);
@@ -343,20 +339,12 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     }
   };
 
-  const openPaymentEdit = order => {
-    const originalDate = order.payment_date ? new Date(order.payment_date).toLocaleDateString('sv-SE', { timeZone: 'America/Santiago' }) : '';
-    setPaymentEdit({ order, method: order.payment_method, originalDate, paidOn: originalDate || todayChile(), error: '' });
-    paymentEditDialog.current.showModal();
-  };
-
-  const savePaymentEdit = async event => {
-    event.preventDefault();
-    if (paymentRequestRef.current || loading || !paymentEditChanged) return;
-    const { order, method, paidOn } = paymentEdit;
+  const savePaymentEdit = async changes => {
+    if (paymentRequestRef.current || loading) return;
+    const order = paymentEdit;
     const sessionToken = authSession.token;
     paymentRequestRef.current = true;
     setSavingPayment(new Set([orderKey(order)]));
-    setPaymentEdit({ ...paymentEdit, error: '' });
     setPaymentNotice('');
     setError('');
     try {
@@ -364,20 +352,11 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         order,
         canSave: current => Boolean(current.editable_payment_version),
         refresh: () => refreshPayment(order, sessionToken),
-        save: current => api.patch('/orders/history-payment-method', {
-          source: current.source, id: current.id, paymentMethod: method, paymentVersion: current.editable_payment_version,
-          paidOn: paymentEditHasDate ? paidOn : null,
-        }),
+        save: current => api.patch('/orders/history-payment-method', orderPaymentEditPayload(current, changes)),
       });
-      if (!authSession.isCurrent(sessionToken)) return;
-      paymentEditDialog.current.close();
-      if (!saved) return;
+      if (!authSession.isCurrent(sessionToken) || !saved) return;
       setPaymentNotice(`Pago de ${order.label} actualizado.`);
       await load({ preserveList: true });
-    } catch (err) {
-      if (authSession.isCurrent(sessionToken)) {
-        setPaymentEdit({ ...paymentEdit, error: err.response?.data?.error || 'No se pudo guardar la corrección del pago.' });
-      }
     } finally {
       paymentRequestRef.current = false;
       setSavingPayment(null);
@@ -672,8 +651,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const orderPaymentAction = order => {
     const status = paymentStatus(order);
     const editPayment = order.editable_payment_version && <button type="button" style={inputStyle} disabled={busy || loading}
-      aria-label={`Editar pago de ${order.label}`} onClick={() => openPaymentEdit(order)}>
-      Editar pago
+      aria-label={`Cambiar medio de pago de ${order.label}`} onClick={() => setPaymentEdit(order)}>
+      Cambiar medio de pago
     </button>;
     if (status === 'paid') {
       return <div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:6 }}>
@@ -996,34 +975,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           </div>
         </form>}
       </dialog>
-      <dialog ref={paymentEditDialog} className="payment-accounts__confirm" aria-labelledby="payment-edit-title"
-        style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}
-        onCancel={event => { if (paymentRequestRef.current) event.preventDefault(); }}>
-        {paymentEdit && <form onSubmit={savePaymentEdit}>
-          <h3 id="payment-edit-title">Editar pago de {paymentEdit.order.label}</h3>
-          <label style={{ display:'block', marginTop:12 }}>Medio de pago
-            <select value={paymentEdit.method} disabled={busy} style={{ ...inputStyle, display:'block', marginTop:4 }}
-              onChange={event => setPaymentEdit({ ...paymentEdit, method:event.target.value, error:'' })}>
-              <option value="efectivo">Efectivo</option>
-              <option value="transferencia">Transferencia</option>
-            </select>
-          </label>
-          {paymentEditHasDate && <label style={{ display:'block', marginTop:12 }}>Fecha de pago
-            <input type="date" required max={todayChile()} value={paymentEdit.paidOn} disabled={busy}
-              style={{ ...inputStyle, display:'block', marginTop:4 }}
-              onChange={event => setPaymentEdit({ ...paymentEdit, paidOn:event.target.value, error:'' })} />
-          </label>}
-          {paymentEdit.method === 'transferencia' && paymentEdit.order.payment_method === 'efectivo' &&
-            <p>Se quitará el efectivo de la rendición y el pago quedará pendiente de confirmar por transferencia.</p>}
-          {paymentEdit.error && <p role="alert">{paymentEdit.error}</p>}
-          <div className="payment-accounts__confirm-actions">
-            <button type="button" style={inputStyle} disabled={busy} onClick={() => paymentEditDialog.current.close()}>Cancelar</button>
-            <button type="submit" style={inputStyle} disabled={busy || !paymentEditChanged || (paymentEditHasDate && !paymentEdit.paidOn)}>
-              {busy ? 'Guardando…' : 'Guardar pago'}
-            </button>
-          </div>
-        </form>}
-      </dialog>
+      {paymentEdit && <OrderPaymentDialog order={paymentEdit} onSave={savePaymentEdit} onClose={() => setPaymentEdit(null)} />}
       <dialog ref={installmentDialogRef} className="payment-accounts__confirm" aria-labelledby="payment-installment-title"
         style={{ background:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}
         onCancel={event => { if (paymentRequestRef.current) event.preventDefault(); }}>
