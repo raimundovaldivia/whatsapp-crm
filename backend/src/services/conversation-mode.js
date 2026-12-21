@@ -1,3 +1,5 @@
+const { isLikelyAutomaticReply, isPurchaseDecline, normalizeInboundText } = require('./inbound-message-policy');
+
 const HUMAN_IDLE_MINUTES = 120;
 const COORDINATION_IDLE_MINUTES = 24 * 60;
 
@@ -40,6 +42,37 @@ async function resumeDivaOnInbound(conversation, database, now = Date.now()) {
     await database.clearLastEscalation(conversation.id).catch(() => {});
   }
   return true;
+}
+
+function requestsCampaignOrder(message) {
+  const text = normalizeInboundText(message);
+  if (isLikelyAutomaticReply(text) || isPurchaseDecline(text)
+    || /\b(?:no|cancel\w*|anul\w*|reclamo)\b/u.test(text)) return false;
+  return /\b(?:hacer|realizar|dejar|armar)\s+(?:un\s+|otro\s+|un\s+nuevo\s+)?pedido\b/u.test(text)
+    || /\b(?:quiero|quisiera|necesito|deseo|me gustaria|puedo|podria|voy a)\s+(?:pedir|comprar|encargar)\b/u.test(text)
+    || /\b(?:quiero|quisiera|necesito|deme|mandeme|envieme|me da|me das|me deja|me dejas)\s+(?:\d+|una?|dos|tres|cuatro|cinco)\s+(?:bandejas?|cajas?|huevos?|huevitos?|docenas?|quesos?)\b/u.test(text);
+}
+
+async function releaseCampaignHoldForOrder(organizationId, conversation, parsed, database) {
+  if (!conversation.campaign_manual_hold || conversation.agent_mode === 'coordinating'
+    || (parsed.type && parsed.type !== 'text') || !requestsCampaignOrder(parsed.text)) return false;
+  if (await database.getSetting(organizationId, 'bot_sales_enabled') === 'false') return false;
+  const result = await database.getPool().query(
+    `UPDATE conversations
+        SET agent_mode = 'ai', campaign_manual_hold = FALSE,
+            agent_mode_changed_at = CURRENT_TIMESTAMP, human_pending_notified_at = NULL,
+            updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND organization_id = $2 AND campaign_manual_hold
+        AND agent_mode = $3 AND last_escalation_at IS NULL
+        AND ($3 <> 'human' OR 'human' IS DISTINCT FROM (
+          SELECT m.sent_by FROM messages m
+          WHERE m.conversation_id = conversations.id AND m.direction = 'outbound'
+            AND m.status IS DISTINCT FROM 'failed'
+          ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+        ))`,
+    [conversation.id, organizationId, conversation.agent_mode],
+  );
+  return result.rowCount > 0;
 }
 
 async function activateDivaForAutomatedMessage(conversationId, database) {
@@ -93,6 +126,7 @@ module.exports = {
   minutesSince,
   shouldResumeDivaOnInbound,
   resumeDivaOnInbound,
+  releaseCampaignHoldForOrder,
   activateDivaForAutomatedMessage,
   keepHumanAfterReply,
   keepHumanAfterEvolutionText,

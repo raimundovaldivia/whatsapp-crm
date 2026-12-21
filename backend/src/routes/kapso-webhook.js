@@ -26,7 +26,7 @@ const mediaCache                = require('../services/media-cache');
 const { handleAgentCommand, hasActiveCampaign } = require('../services/agent-commands');
 const pipelineOutbound          = require('../services/pipeline-outbound');
 const { notifyAdmin, markAdminWindowOpen } = require('../services/admin-notify');
-const { resumeDivaOnInbound, keepHumanAfterReply } = require('../services/conversation-mode');
+const { resumeDivaOnInbound, releaseCampaignHoldForOrder, keepHumanAfterReply } = require('../services/conversation-mode');
 const { isDeliveredOrder, buildPaymentProofReply } = require('../services/payment-proof-reply');
 const campaignGuard = require('../services/broadcast-campaign-guard');
 const { isTerminalConversationReply } = require('../services/inbound-message-policy');
@@ -279,13 +279,26 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
     await service.markAsRead(parsed.messageId, whatsappConfig);
 
     // 3. Emitir al CRM en tiempo real (el mensaje siempre aparece inmediatamente)
-    const updatedConv = await db.getConversationById(conversation.id);
+    let updatedConv = await db.getConversationById(conversation.id);
     io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: savedMsg, conversation: updatedConv });
     await execution.record('mode_checked', { mode: updatedConv.agent_mode, state: updatedConv.pipeline_state });
     if (optedOut) return execution.record('skipped', { reason: 'OPTED_OUT' });
 
     // 3b. Notificar a agentes con new_messages habilitado (sin await para no bloquear)
     notifyAgentsNewMessage(org.id, updatedConv, parsed.text).catch(() => {});
+
+    if (updatedConv.campaign_manual_hold && await db.getSetting(org.id, 'ai_enabled_global') === 'false') {
+      return execution.record('skipped', { reason: 'DIVA_DISABLED' });
+    }
+    if (updatedConv.campaign_manual_hold) {
+      if (!await releaseCampaignHoldForOrder(org.id, updatedConv, parsed, db)) {
+        await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
+        return execution.record('skipped', { reason: 'CAMPAIGN_MANUAL_HOLD' });
+      }
+      updatedConv = await db.getConversationById(conversation.id);
+      io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
+      await execution.record('campaign_hold_released', { reason: 'ORDER_REQUEST' });
+    }
 
     // 4. Si Diva está coordinando o alguien tomó el control, mantener silencio
     //    durante ese hilo. Cuando la intervención ya venció, este nuevo mensaje
@@ -349,6 +362,10 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
       log.in(textToProcess);
 
       try {
+        const beforeResponse = await db.getConversationById(capturedConvId);
+        if (!beforeResponse || beforeResponse.agent_mode !== 'ai' || beforeResponse.campaign_manual_hold) {
+          return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_RESPONSE', mode: beforeResponse?.agent_mode });
+        }
         io?.to(`org_${org.id}`).emit(`bot_typing_${org.id}`, { conversationId: capturedConvId, typing: true });
         await execution.record('processing');
         const tPipeline = Date.now();
