@@ -277,7 +277,11 @@ function priceItems(items = [], products = [], opts = {}) {
       continue;
     }
 
-    const m = matchProduct(name, catalog);
+    const identified = raw.product_id == null ? null : catalog.find(candidate =>
+      candidate.product_id === String(raw.product_id)
+      && candidate.variant_id === (raw.variant_id == null ? null : String(raw.variant_id))
+      && norm(candidate.title) === norm(name));
+    const m = identified ? { candidate: identified } : matchProduct(name, catalog);
     if (!m) {
       unmatched.push(name);
       priced.push({ product_name: name, name, title: name, quantity: qty, price: Number(raw.price) || 0, unit_source: 'desconocido', matched: false });

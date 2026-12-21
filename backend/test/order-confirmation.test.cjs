@@ -303,7 +303,7 @@ function fixture(options = {}) {
     getWhatsappChannel: async () => ({ phone_number: '56942876413' }),
     getLastMessages: async () => options.history || [{ direction: 'outbound', content: '📦 1x Huevos XL cafés · Bandeja de 30 — $12.990\n💰 Total: $12.990\n¿Todo correcto?' }],
     getSetting: async (_org, key) => options.settings?.[key] ?? (key === 'catalog_source' ? 'local' : null),
-    getContact: async () => null,
+    getContact: async () => options.contact || null,
     getPrimaryDataSource: async () => null,
     getProducts: async () => options.products || [{ id: 7, title: 'Huevos XL cafés · Bandeja de 30', price: 12990, stock: 20, active: true }],
     getCachedProducts: async () => [],
@@ -1176,4 +1176,54 @@ test('WhatsApp conserva el menú de dos Jumbo al corregir a mixtas y reconoce Co
   assert.equal(calls.claims, 1);
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.extractions, 0);
+});
+
+test('Diva pide el color de la caja antes de confirmar y aplica el convenio a la variante elegida', async () => {
+  const title = 'Huevos L blancos · Caja de 180';
+  const history = [];
+  const options = {
+    history, contact: { client_type: 'empresa' },
+    products: [
+      { id: 88, title, price: 47500, stock: 20 },
+      { id: 103, title, price: 45000, stock: 20, is_business: true },
+      { id: 33, title: 'CAJA L 180 HUEVOS SOLO CAFE', price: 45000, stock: 20, is_business: true },
+      { id: 104, title: 'Huevos L mixtos · Caja de 180', price: 45000, stock: 20, is_business: true },
+    ],
+    pool: { query: async sql => ({ rows: sql.includes('FROM contact_price_overrides')
+      ? [{ product_id: '103', product_title: title, custom_price: 36000 }] : [] }) },
+    draft: { ...draft(), items: [{ product_name: 'Caja L de 180', quantity: 2 }] },
+  };
+  const { pipeline, calls } = fixture(options);
+  async function turn(content) {
+    history.push({ direction: 'inbound', content });
+    const result = await pipeline.processMessage(7, 91, content);
+    history.push({ direction: 'outbound', content: result.response });
+    options.state = result.newState;
+    return result.response;
+  }
+  const question = await turn('Quiero dos cajas L de 180');
+  assert.match(question, /180 huevos L.+prefieres/i);
+  assert.equal(calls.orders.length, 0);
+  const review = await turn('Blancas');
+  assert.match(review, /72\.000/);
+  assert.equal(calls.orders.length, 0);
+  await turn('Todo ok');
+  assert.equal(calls.orders.length, 1);
+  assert.equal(String(calls.orders[0].items[0].product_id), '103');
+  assert.equal(calls.orders[0].items[0].price, 36000);
+  assert.equal(calls.orders[0].items[0].quantity, 2);
+});
+
+test('Diva conserva el formato de caja XL en bandejas de 15 al resolver color', () => {
+  const { chooseColors } = require('../src/services/egg-order-color');
+  const products = [
+    { id: '101', title: 'Huevos XL blancos · Caja en bandejas de 15' },
+    { id: '102', title: 'Huevos XL mixtos · Caja en bandejas de 15' },
+    { id: '100', title: 'CAJA XL 180 HUEVOS SOLO CAFE' },
+  ];
+  const draft = { items: [{ product_name: 'Caja XL bandeja 15', quantity: 1 }] };
+  assert.match(chooseColors({ products, previous: {}, draft, message: 'Una caja XL en bandejas de 15' }), /bandejas de 15.+prefieres/);
+  const completed = { items: [] };
+  assert.equal(chooseColors({ products, previous: draft, draft: completed, message: 'Mixta' }), null);
+  assert.deepEqual(completed.items, [{ product_name: products[1].title, product_id: '102', quantity: 1 }]);
 });
