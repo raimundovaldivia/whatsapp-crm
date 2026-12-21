@@ -114,7 +114,9 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
     assert.notEqual(res.statusCode, 500, JSON.stringify(res.body));
     return res;
   }
-  assert.equal((await reset(1206, before.version)).statusCode, 409);
+  const staleReset = await reset(1206, before.version);
+  assert.equal(staleReset.statusCode, 409);
+  assert.equal(staleReset.body.code, 'PAYMENT_CHANGED');
   assert.equal((await reset(1207)).statusCode, 409);
   assert.equal((await reset(1208)).statusCode, 409);
   assert.equal((await reset(1206)).statusCode, 200);

@@ -1681,7 +1681,7 @@ router.patch('/history-payment-method', async (req, res) => {
     );
     if (!order) throw Object.assign(new Error('Pedido no encontrado.'), { status: 404 });
     if (order.payment_version !== paymentVersion) {
-      throw Object.assign(new Error('El pedido cambió. Actualiza Cobranza y revisa el pago.'), { status: 409 });
+      throw Object.assign(new Error('El pedido cambió. Actualiza Cobranza y revisa el pago.'), { status: 409, code: 'PAYMENT_CHANGED' });
     }
 
     const status = String(order[statusColumn]).toLowerCase();
@@ -1757,7 +1757,7 @@ router.patch('/history-payment-method', async (req, res) => {
   } catch (err) {
     await client?.query('ROLLBACK').catch(() => {});
     if (!err.status) console.error('[Orders/history-payment-method]', err.message);
-    return res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo corregir el pago.' });
+    return res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo corregir el pago.', ...(err.status && err.code && { code: err.code }) });
   } finally {
     client?.release();
   }
@@ -1803,7 +1803,7 @@ async function unmarkPaid(req, res, source) {
 
     const cashReset = order.payment_method === 'efectivo';
     if (cashReset && (typeof cashPaymentVersion !== 'string' || cashPaymentVersion !== order.payment_version)) {
-      throw Object.assign(new Error('El pago cambió. Actualiza Cobranza y vuelve a revisar el pedido.'), { status: 409 });
+      throw Object.assign(new Error('El pago cambió. Actualiza Cobranza y vuelve a revisar el pedido.'), { status: 409, code: 'PAYMENT_CHANGED' });
     }
     if (cashReset && (![null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(order.payment_record_source)
       || (!isBot && (!order.payment_marked_at || order.cancelled_at || order.raw_json?.cancelledAt)))) {
@@ -1811,7 +1811,7 @@ async function unmarkPaid(req, res, source) {
     }
     const manualHistory = order.payment_record_source === 'manual_history' && typeof expectedMark === 'string';
     if (expectedMark !== undefined && expectedMark !== order.payment_mark) {
-      throw Object.assign(new Error('El pago cambió. Actualiza Cobranza y vuelve a revisar el pedido.'), { status: 409 });
+      throw Object.assign(new Error('El pago cambió. Actualiza Cobranza y vuelve a revisar el pedido.'), { status: 409, code: 'PAYMENT_CHANGED' });
     }
     if ((!isBot && ((!manualHistory && !cashReset) || ['cancelled', 'cancelado'].includes(order.crm_status))) || (isBot && order.shopify_order_id)) {
       throw Object.assign(new Error('El pedido no admite restablecer el pago desde Cobranza.'), { status: 409 });
@@ -1887,7 +1887,7 @@ async function unmarkPaid(req, res, source) {
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     if (!err.status) console.error('[Orders/unmark-paid]', err.message);
-    return res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo quitar la marca de pago.' });
+    return res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo quitar la marca de pago.', ...(err.status && err.code && { code: err.code }) });
   } finally {
     client?.release();
   }
