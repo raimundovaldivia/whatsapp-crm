@@ -5,7 +5,7 @@ import { authSession } from '../utils/browser-session.js';
 import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
 import { useTheme } from '../theme.js';
 import './PaymentAccountsPanel.css';
-import { collectionOrders, groupByDeliveryRoute } from '../utils/account-collection.mjs';
+import { collectionOrders, groupByDeliveryRoute, saveCollectionPayment } from '../utils/account-collection.mjs';
 
 const CLP = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
 const todayMonth = () => new Date().toLocaleDateString('en-CA', { year:'numeric', month:'2-digit', timeZone:'America/Santiago' }).slice(0, 7);
@@ -217,6 +217,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         }
         return { ...accounts, accounts: ordered.concat([...remaining.values()]) };
       });
+      return accounts;
     } catch (err) {
       if (requestId === accountsRequestRef.current) {
         if (!preserveList) {
@@ -232,6 +233,21 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   useEffect(() => {
     load({ preserveList: loadedMonthRef.current === month });
   }, [load, month, refreshKey]);
+
+  useEffect(() => {
+    const refreshOnFocus = () => {
+      if (!paymentRequestRef.current && loadedMonthRef.current === month) void load({ preserveList: true });
+    };
+    window.addEventListener('focus', refreshOnFocus);
+    return () => window.removeEventListener('focus', refreshOnFocus);
+  }, [load, month]);
+
+  const refreshPayment = async (order, sessionToken) => {
+    if (!authSession.isCurrent(sessionToken)) return null;
+    const data = await load({ preserveList: true });
+    if (!authSession.isCurrent(sessionToken)) return null;
+    return data?.accounts.flatMap(account => account.orders).find(current => orderKey(current) === orderKey(order));
+  };
 
   const verifyVoucher = async event => {
     event.preventDefault();
@@ -344,12 +360,18 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     setPaymentNotice('');
     setError('');
     try {
-      await api.patch('/orders/history-payment-method', {
-        source: order.source, id: order.id, paymentMethod: method, paymentVersion: order.editable_payment_version,
-        paidOn: paymentEditHasDate ? paidOn : null,
+      const saved = await saveCollectionPayment({
+        order,
+        canSave: current => Boolean(current.editable_payment_version),
+        refresh: () => refreshPayment(order, sessionToken),
+        save: current => api.patch('/orders/history-payment-method', {
+          source: current.source, id: current.id, paymentMethod: method, paymentVersion: current.editable_payment_version,
+          paidOn: paymentEditHasDate ? paidOn : null,
+        }),
       });
       if (!authSession.isCurrent(sessionToken)) return;
       paymentEditDialog.current.close();
+      if (!saved) return;
       setPaymentNotice(`Pago de ${order.label} actualizado.`);
       await load({ preserveList: true });
     } catch (err) {
@@ -375,11 +397,16 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     setError('');
     try {
       const sourcePath = order.source === 'shopify' ? 'shopify/' : '';
-      await api.patch(`/orders/${sourcePath}${encodeURIComponent(order.id)}/unmark-paid`, {
-        paymentMark: order.payment_mark,
-        ...(order.cash_reset_version && { cashPaymentVersion: order.cash_reset_version }),
+      const saved = await saveCollectionPayment({
+        order,
+        canSave: current => Boolean(current.can_reset_payment),
+        refresh: () => refreshPayment(order, sessionToken),
+        save: current => api.patch(`/orders/${sourcePath}${encodeURIComponent(current.id)}/unmark-paid`, {
+          paymentMark: current.payment_mark,
+          ...(current.cash_reset_version && { cashPaymentVersion: current.cash_reset_version }),
+        }),
       });
-      if (!authSession.isCurrent(sessionToken)) return;
+      if (!authSession.isCurrent(sessionToken) || !saved) return;
       setPaymentNotice(`Se restableció el pago de ${order.label}.`);
       await load({ preserveList: true });
     } catch (err) {

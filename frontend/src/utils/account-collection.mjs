@@ -37,3 +37,32 @@ export function groupByDeliveryRoute(orders) {
   return [...groups.values()].sort((a, b) => (a.day || '9999').localeCompare(b.day || '9999')
     || (a.name || '').localeCompare(b.name || ''));
 }
+
+function isPaymentConflict(error) {
+  return error.response?.status === 409 && error.response?.data?.code === 'PAYMENT_CHANGED';
+}
+
+const paymentFields = ['source', 'id', 'status', 'payment_method', 'payment_mark', 'payment_date',
+  'amount', 'cash_amount', 'transfer_amount', 'paid_amount', 'balance'];
+
+export async function saveCollectionPayment({ order, save, refresh, canSave }) {
+  try {
+    await save(order);
+    return true;
+  } catch (error) {
+    if (!isPaymentConflict(error)) throw error;
+  }
+
+  const current = await refresh();
+  if (!current || !canSave(current) || !paymentFields.every(field => order[field] === current[field])
+    || order.delivery_route?.id !== current.delivery_route?.id || order.delivery_route?.day !== current.delivery_route?.day) return false;
+
+  try {
+    await save(current);
+    return true;
+  } catch (error) {
+    if (!isPaymentConflict(error)) throw error;
+    await refresh();
+    return false;
+  }
+}
