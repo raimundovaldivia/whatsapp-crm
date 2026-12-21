@@ -831,8 +831,8 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     await load({ keepList: true });
   };
 
-  const handleDispatch = async (source, id, paymentMethod) => {
-    const { data } = await api.patch('/orders/mark-dispatched', { source, id, paymentMethod });
+  const handleDispatch = async (source, id, paymentMethod, details) => {
+    const { data } = await api.patch('/orders/mark-dispatched', { source, id, paymentMethod, ...details });
     if (source === 'bot') {
       setBotOrders(prev => prev.map(order => order.id === id ? { ...order, ...data.data } : order));
     } else {
@@ -840,10 +840,11 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
         ? { ...order, ...data.data } : order));
     }
     const paid = data.data.status === 'paid' || data.data.financial_status?.toUpperCase() === 'PAID';
-    if (paid) onOrderPaid?.();
-    showToast(!paid && data.data.payment_method === 'transferencia'
-      ? 'Despacho registrado · Transferencia pendiente de confirmación'
-      : 'Despacho registrado');
+    if (paid && !details?.updateDetails) onOrderPaid?.();
+    showToast(details?.updateDetails ? 'Datos del despacho actualizados'
+      : !paid && data.data.payment_method === 'transferencia'
+        ? 'Despacho registrado · Transferencia pendiente de confirmación' : 'Despacho registrado');
+    await load({ keepList: true });
   };
 
   const handleResendLink = async (orderId) => {
@@ -2169,76 +2170,140 @@ const DISPATCH_PAYMENT_LABELS = { transferencia: 'Transferencia', efectivo: 'Efe
 function DispatchAction({ source, id, order, onDispatch }) {
   const { colors } = useTheme();
   const [choosing, setChoosing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
   const status = source === 'bot' ? order.status : order.crm_status;
   const financialStatus = String(order.financial_status || '').toUpperCase();
-  const paid = source === 'bot' ? status === 'paid' : financialStatus === 'PAID';
+  const paid = (source === 'bot' ? status === 'paid' : financialStatus === 'PAID')
+    && order.payment_record_source !== 'collection_cash_reset';
   const recordedMethod = DISPATCH_PAYMENT_LABELS[order.payment_method];
-  const keepRecorded = paid && Boolean(order.payment_method);
+  const delivered = Boolean(order.delivered_at || status === 'entregado' || String(order.fulfillment_status || '').toUpperCase() === 'FULFILLED');
 
   if (['cancelled', 'failed'].includes(status) || order.last_attempt_status === 'cancelado_definitivo' ||
       ['VOIDED', 'REFUNDED'].includes(financialStatus) || order.raw_json?.cancelledAt || order.cancelled_at) return null;
-  if (order.delivered_at || status === 'entregado') {
-    const pendingTransfer = order.payment_method === 'transferencia' && !paid;
-    return <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+
+  const pendingTransfer = order.payment_method === 'transferencia' && !paid;
+  const details = order.dispatch_details;
+  const receiver = paid && order.payment_method === 'efectivo' && order.payment_marked_at &&
+    details?.cashPaymentAt === new Date(order.payment_marked_at).toISOString() ? details.cashReceivedBy : null;
+  return <>
+    {delivered ? <div style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, fontSize: 12 }}>
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: colors.teal }}>
         <CheckCircle size={13} /> {order.warehouse_sale ? 'Entregado en bodega' : 'Despachado'}
         {recordedMethod && !pendingTransfer ? ' · ' + recordedMethod : ''}
       </span>
-      {pendingTransfer && (
-        <span style={{ color: colors.warning }}>{status === 'payment_received' ? 'Transferencia por verificar' : 'Transferencia pendiente'}</span>
-      )}
-    </div>;
-  }
-  if (String(order.fulfillment_status || '').toUpperCase() === 'FULFILLED') return null;
+      {pendingTransfer && <span style={{ color: colors.warning }}>
+        {status === 'payment_received' ? 'Transferencia por verificar' : 'Transferencia pendiente'}
+      </span>}
+      {details?.dispatchedBy && <span style={{ color: colors.textSecondary }}>
+        {new Date(order.delivered_at).toLocaleDateString('es-CL', { timeZone: 'America/Santiago' })} · Despachó {details.dispatchedBy.name}
+      </span>}
+      {receiver && <span style={{ color: colors.textSecondary }}>
+        {new Date(order.payment_marked_at).toLocaleDateString('es-CL', { timeZone: 'America/Santiago' })} · Recibió {receiver.name}
+      </span>}
+      {!order.warehouse_sale && order.payment_version && <button type="button" className="order-card__button"
+        onClick={() => setChoosing(true)}><Pencil size={12} /> {details ? 'Editar despacho' : 'Completar despacho'}</button>}
+    </div> : <button type="button" className="order-card__button" onClick={() => setChoosing(true)}>
+      <Truck size={13} /> Marcar como despachado
+    </button>}
+    {choosing && <DispatchDetailsDialog order={order} paid={paid} delivered={delivered} receiver={receiver}
+      onSave={(method, values) => onDispatch(source, id, method, values)}
+      onClose={() => setChoosing(false)} />}
+  </>;
+}
 
-  const save = async (method) => {
-    setSaving(true);
+function DispatchDetailsDialog({ order, paid, delivered, receiver, onSave, onClose }) {
+  const { colors } = useTheme();
+  const dialog = useRef(null);
+  const saving = useRef(false);
+  const today = orderDay(new Date());
+  const [deliveredOn, setDeliveredOn] = useState(order.delivered_at ? orderDay(new Date(order.delivered_at)) : today);
+  const [dispatchedBy, setDispatchedBy] = useState(String(order.dispatch_details?.dispatchedBy?.id ?? ''));
+  const [receivedOn, setReceivedOn] = useState(paid && order.payment_marked_at ? orderDay(new Date(order.payment_marked_at)) : today);
+  const [receivedBy, setReceivedBy] = useState(String(receiver?.id ?? ''));
+  const lockedMethod = delivered || (paid && Boolean(order.payment_method));
+  const [method, setMethod] = useState(() => lockedMethod || ['efectivo', 'transferencia'].includes(order.payment_method)
+    ? order.payment_method || '' : '');
+  const [team, setTeam] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const needsCash = method === 'efectivo' && (!delivered || paid);
+  const title = delivered ? 'Datos del despacho' : 'Registrar despacho';
+  const fieldStyle = { display: 'block', marginTop: 4, background: colors.bgInput, color: colors.textPrimary,
+    border: '1px solid ' + colors.border, borderRadius: 8, padding: '7px 9px' };
+
+  useEffect(() => {
+    let active = true;
+    if (!dialog.current.open) dialog.current.showModal();
+    api.get('/payment-proofs/accounts/installments/receivers').then(({ data }) => {
+      if (active) setTeam(data.receivers || []);
+    }).catch(err => {
+      if (active) { setTeam([]); setError(err.response?.data?.error || 'No se pudo cargar el equipo de despacho.'); }
+    });
+    return () => { active = false; };
+  }, []);
+
+  const submit = async event => {
+    event.preventDefault();
+    if (saving.current) return;
+    saving.current = true;
+    setBusy(true);
     setError('');
     try {
-      await onDispatch(source, id, method);
-      setChoosing(false);
+      await onSave(lockedMethod ? null : method || null, {
+        updateDetails: delivered, paymentVersion: order.payment_version,
+        dispatchDetails: {
+          deliveredOn, dispatchedBy: Number(dispatchedBy),
+          ...(needsCash && { receivedOn, receivedBy: Number(receivedBy) }),
+        },
+      });
+      onClose();
     } catch (err) {
-      setError(err.response?.data?.error || 'No se pudo registrar el despacho. Intenta de nuevo.');
+      setError(err.response?.data?.error || 'No se pudo guardar el despacho.');
     } finally {
-      setSaving(false);
+      saving.current = false;
+      setBusy(false);
     }
   };
-  const buttonStyle = {
-    display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 8,
-    backgroundColor: colors.bgHover, border: `1px solid ${colors.border}`, color: colors.textPrimary,
-    fontSize: 12, cursor: saving ? 'wait' : 'pointer',
-  };
-
-  if (!choosing) {
-    return <button type="button" onClick={() => setChoosing(true)} style={buttonStyle}>
-      <Truck size={13} /> Marcar como despachado
-    </button>;
-  }
-
-  return <div role="group" aria-label="Registrar despacho" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-    <span style={{ color: colors.textSecondary, fontSize: 12 }}>
-      {keepRecorded ? `Pago registrado${recordedMethod ? ' · ' + recordedMethod : ''}` : '¿Cuál es el medio de pago?'}
-    </span>
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-      {!keepRecorded && ['transferencia', 'efectivo'].map(method =>
-        <button key={method} type="button" disabled={saving} onClick={() => save(method)} style={buttonStyle}>
-          {DISPATCH_PAYMENT_LABELS[method]}
-        </button>
-      )}
-      {(keepRecorded || (paid && source === 'shopify')) && (
-        <button type="button" disabled={saving} onClick={() => save(null)} style={buttonStyle}>
-          {keepRecorded ? 'Confirmar despacho' : 'Mantener pago registrado'}
-        </button>
-      )}
-      <button type="button" disabled={saving} onClick={() => { setChoosing(false); setError(''); }} style={buttonStyle}>
-        Cancelar
-      </button>
-    </div>
-    {saving && <span role="status" style={{ color: colors.textSecondary, fontSize: 12 }}>Guardando…</span>}
-    {error && <span role="alert" style={{ color: colors.red, fontSize: 12 }}>{error}</span>}
-  </div>;
+  const personOptions = <>
+    <option value="">{team ? 'Selecciona una persona' : 'Cargando equipo…'}</option>
+    {team?.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+  </>;
+  return <dialog ref={dialog} aria-label={title} className="payment-accounts__confirm"
+    style={{ backgroundColor: colors.bgPanel, color: colors.textPrimary, borderColor: colors.border }}
+    onCancel={event => { event.preventDefault(); if (!saving.current) onClose(); }}>
+    <form onSubmit={submit} style={{ display: 'grid', gap: 12 }}>
+      <h3 style={{ margin: 0 }}>{title}</h3>
+      <label>Fecha de despacho
+        <input required type="date" max={today} value={deliveredOn} onChange={event => setDeliveredOn(event.target.value)} disabled={busy} style={fieldStyle} />
+      </label>
+      <label>Quién despachó
+        <select required value={dispatchedBy} onChange={event => setDispatchedBy(event.target.value)} disabled={busy || !team?.length} style={fieldStyle}>
+          {personOptions}
+        </select>
+      </label>
+      {lockedMethod ? method && <span>Medio de pago · {DISPATCH_PAYMENT_LABELS[method] || method}</span> : <label>Medio de pago
+        <select required={!(paid && order.financial_status)} value={method} onChange={event => setMethod(event.target.value)} disabled={busy} style={fieldStyle}>
+          <option value="">{paid && order.financial_status ? 'Mantener pago registrado' : 'Selecciona un medio'}</option>
+          <option value="efectivo">Efectivo</option>
+          <option value="transferencia">Transferencia</option>
+        </select>
+      </label>}
+      {needsCash && <>
+        <label>Quién recibió el efectivo
+          <select required value={receivedBy} onChange={event => setReceivedBy(event.target.value)} disabled={busy || !team?.length} style={fieldStyle}>
+            {personOptions}
+          </select>
+        </label>
+        <label>Fecha de recepción del efectivo
+          <input required type="date" max={today} value={receivedOn} onChange={event => setReceivedOn(event.target.value)} disabled={busy} style={fieldStyle} />
+        </label>
+      </>}
+      {error && <p role="alert" style={{ color: colors.red }}>{error}</p>}
+      <div className="payment-accounts__confirm-actions">
+        <button type="button" className="order-card__button" disabled={busy} onClick={onClose}>Cancelar</button>
+        <button type="submit" className="order-card__button" disabled={busy || !team?.length}>{busy ? 'Guardando…' : 'Guardar despacho'}</button>
+      </div>
+    </form>
+  </dialog>;
 }
 
 function DeliverySchedule({ source, id, currentDate, onSaved }) {

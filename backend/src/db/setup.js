@@ -50,6 +50,11 @@ async function ensureDeliveryCashCollections(client) {
   await client.query('ALTER TABLE delivery_cash_collections ALTER COLUMN route_id DROP NOT NULL');
 }
 
+async function ensureDispatchDetails(client) {
+  await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS dispatch_details JSONB;
+    ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS dispatch_details JSONB;`);
+}
+
 async function ensurePaymentResetColumns(client) {
   await client.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT');
   await client.query('ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS payment_previous_status TEXT');
@@ -2201,6 +2206,7 @@ async function setupDatabase() {
     await ensureOrderNoticeLanes(client);
     await ensureCollectionHoldColumns(client);
     await ensurePaymentResetColumns(client);
+    await ensureDispatchDetails(client);
     await ensureOrderInstallments(client);
     await ensureDeliveryCashCollections(client);
     await ensurePaymentAccountCredits(client);
@@ -2215,4 +2221,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema };
+module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };

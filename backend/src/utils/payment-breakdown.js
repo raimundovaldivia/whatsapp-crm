@@ -50,4 +50,11 @@ function canEditOrderPaymentMethod(source, order, hasDeliveryRoute = false) {
     && (!bot || status === 'entregado');
 }
 
-module.exports = { paymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod };
+function dispatchCashReceiver(order) {
+  const details = order.dispatch_details;
+  if (!details?.cashReceivedBy || order.payment_method !== 'efectivo' || !order.payment_marked_at) return null;
+  const at = new Date(order.payment_marked_at);
+  return Number.isFinite(at.getTime()) && at.toISOString() === details.cashPaymentAt ? details.cashReceivedBy : null;
+}
+
+module.exports = { paymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver };

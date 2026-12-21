@@ -16,7 +16,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
       total_price numeric DEFAULT 60000,
       payment_method text DEFAULT 'efectivo', payment_previous_status text, payment_record_source text,
       payment_marked_at timestamp, payment_marked_by integer, payment_cash_amount numeric DEFAULT 60000,
-      payment_transfer_amount numeric DEFAULT 0
+      payment_transfer_amount numeric DEFAULT 0, dispatch_details jsonb
     );
     CREATE TABLE delivery_routes (
       id integer, organization_id integer, status text, stop_statuses jsonb,
@@ -225,4 +225,71 @@ test('Cobranza muestra el efectivo restablecido como pendiente, aunque el estado
   assert.equal(pending.can_reset_payment, false);
   assert.equal(pending.editable_payment_version, 'version');
   assert.equal(paid.payment_date, '2026-12-21T14:00:00.000Z');
+});
+
+test('el despacho manual separa a quien entrega de quien recibe el efectivo, también sin ruta', async t => {
+  const db = await PGlite.create();
+  t.after(() => db.close());
+  await db.exec(`
+    CREATE TABLE orders (
+      id integer PRIMARY KEY, organization_id integer, status text, customer_name text, total_price numeric DEFAULT 30000,
+      delivered_at timestamp, updated_at timestamp DEFAULT NOW(), payment_method text, payment_marked_at timestamp,
+      payment_marked_by integer, payment_cash_amount numeric, payment_transfer_amount numeric,
+      payment_record_source text, dispatch_details jsonb
+    );
+    CREATE TABLE users (id integer, organization_id integer, name text, email text, merged_into_user_id integer);
+    CREATE TABLE delivery_routes (id integer, organization_id integer, status text, orders jsonb, stop_statuses jsonb,
+      stop_notes jsonb, stop_times jsonb, stop_payments jsonb, stop_payment_amounts jsonb, completed_at timestamptz);
+    CREATE TABLE conversations (organization_id integer, delivery_route_id integer, delivery_stop_key text, delivery_state text, updated_at timestamp);
+    INSERT INTO users VALUES (7,1,'Entrega',NULL,NULL), (8,1,'Caja',NULL,NULL), (9,2,'Otra tienda',NULL,NULL);
+    INSERT INTO orders (id, organization_id, status, customer_name) VALUES (1,1,'nuevo','Mary'), (2,1,'nuevo','Cliente');
+    INSERT INTO delivery_routes VALUES (10,1,'in_progress','[{"source":"bot","id":2,"totalPrice":30000}]','{}','{}','{}','{}','{}',NULL);
+  `);
+  const handlers = new Map();
+  const router = { use() {}, get() {}, post() {}, delete() {}, patch(route, handler) { handlers.set(route, handler); } };
+  const stubs = {
+    express: { Router: () => router },
+    '../db/database': { getPool: () => ({ connect: async () => ({ query: db.query.bind(db), release() {} }) }) },
+    '../middleware/auth': { requireRole: () => () => {} },
+    '../utils/payment-breakdown': require('../src/utils/payment-breakdown'),
+    '../services/delivery-attempts': require('../src/services/delivery-attempts'),
+    '../services/business-date': require('../src/services/business-date'),
+    '../services/order-installments': { installmentTotal: async () => 0 },
+    '../services/customer-delivery-location': { saveMissingCustomerLocation: async () => {} },
+    '../services/delivery-follow-up': { deliveryFollowUp: () => null },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/routes/orders.js'), 'utf8'),
+    { require: name => stubs[name] || {}, module: {}, console });
+  const details = { deliveredOn: '2025-11-28', dispatchedBy: 7, receivedOn: '2025-11-29', receivedBy: 8 };
+  async function dispatch(id, options = {}) {
+    const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+    await handlers.get('/mark-dispatched')({ orgId: 1, userId: 1,
+      body: { source: 'bot', id, paymentMethod: 'efectivo', dispatchDetails: details, ...options } }, res);
+    assert.notEqual(res.statusCode, 500, JSON.stringify(res.body));
+    return res;
+  }
+  const invalid = await dispatch(2, { dispatchDetails: { ...details, receivedBy: 9 } });
+  assert.equal(invalid.statusCode, 400);
+  assert.equal((await db.query('SELECT status FROM delivery_routes WHERE id=10')).rows[0].status, 'in_progress');
+  assert.equal((await dispatch(1)).statusCode, 200);
+  assert.equal((await dispatch(2)).statusCode, 200);
+
+  const { rows } = await db.query("SELECT *, 'bot' AS source, delivered_at AT TIME ZONE 'UTC' AS dispatched_at, payment_marked_at AT TIME ZONE 'UTC' AS payment_marked_at FROM orders ORDER BY id");
+  const route = { ...(await db.query('SELECT * FROM delivery_routes WHERE id=10')).rows[0], driver_user_id: 99, driver_name: 'Titular' };
+  assert.equal(route.stop_times.bot_2.slice(0, 10), details.deliveredOn);
+  assert.equal(rows[0].payment_marked_by, 1);
+  assert.equal(rows[0].dispatch_details.cashReceivedBy.id, 8);
+  const report = summarize([route], rows, [], details.deliveredOn, details.receivedOn);
+  assert.equal(report.cash, 60000);
+  assert.equal(report.receipts.length, 2);
+  assert.ok(report.receipts.every(receipt => receipt.driverId === 8 && receipt.day === details.receivedOn));
+  assert.equal(report.byDriver.find(person => person.driverId === 7).deliveries, 2);
+  assert.equal(report.byDriver.find(person => person.driverId === 7).cash, 0);
+
+  const { rows: [order] } = await db.query('SELECT updated_at::text AS version FROM orders WHERE id=1');
+  const corrected = await dispatch(1, { paymentMethod: null, updateDetails: true, paymentVersion: order.version,
+    dispatchDetails: { ...details, receivedBy: 7 } });
+  assert.equal(corrected.statusCode, 200);
+  assert.equal(corrected.body.data.dispatch_details.cashReceivedBy.id, 7);
+  assert.equal(corrected.body.data.status, 'paid');
 });
