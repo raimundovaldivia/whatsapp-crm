@@ -20,4 +20,11 @@ function orderIsPaid(source, row) {
   return source === 'bot' ? row?.status === 'paid' : String(row?.financial_status || '').toLowerCase() === 'paid';
 }
 
-module.exports = { paymentBreakdown, orderIsPaid };
+function canResetCashPayment(source, recordSource, paymentMark) {
+  // En Resel el origen puede venir de una regularización histórica.
+  // El movimiento, la conciliación y los abonos se validan por separado.
+  if (source === 'bot') return recordSource !== 'installments';
+  return Boolean(paymentMark) && [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(recordSource);
+}
+
+module.exports = { paymentBreakdown, orderIsPaid, canResetCashPayment };

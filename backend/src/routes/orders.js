@@ -17,7 +17,7 @@ const { getPool } = require('../db/database');
 const { installmentTotal, transferAmount } = require('../services/order-installments');
 const shopifyApi  = require('../services/shopify-api');
 const collection  = require('../services/payment-collection');
-const { paymentBreakdown } = require('../utils/payment-breakdown');
+const { paymentBreakdown, canResetCashPayment } = require('../utils/payment-breakdown');
 const { isValidISODate, todayISOChile } = require('../services/business-date');
 const { recordRouteOutcome } = require('../services/delivery-attempts');
 const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
@@ -1808,16 +1808,20 @@ async function unmarkPaid(req, res, source) {
         (!cashReset || typeof cashPaymentVersion !== 'string' || cashPaymentVersion !== order.payment_version)) {
       throw Object.assign(new Error('El pago cambió. Actualiza Cobranza y vuelve a revisar el pedido.'), { status: 409, code: 'PAYMENT_CHANGED' });
     }
-    if (cashReset && (![null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(order.payment_record_source)
-      || (!isBot && (!order.payment_marked_at || order.cancelled_at || order.raw_json?.cancelledAt)))) {
-      throw Object.assign(new Error('Este efectivo no se puede restablecer desde Cobranza.'), { status: 409 });
+    if (cashReset && !canResetCashPayment(source, order.payment_record_source, order.payment_marked_at)) {
+      const message = order.payment_record_source === 'installments'
+        ? 'Este pedido se pagó mediante abonos. Revisa los abonos registrados antes de corregir el saldo.'
+        : 'El pedido tiene un pago que no admite restablecimiento desde Resel.';
+      throw Object.assign(new Error(message), { status: 409 });
     }
     const manualHistory = order.payment_record_source === 'manual_history' && typeof expectedMark === 'string';
     if (expectedMark !== undefined && expectedMark !== order.payment_mark) {
       throw Object.assign(new Error('El pago cambió. Actualiza Cobranza y vuelve a revisar el pedido.'), { status: 409, code: 'PAYMENT_CHANGED' });
     }
-    if ((!isBot && ((!manualHistory && !cashReset) || ['cancelled', 'cancelado'].includes(order.crm_status))) || (isBot && order.shopify_order_id)) {
-      throw Object.assign(new Error('El pedido no admite restablecer el pago desde Cobranza.'), { status: 409 });
+    const closedShopify = !isBot && (order.cancelled_at || order.raw_json?.cancelledAt
+      || ['cancelled', 'cancelado'].includes(order.crm_status));
+    if (closedShopify || (!isBot && !manualHistory && !cashReset) || (isBot && order.shopify_order_id)) {
+      throw Object.assign(new Error('El pedido no admite restablecer el pago desde Resel.'), { status: 409 });
     }
 
     const { rows: [evidence] } = await client.query(
@@ -1857,9 +1861,18 @@ async function unmarkPaid(req, res, source) {
     );
     const recordedPayment = !cashReset && !manualHistory && (order.payment_record_source ||
       (order.payment_marked_at && (!order.payment_previous_status || order.payment_method === 'efectivo')));
-    const hasCashInstallments = cashReset && await installmentTotal(client, req.orgId, source, id) > 0;
-    if (evidence.has_proof || evidence.reconciled || evidence.route_payment || recordedPayment || hasCashInstallments) {
-      throw Object.assign(new Error('Este pedido tiene un pago registrado. Revísalo en Pagos o Repartos antes de cambiar su estado.'), { status: 409 });
+    if (evidence.has_proof || evidence.reconciled || evidence.route_payment || recordedPayment) {
+      throw Object.assign(new Error('Este pedido tiene un pago respaldado. Revísalo en Pagos o Repartos antes de cambiar su estado.'), { status: 409 });
+    }
+    if (cashReset) {
+      const { rows: [visit] } = await client.query(
+        `SELECT 1 FROM delivery_cash_collections WHERE organization_id=$1 AND source=$2
+          AND order_id=$3 AND status='collected' AND collected_amount > 0 LIMIT 1`,
+        [req.orgId, source, String(id)]
+      );
+      if (visit || await installmentTotal(client, req.orgId, source, id) > 0) {
+        throw Object.assign(new Error('Este efectivo corresponde a un abono o a un cobro registrado en Repartos. Revisa ese movimiento antes de restablecer el pago.'), { status: 409 });
+      }
     }
 
     const previous = order.payment_previous_status;
