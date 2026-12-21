@@ -45,7 +45,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   const router = { use() {}, get() {}, post() {}, delete() {}, patch(route, handler) { handlers.set(route, handler); } };
   const stubs = {
     express: { Router: () => router },
-    '../db/database': { getPool: () => ({ connect: async () => ({ query: db.query.bind(db), release() {} }) }) },
+    '../db/database': { getPool: () => ({ query: db.query.bind(db), connect: async () => ({ query: db.query.bind(db), release() {} }) }) },
     '../services/order-installments': { installmentTotal: async (client, org, source, id) => {
       const { rows: [result] } = await client.query(
         'SELECT COALESCE(SUM(amount), 0) AS amount FROM order_installments WHERE organization_id=$1 AND source=$2 AND order_id=$3',
@@ -143,10 +143,19 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal(resetReport.cash, 0);
   assert.equal(resetReport.byDriver[0].deliveries, 1);
 
+  const blocked = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
+  await handlers.get('/:id/status')({ orgId: 1, userId: 8, params: { id: '1206' }, body: { status: 'paid' } }, blocked);
+  assert.equal(blocked.statusCode, 409);
+  assert.equal((await orderFor(1206)).status, 'entregado');
+
+  // Simula un estado pagado de antes de que el cambio de estado validara el efectivo pendiente.
+  await db.query("UPDATE orders SET status='paid' WHERE id=$1", [1206]);
   const marked = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
   await handlers.get('/history-payment')({ orgId: 1, userId: 8, body: { source: 'bot', id: 1206, paymentMethod: 'efectivo' } }, marked);
   assert.equal(marked.statusCode, 200, JSON.stringify(marked.body));
+  assert.equal(marked.body.alreadyPaid, false);
   assert.equal((await orderFor(1206)).status, 'paid');
+  assert.equal((await orderFor(1206)).payment_previous_status, 'entregado');
   const markedRoute = await routeFor(20);
   assert.equal(markedRoute.stop_payments.bot_1206, 'efectivo');
   assert.equal(markedRoute.stop_payment_amounts.bot_1206.cash, 60000);
@@ -158,4 +167,43 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal(methodChanged.statusCode, 409);
   assert.equal(methodChanged.body.code, 'PAYMENT_CHANGED');
   assert.equal((await orderFor(1206)).status, 'paid');
+});
+
+test('Cobranza muestra el efectivo restablecido como pendiente, aunque el estado anterior diga pagado', async () => {
+  const paidOrder = {
+    source: 'bot', id: '1061', label: '#DR-1061', customer_name: 'Cliente', phone: '56912345678',
+    status: 'paid', payment_method: 'efectivo', total: 160000, cash_amount: 160000, transfer_amount: 0,
+    charge_date: '2026-12-21T13:00:00Z', payment_date: '2026-12-21T14:00:00Z',
+    payment_record_source: 'manual_history', payment_version: 'version',
+  };
+  const pendingOrder = {
+    ...paidOrder, id: '1206', label: '#DR-1206', total: 90000, cash_amount: 0,
+    payment_record_source: 'collection_cash_reset',
+  };
+  const stubs = {
+    '../db/database': {
+      getPool: () => ({ query: async sql => ({ rows: sql.includes('WITH account_orders') ? [paidOrder, pendingOrder] : [] }) }),
+      normalizePhone: value => value,
+    },
+    '../utils/payment-breakdown': require('../src/utils/payment-breakdown'),
+    './payment-collection': {
+      getCustomerReviewableProofs: async () => new Map(),
+      getPendingCharges: async () => [],
+    },
+  };
+  const module = {};
+  const file = fs.readFileSync(path.join(__dirname, '../src/services/payment-accounts.js'), 'utf8');
+  vm.runInNewContext(file, { require: name => stubs[name], module });
+  const { accounts: [account] } = await module.exports.getAccounts(1, '2026-12', { canEditPayments: true });
+  const pending = account.orders.find(order => order.id === '1206');
+  const paid = account.orders.find(order => order.id === '1061');
+  assert.equal(account.charges, 250000);
+  assert.equal(account.payments, 160000);
+  assert.equal(account.closing_balance, 90000);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.paid, false);
+  assert.equal(pending.balance, 90000);
+  assert.equal(pending.payment_date, undefined);
+  assert.equal(pending.can_reset_payment, false);
+  assert.equal(paid.payment_date, '2026-12-21T14:00:00.000Z');
 });

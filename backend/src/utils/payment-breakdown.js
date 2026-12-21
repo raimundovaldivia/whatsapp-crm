@@ -27,4 +27,8 @@ function canResetCashPayment(source, recordSource, paymentMark) {
   return Boolean(paymentMark) && [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(recordSource);
 }
 
-module.exports = { paymentBreakdown, orderIsPaid, canResetCashPayment };
+function isResetCashPayment(order) {
+  return order.payment_method === 'efectivo' && order.payment_record_source === 'collection_cash_reset';
+}
+
+module.exports = { paymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment };
