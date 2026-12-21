@@ -18,6 +18,7 @@ const { installmentTotal, transferAmount } = require('../services/order-installm
 const shopifyApi  = require('../services/shopify-api');
 const collection  = require('../services/payment-collection');
 const { paymentBreakdown } = require('../utils/payment-breakdown');
+const { isValidISODate, todayISOChile } = require('../services/business-date');
 const { recordRouteOutcome } = require('../services/delivery-attempts');
 const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
 const deliveryNotifications = require('../services/delivery-notifications');
@@ -1625,7 +1626,7 @@ const REVERSIBLE_ORDER_STATUSES = ['draft', 'sent', 'payment_received', 'nuevo',
 
 // Corrige la contabilización sin repetir la entrega ni iniciar una cobranza.
 router.patch('/history-payment-method', async (req, res) => {
-  const { source, id, paymentMethod, paymentVersion } = req.body || {};
+  const { source, id, paymentMethod, paymentVersion, paidOn = null } = req.body || {};
   const key = typeof id === 'string' || Number.isSafeInteger(id) ? String(id) : '';
   const bot = source === 'bot';
   const validId = bot ? /^[1-9]\d*$/.test(key) && Number(key) <= 2147483647
@@ -1633,6 +1634,10 @@ router.patch('/history-payment-method', async (req, res) => {
   if ((!bot && source !== 'shopify') || !validId || !['efectivo', 'transferencia'].includes(paymentMethod)
       || typeof paymentVersion !== 'string' || !paymentVersion || paymentVersion.length > 80) {
     return res.status(400).json({ error: 'Indica un pedido y un medio de pago válidos.' });
+  }
+
+  if (paidOn !== null && (typeof paidOn !== 'string' || !isValidISODate(paidOn) || paidOn > todayISOChile())) {
+    return res.status(400).json({ error: 'Ingresa una fecha de pago válida que no sea futura.' });
   }
 
   const table = bot ? 'orders' : 'shopify_orders';
@@ -1666,12 +1671,12 @@ router.patch('/history-payment-method', async (req, res) => {
     const locallyRecorded = [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(order.payment_record_source);
     if (!locallyRecorded || (bot && order.shopify_order_id) ||
         (!bot && (order.cancelled_at || order.raw_json?.cancelledAt || ['cancelled', 'cancelado'].includes(deliveryStatus))) ||
-        !['efectivo', 'transferencia'].includes(order.payment_method) || order.payment_method === paymentMethod ||
+        !['efectivo', 'transferencia'].includes(order.payment_method) ||
         (order.payment_method === 'efectivo' && status !== 'paid') ||
         (order.payment_method === 'transferencia' && !delivered && status !== 'paid') ||
         (bot ? !['entregado', 'paid'].includes(status) : ['voided', 'refunded', 'partially_refunded'].includes(status)) ||
         (!bot && status === 'paid' && !order.payment_marked_at)) {
-      throw Object.assign(new Error('Este registro no admite cambiar el medio de pago desde Cobranza.'), { status: 409 });
+      throw Object.assign(new Error('Este registro no admite editar el pago desde Cobranza.'), { status: 409 });
     }
 
     const { rows: [evidence] } = await client.query(
@@ -1686,6 +1691,14 @@ router.patch('/history-payment-method', async (req, res) => {
       throw Object.assign(new Error('El pedido tiene abonos o un pago conciliado. Revisa sus registros antes de corregirlo.'), { status: 409 });
     }
 
+    const dateOnly = paymentMethod === order.payment_method;
+    if (dateOnly && (status !== 'paid' || paidOn === null)) {
+      throw Object.assign(new Error('Selecciona la fecha de un pago registrado o cambia el medio de pago.'), { status: 400 });
+    }
+    if (!dateOnly && paymentMethod === 'transferencia' && paidOn !== null) {
+      throw Object.assign(new Error('La fecha se registra al confirmar el pago por transferencia.'), { status: 400 });
+    }
+
     const total = Math.round(Number(order.total_price));
     if (!Number.isSafeInteger(total) || total <= 0) {
       throw Object.assign(new Error('El pedido no tiene un total válido.'), { status: 409 });
@@ -1696,21 +1709,34 @@ router.patch('/history-payment-method', async (req, res) => {
     const unpaidStatus = bot ? (delivered ? 'entregado' : previousStatus) : 'pending';
     const nextStatus = cash > 0 ? 'paid' : unpaidStatus;
 
-    await client.query(
-      'UPDATE ' + table + ' SET payment_method=$3, payment_cash_amount=$4, payment_transfer_amount=$5, ' +
-      statusColumn + '=$6, payment_record_source=' + (order.warehouse_sale ? "'warehouse'" : "'collection_payment_edit'") + ', ' +
-      'payment_marked_at=CASE WHEN $4::numeric > 0 THEN COALESCE(delivered_at, payment_marked_at, NOW()) END, ' +
-      'payment_marked_by=CASE WHEN $4::numeric > 0 THEN $7::int END, payment_previous_status=NULL, updated_at=NOW() ' +
-      'WHERE ' + idColumn + '=$2 AND organization_id=$1',
-      [req.orgId, key, paymentMethod, cash, transfer, nextStatus, req.userId]
-    );
-    if (routes.length) {
-      await client.query(
-        "UPDATE delivery_routes SET stop_payments=COALESCE(stop_payments, '{}'::jsonb) || jsonb_build_object($2::text, $3::text), " +
-        "stop_payment_amounts=COALESCE(stop_payment_amounts, '{}'::jsonb) || jsonb_build_object($2::text, $4::jsonb) " +
-        'WHERE organization_id=$1 AND id=ANY($5::int[])',
-        [req.orgId, stopKey, paymentMethod, JSON.stringify({ cash, transfer }), routes.map(({ id }) => id)]
+    if (dateOnly) {
+      await client.query(`UPDATE ${table} SET payment_marked_at=$3::date + TIME '12:00', updated_at=NOW()
+        WHERE ${idColumn}=$2 AND organization_id=$1`, [req.orgId, key, paidOn]);
+    } else {
+      await client.query(`UPDATE ${table} SET payment_method=$3, payment_cash_amount=$4, payment_transfer_amount=$5,
+        ${statusColumn}=$6, payment_record_source=$9, payment_marked_at=CASE WHEN $4::numeric > 0 THEN
+          COALESCE($8::date + TIME '12:00', delivered_at, payment_marked_at, NOW()) END,
+        payment_marked_by=CASE WHEN $4::numeric > 0 THEN $7::int END, payment_previous_status=NULL, updated_at=NOW()
+        WHERE ${idColumn}=$2 AND organization_id=$1`,
+        [req.orgId, key, paymentMethod, cash, transfer, nextStatus, req.userId, paidOn,
+          order.warehouse_sale ? 'warehouse' : 'collection_payment_edit']
       );
+    }
+    if (routes.length && (!dateOnly || cash > 0)) {
+      const routeIds = routes.map(({ id }) => id);
+      if (dateOnly) {
+        await client.query(`UPDATE delivery_routes SET stop_payment_amounts=COALESCE(stop_payment_amounts, '{}'::jsonb) ||
+          jsonb_build_object($2::text, COALESCE(stop_payment_amounts->$2, '{}'::jsonb) || jsonb_build_object('cashPaidOn', $3::text))
+          WHERE organization_id=$1 AND id=ANY($4::int[]) AND COALESCE(stop_payments->>$2, 'efectivo')='efectivo'`,
+          [req.orgId, stopKey, paidOn, routeIds]);
+      } else {
+        const amounts = { cash, transfer, ...(cash > 0 && paidOn && { cashPaidOn: paidOn }) };
+        await client.query(`UPDATE delivery_routes SET
+          stop_payments=COALESCE(stop_payments, '{}'::jsonb) || jsonb_build_object($2::text, $3::text),
+          stop_payment_amounts=COALESCE(stop_payment_amounts, '{}'::jsonb) || jsonb_build_object($2::text, $4::jsonb)
+          WHERE organization_id=$1 AND id=ANY($5::int[])`,
+          [req.orgId, stopKey, paymentMethod, JSON.stringify(amounts), routeIds]);
+      }
     }
     await client.query('COMMIT');
     return res.json({ success: true });

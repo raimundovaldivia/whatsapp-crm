@@ -32,23 +32,27 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
   };
   for (const { route, stop, key, at } of delivered.values()) {
     const day = dayOf(at);
-    if (day < from || day > to) continue;
+    const deliveryInRange = day >= from && day <= to;
     const order = orderMap.get(key);
     const method = Object.hasOwn(route.stop_payments || {}, key) ? route.stop_payments[key] : order?.payment_method;
     const amounts = route.stop_payment_amounts?.[key];
     const extras = (route.stop_extras?.[key] || []).reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0);
     const total = Number(order?.total_price ?? (Number(stop.totalPrice || 0) + extras));
     const cash = method === 'efectivo' ? total : method === 'mixto' ? Number(amounts?.cash ?? order?.payment_cash_amount) : 0;
+    const datedCash = cash > 0 && validDate(amounts?.cashPaidOn);
+    const cashDay = datedCash ? amounts.cashPaidOn : day;
+    const cashInRange = cash > 0 && cashDay >= from && cashDay <= to;
+    if (!deliveryInRange && !cashInRange) continue;
     const driver = driverFor(route.driver_user_id, route.driver_name);
-    driver.deliveries += 1;
+    if (deliveryInRange) driver.deliveries += 1;
     const row = { key, day, at, customer: stop.customerName || order?.customer_name || 'Cliente',
       label: stop.orderName || '#' + stop.id, driver: driver.driver, driverId: driver.driverId, cash,
       approximateDate: !route.stop_times?.[key] };
     if (!method || method === 'otro' || !Number.isFinite(cash) || cash < 0 || (method === 'mixto' && (cash <= 0 || cash >= total))) {
       unresolved.push({ ...row, cash: null });
       driver.unresolved += 1;
-    } else if (cash > 0) {
-      receipts.push(row);
+    } else if (cashInRange) {
+      receipts.push(datedCash ? { ...row, day: cashDay, at: cashDay + 'T12:00:00.000Z', approximateDate: false } : row);
       driver.cashDeliveries += 1;
       driver.cash += cash;
     }

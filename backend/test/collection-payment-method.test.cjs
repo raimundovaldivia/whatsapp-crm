@@ -4,6 +4,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const vm = require('node:vm');
 const { PGlite } = require(process.env.RESEL_TEST_PGLITE || '@electric-sql/pglite');
+const { summarize } = require('../src/services/cash-register');
 
 test('corregir el medio de pago actualiza Cobranza y la rendición en la misma transacción', async t => {
   const db = await PGlite.create();
@@ -47,6 +48,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
       return Number(result.amount);
     } },
     '../middleware/auth': { requireRole: () => () => {} },
+    '../services/business-date': require('../src/services/business-date'),
     '../utils/payment-breakdown': require('../src/utils/payment-breakdown'),
   };
   const code = fs.readFileSync(path.join(__dirname, '../src/routes/orders.js'), 'utf8');
@@ -54,10 +56,10 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
 
   const orderFor = async id => (await db.query('SELECT *, updated_at::text AS version FROM orders WHERE id=$1', [id])).rows[0];
   const routeFor = async id => (await db.query('SELECT * FROM delivery_routes WHERE id=$1', [id])).rows[0];
-  async function edit(id, paymentMethod, version) {
+  async function edit(id, paymentMethod, version, paidOn) {
     const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
     const paymentVersion = version ?? (await orderFor(id)).version;
-    await handlers.get('/history-payment-method')({ orgId: 1, userId: 8, body: { source: 'bot', id, paymentMethod, paymentVersion } }, res);
+    await handlers.get('/history-payment-method')({ orgId: 1, userId: 8, body: { source: 'bot', id, paymentMethod, paymentVersion, paidOn } }, res);
     assert.notEqual(res.statusCode, 500, JSON.stringify(res.body));
     return res.statusCode;
   }
@@ -78,6 +80,26 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal(Number(paid.payment_cash_amount), 60000);
   assert.equal(paid.payment_marked_at.toISOString(), before.payment_marked_at.toISOString());
   assert.deepEqual((await routeFor(20)).stop_payment_amounts.bot_1206, { cash: 60000, transfer: 0 });
+  const paidOn = '2025-11-30';
+  assert.equal(await edit(1206, 'efectivo', null, '2025-02-30'), 400);
+  assert.equal(await edit(1206, 'efectivo', null, '2999-01-01'), 400);
+  assert.equal(await edit(1206, 'efectivo', null, paidOn), 200);
+  const dated = await orderFor(1206);
+  assert.equal(dated.status, 'paid');
+  assert.equal(dated.payment_marked_at.toISOString().slice(0, 10), paidOn);
+  assert.equal(dated.delivered_at.toISOString(), before.delivered_at.toISOString());
+  const cashRoute = { ...await routeFor(20), orders: [{ source: 'bot', id: 1206 }],
+    stop_times: { bot_1206: '2026-12-21T13:00:00Z' }, driver_user_id: 8, driver_name: 'Repartidor' };
+  const cashOrders = [{ ...dated, source: 'bot' }];
+  const originalDay = summarize([cashRoute], cashOrders, [], '2026-12-21', '2026-12-21');
+  assert.equal(originalDay.byDriver[0].deliveries, 1);
+  assert.equal(originalDay.cash, 0);
+  const correctedDay = summarize([cashRoute], cashOrders, [], paidOn, paidOn);
+  assert.equal(correctedDay.byDriver[0].deliveries, 0);
+  assert.equal(correctedDay.byDriver[0].driverId, 8);
+  assert.equal(correctedDay.receipts[0].day, paidOn);
+  assert.equal(correctedDay.cash, 60000);
+  assert.equal(await edit(1206, 'transferencia', null, paidOn), 400);
   assert.equal(await edit(1207, 'transferencia'), 409);
   assert.equal(await edit(1208, 'transferencia'), 409);
   assert.equal(await edit(1209, 'transferencia'), 404);
