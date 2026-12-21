@@ -39,7 +39,7 @@ async function getDeliveredRoutes(pool, orgId) {
   return routes;
 }
 
-async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {}) {
+async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEditPayments = false } = {}) {
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
@@ -51,7 +51,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
               COALESCE(NULLIF(o.customer_phone,''), c.phone_number) AS phone,
               COALESCE(ct.client_type, 'personal') AS client_type,
               o.total_price::numeric AS total,
-              CASE WHEN o.payment_method='efectivo' THEN o.total_price::numeric
+              CASE WHEN o.payment_record_source='collection_cash_reset' THEN 0
+                   WHEN o.payment_method='efectivo' THEN o.total_price::numeric
                    WHEN o.payment_method='mixto' THEN COALESCE(o.payment_cash_amount,0)
                    ELSE 0 END AS cash_amount,
               CASE WHEN o.payment_method='transferencia' THEN o.total_price::numeric
@@ -62,6 +63,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
               o.payment_marked_at AS payment_date,
               o.payment_marked_at::text AS payment_mark, o.payment_record_source,
               o.payment_previous_status, o.shopify_order_id IS NOT NULL AS linked_shopify,
+              o.updated_at::text AS payment_version,
               COALESCE(o.charge_request_count, 0) AS charge_request_count,
               c.id AS linked_conversation_id
          FROM orders o
@@ -75,14 +77,15 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
         WHERE o.organization_id=$1 AND o.status NOT IN ('cancelled','cancelado')
           AND o.payment_method IN ('efectivo','transferencia','mixto')
           AND o.total_price::numeric > 0
-          AND (o.delivered_at IS NOT NULL OR o.status IN ('entregado','paid'))
+          AND (o.delivered_at IS NOT NULL OR o.status IN ('entregado','paid') OR o.payment_record_source='collection_cash_reset')
           AND o.created_at >= $2::date
        UNION ALL
        SELECT 'shopify', s.shopify_order_id, COALESCE(NULLIF(s.shopify_name,''), '#' || s.shopify_order_id),
               COALESCE(NULLIF(s.customer_name,''), 'Cliente'), s.customer_phone,
               COALESCE(ct.client_type, 'personal'),
               s.total_price::numeric,
-              CASE WHEN s.payment_method='efectivo' THEN s.total_price::numeric
+              CASE WHEN s.payment_record_source='collection_cash_reset' THEN 0
+                   WHEN s.payment_method='efectivo' THEN s.total_price::numeric
                    WHEN s.payment_method='mixto' THEN COALESCE(s.payment_cash_amount,0)
                    ELSE 0 END,
               CASE WHEN s.payment_method='transferencia' THEN s.total_price::numeric
@@ -91,6 +94,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
               s.financial_status,
               s.payment_method, COALESCE(s.delivered_at,s.shopify_created_at,s.synced_at), s.payment_marked_at,
               s.payment_marked_at::text, s.payment_record_source, s.payment_previous_status, FALSE,
+              s.updated_at::text,
               COALESCE(s.charge_request_count, 0), NULL::integer
          FROM shopify_orders s
          LEFT JOIN LATERAL (
@@ -102,7 +106,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
         WHERE s.organization_id=$1 AND COALESCE(s.crm_status,'') <> 'cancelled'
           AND s.payment_method IN ('efectivo','transferencia','mixto')
           AND s.total_price::numeric > 0
-          AND (s.delivered_at IS NOT NULL OR s.crm_status='entregado' OR UPPER(COALESCE(s.financial_status,''))='PAID')
+          AND (s.delivered_at IS NOT NULL OR s.crm_status='entregado' OR UPPER(COALESCE(s.financial_status,''))='PAID' OR s.payment_record_source='collection_cash_reset')
           AND s.shopify_created_at >= $2::date
        )
        SELECT account_orders.*,
@@ -236,6 +240,11 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
     });
     if (row.source === 'bot') accountByOrder.set(String(row.id), key);
     const route = routes?.get(`${row.source}_${row.id}`);
+    const canEditLocalPayment = canEditPayments && !row.linked_shopify && !bank && !proof?.bank_movement_id
+      && !['verified', 'pre_verified'].includes(proof?.status) && !installments.length
+      && [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(row.payment_record_source);
+    const paid = String(row.status).toLowerCase() === 'paid';
+    const canResetCash = canEditLocalPayment && paid && row.payment_method === 'efectivo' && (row.source === 'bot' || Boolean(row.payment_mark));
     accounts.get(key).orders.push({
       source: row.source, id: row.id, label: row.label, amount, status: row.status,
       conversation_id: row.conversation_id, customer_phone: row.phone || null,
@@ -248,11 +257,18 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false } = {})
       collection_status: collectionStates.get(`${row.source}:${row.id}`) || null,
       cash_payment_date: cashPaymentDate, transfer_payment_date: transferPaymentDate,
       payment_mark: row.payment_mark,
-      can_reset_payment: String(row.status).toLowerCase() === 'paid' && !row.linked_shopify && !bank
+      editable_payment_version: canEditLocalPayment
+        && ['efectivo', 'transferencia'].includes(row.payment_method)
+        && !['voided', 'refunded', 'partially_refunded'].includes(String(row.status).toLowerCase())
+        && (String(row.status).toLowerCase() === 'paid' ? row.source === 'bot' || row.payment_mark
+          : row.payment_method === 'transferencia' && (row.source === 'shopify' || row.status === 'entregado'))
+        ? row.payment_version : null,
+      cash_reset_version: canResetCash ? row.payment_version : null,
+      can_reset_payment: canResetCash || (row.payment_method !== 'efectivo' && paid && !row.linked_shopify && !bank
         && !proof?.bank_movement_id && (proof?.verification_method === 'chat_installment'
           || !['verified', 'pre_verified'].includes(proof?.status))
         && (row.payment_record_source === 'manual_history' || (row.source === 'bot' && !row.payment_record_source
-          && (!row.payment_mark || (row.payment_previous_status && row.payment_method !== 'efectivo')))),
+          && (!row.payment_mark || row.payment_previous_status)))),
       payment_date: transferPaymentDate || cashPaymentDate, paid: balance === 0,
       evidence: {
         voucher_id: proof?.id || null, voucher_status: proof?.verification_method === 'chat_installment' ? 'installment' : proof?.status || null,

@@ -70,7 +70,9 @@ function paymentDescription(order) {
 
 function evidenceLabel(order) {
   const evidence = order?.evidence;
-  if (isCashOrder(order)) return { text:'Efectivo registrado', color:'#22c55e' };
+  if (isCashOrder(order)) return order.cash_amount > 0
+    ? { text:'Efectivo registrado', color:'#22c55e' }
+    : { text:'Efectivo pendiente', color:'#f59e0b' };
   if (order?.payment_method === 'mixto' && !order.paid && !evidence?.bank_movement_id && evidence?.voucher_status !== 'verified') {
     return { text:'Mixto · transferencia pendiente', color:'#f59e0b' };
   }
@@ -126,6 +128,12 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [reminderResults, setReminderResults] = useState(null);
   const reminderDialogRef = useRef(null);
   const installmentDialogRef = useRef(null);
+  const paymentEditDialog = useRef(null);
+  const [paymentEdit, setPaymentEdit] = useState(null);
+  const paymentEditHasDate = paymentEdit && (paymentEdit.method === 'efectivo'
+    || (paymentEdit.method === paymentEdit.order.payment_method && paymentStatus(paymentEdit.order) === 'paid'));
+  const paymentEditChanged = paymentEdit && (paymentEdit.method !== paymentEdit.order.payment_method
+    || (paymentEditHasDate && paymentEdit.paidOn !== paymentEdit.originalDate));
   const [installment, setInstallment] = useState(null);
   const [installmentReceivers, setInstallmentReceivers] = useState([]);
   const [loadingReceivers, setLoadingReceivers] = useState(false);
@@ -319,9 +327,47 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     }
   };
 
+  const openPaymentEdit = order => {
+    const originalDate = order.payment_date ? new Date(order.payment_date).toLocaleDateString('sv-SE', { timeZone: 'America/Santiago' }) : '';
+    setPaymentEdit({ order, method: order.payment_method, originalDate, paidOn: originalDate || todayChile(), error: '' });
+    paymentEditDialog.current.showModal();
+  };
+
+  const savePaymentEdit = async event => {
+    event.preventDefault();
+    if (paymentRequestRef.current || loading || !paymentEditChanged) return;
+    const { order, method, paidOn } = paymentEdit;
+    const sessionToken = authSession.token;
+    paymentRequestRef.current = true;
+    setSavingPayment(new Set([orderKey(order)]));
+    setPaymentEdit({ ...paymentEdit, error: '' });
+    setPaymentNotice('');
+    setError('');
+    try {
+      await api.patch('/orders/history-payment-method', {
+        source: order.source, id: order.id, paymentMethod: method, paymentVersion: order.editable_payment_version,
+        paidOn: paymentEditHasDate ? paidOn : null,
+      });
+      if (!authSession.isCurrent(sessionToken)) return;
+      paymentEditDialog.current.close();
+      setPaymentNotice(`Pago de ${order.label} actualizado.`);
+      await load({ preserveList: true });
+    } catch (err) {
+      if (authSession.isCurrent(sessionToken)) {
+        setPaymentEdit({ ...paymentEdit, error: err.response?.data?.error || 'No se pudo guardar la corrección del pago.' });
+      }
+    } finally {
+      paymentRequestRef.current = false;
+      setSavingPayment(null);
+    }
+  };
+
   const resetPayment = async order => {
     if (paymentRequestRef.current || loading) return;
-    if (!window.confirm(`¿Restablecer el pago de ${order.label}? Se quitará la marcación manual del pedido.`)) return;
+    const effect = order.cash_reset_version
+      ? `Se quitarán ${CLP(order.cash_amount)} del efectivo registrado y el saldo quedará pendiente.`
+      : 'Se quitará la marcación manual del pedido.';
+    if (!window.confirm(`¿Restablecer el pago de ${order.label}? ${effect}`)) return;
     const sessionToken = authSession.token;
     paymentRequestRef.current = true;
     setSavingPayment(new Set([orderKey(order)]));
@@ -331,6 +377,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       const sourcePath = order.source === 'shopify' ? 'shopify/' : '';
       await api.patch(`/orders/${sourcePath}${encodeURIComponent(order.id)}/unmark-paid`, {
         paymentMark: order.payment_mark,
+        ...(order.cash_reset_version && { cashPaymentVersion: order.cash_reset_version }),
       });
       if (!authSession.isCurrent(sessionToken)) return;
       setPaymentNotice(`Se restableció el pago de ${order.label}.`);
@@ -597,9 +644,14 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
 
   const orderPaymentAction = order => {
     const status = paymentStatus(order);
+    const editPayment = order.editable_payment_version && <button type="button" style={inputStyle} disabled={busy || loading}
+      aria-label={`Editar pago de ${order.label}`} onClick={() => openPaymentEdit(order)}>
+      Editar pago
+    </button>;
     if (status === 'paid') {
       return <div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:6 }}>
         <span style={{ color:colors.success, whiteSpace:'nowrap' }}>✓ Pagado</span>
+        {editPayment}
         {order.can_reset_payment && <button type="button" style={inputStyle} disabled={busy || loading}
           aria-label={`Restablecer pago de ${order.label}`} onClick={() => void resetPayment(order)}>
           {savingPayment?.has(orderKey(order)) ? 'Guardando…' : 'Restablecer pago'}
@@ -609,6 +661,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     if (status === 'closed') return <span style={{ color:colors.textSecondary }}>Anulado o reembolsado</span>;
     const canInstallment = Array.isArray(order.installments) && ['transferencia', 'mixto'].includes(order.payment_method) && order.balance > 0;
     return <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
+      {editPayment}
       {canInstallment && <button type="button" disabled={busy || loading} style={inputStyle}
         onClick={() => openInstallment(order)}>Registrar abono</button>}
       {canInstallment && <button type="button" disabled={busy || loading} style={inputStyle}
@@ -913,6 +966,34 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
               disabled={cashVisit.saving || !cashVisit.destination?.trim()}>
               {cashVisit.saving ? 'Guardando…' : cashVisit.routeId ? 'Agendar en la ruta' : 'Dejar en Despachos'}
             </button>}
+          </div>
+        </form>}
+      </dialog>
+      <dialog ref={paymentEditDialog} className="payment-accounts__confirm" aria-labelledby="payment-edit-title"
+        style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}
+        onCancel={event => { if (paymentRequestRef.current) event.preventDefault(); }}>
+        {paymentEdit && <form onSubmit={savePaymentEdit}>
+          <h3 id="payment-edit-title">Editar pago de {paymentEdit.order.label}</h3>
+          <label style={{ display:'block', marginTop:12 }}>Medio de pago
+            <select value={paymentEdit.method} disabled={busy} style={{ ...inputStyle, display:'block', marginTop:4 }}
+              onChange={event => setPaymentEdit({ ...paymentEdit, method:event.target.value, error:'' })}>
+              <option value="efectivo">Efectivo</option>
+              <option value="transferencia">Transferencia</option>
+            </select>
+          </label>
+          {paymentEditHasDate && <label style={{ display:'block', marginTop:12 }}>Fecha de pago
+            <input type="date" required max={todayChile()} value={paymentEdit.paidOn} disabled={busy}
+              style={{ ...inputStyle, display:'block', marginTop:4 }}
+              onChange={event => setPaymentEdit({ ...paymentEdit, paidOn:event.target.value, error:'' })} />
+          </label>}
+          {paymentEdit.method === 'transferencia' && paymentEdit.order.payment_method === 'efectivo' &&
+            <p>Se quitará el efectivo de la rendición y el pago quedará pendiente de confirmar por transferencia.</p>}
+          {paymentEdit.error && <p role="alert">{paymentEdit.error}</p>}
+          <div className="payment-accounts__confirm-actions">
+            <button type="button" style={inputStyle} disabled={busy} onClick={() => paymentEditDialog.current.close()}>Cancelar</button>
+            <button type="submit" style={inputStyle} disabled={busy || !paymentEditChanged || (paymentEditHasDate && !paymentEdit.paidOn)}>
+              {busy ? 'Guardando…' : 'Guardar pago'}
+            </button>
           </div>
         </form>}
       </dialog>
