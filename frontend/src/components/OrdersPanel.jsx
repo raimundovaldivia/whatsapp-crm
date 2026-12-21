@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 
 import { ordersAPI, api, conversationsAPI } from '../utils/api.js';
+import { authSession } from '../utils/browser-session.js';
+import { orderPaymentResetPayload, saveCollectionPayment } from '../utils/account-collection.mjs';
 import { comparablePhone, paymentChatChannels } from '../utils/chat-channels.js';
 import ConciliacionPanel from './ConciliacionPanel.jsx';
 import PaymentProofsPanel from './PaymentProofsPanel.jsx';
@@ -170,6 +172,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
     colorScheme: isDark ? 'dark' : 'light',
   };
   const [botOrders,        setBotOrders]        = useState([]);
+  const unmarkingPayment = useRef(false);
   const [shopifyOrders,    setShopifyOrders]    = useState([]);
   const [scheduledOrders,  setScheduledOrders]  = useState([]);
   const [loading,          setLoading]          = useState(true);
@@ -394,7 +397,8 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
         api.get('/orders/shopify').catch(() => null),
         api.get('/orders/scheduled').catch(() => ({ data: { orders: [] } })),
       ]);
-      setBotOrders(botRes.data?.data || []);
+      const currentOrders = botRes.data?.data || [];
+      setBotOrders(currentOrders);
       setDeliveryZones(botRes.data?.deliveryZones || []);
       setOrdersLoaded(true);
       setScheduledOrders(scheduledRes.data?.orders || []);
@@ -405,6 +409,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       } else {
         showToast('No se pudieron cargar los pedidos de Shopify. Los totales están pendientes.', 'error');
       }
+      return currentOrders;
     } catch {
       setOrdersLoaded(false);
       showToast('Error cargando pedidos', 'error');
@@ -750,22 +755,49 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
 
   const handleStatusChange = async (orderId, newStatus) => {
     try {
-      const updated = await ordersAPI.setStatus(orderId, newStatus);
-      setBotOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: updated.status } : o));
+      const order = botOrders.find(item => item.id === orderId);
+      if (newStatus === 'paid' && order?.payment_record_source === 'collection_cash_reset') {
+        await api.patch('/orders/history-payment', { source: 'bot', id: orderId, paymentMethod: 'efectivo' });
+        await load({ keepList: true });
+      } else {
+        const updated = await ordersAPI.setStatus(orderId, newStatus);
+        setBotOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: updated.status } : o));
+      }
       if (newStatus === 'paid') onOrderPaid?.();
       showToast('Estado actualizado');
     } catch { showToast('Error actualizando estado', 'error'); }
   };
 
-  const handleUnmarkPaid = async (orderId) => {
-    if (!window.confirm('¿Quitar la marca de pago de este pedido?')) return;
+  const handleUnmarkPaid = async order => {
+    if (unmarkingPayment.current || !window.confirm('¿Quitar la marca de pago de este pedido?')) return;
+    const sessionToken = authSession.token;
+    unmarkingPayment.current = true;
     try {
-      const { data } = await api.patch(`/orders/${orderId}/unmark-paid`);
-      setBotOrders(prev => prev.map(order => order.id === orderId ? { ...order, ...data.data } : order));
+      const saved = await saveCollectionPayment({
+        order,
+        canSave: current => current.status === 'paid',
+        refresh: async () => {
+          if (!authSession.isCurrent(sessionToken)) return null;
+          const orders = await load({ keepList: true });
+          return authSession.isCurrent(sessionToken) ? orders?.find(current => current.id === order.id) : null;
+        },
+        save: async current => {
+          const { data } = await api.patch(`/orders/${current.id}/unmark-paid`, orderPaymentResetPayload(current));
+          if (authSession.isCurrent(sessionToken)) {
+            setBotOrders(previous => previous.map(item => item.id === current.id ? { ...item, ...data.data } : item));
+          }
+        },
+      });
+      if (!saved || !authSession.isCurrent(sessionToken)) return;
       onOrderUnpaid?.();
       showToast('Marca de pago quitada');
+      await load({ keepList: true });
     } catch (err) {
-      showToast(err.response?.data?.error || 'No se pudo quitar la marca de pago', 'error');
+      if (authSession.isCurrent(sessionToken)) {
+        showToast(err.response?.data?.error || 'No se pudo quitar la marca de pago', 'error');
+      }
+    } finally {
+      unmarkingPayment.current = false;
     }
   };
 
@@ -2060,7 +2092,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
               </button>
             )}
             {order.status === 'paid' && (
-              <button type="button" onClick={() => onUnmarkPaid(order.id)} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgHover, color: colors.warning, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: `1px solid ${colors.warning}33`, cursor: 'pointer' }}>
+              <button type="button" onClick={() => onUnmarkPaid(order)} style={{ display: 'flex', alignItems: 'center', gap: '5px', backgroundColor: colors.bgHover, color: colors.warning, padding: '7px 12px', borderRadius: '8px', fontSize: '12px', border: `1px solid ${colors.warning}33`, cursor: 'pointer' }}>
                 <RotateCcw size={12} /> Marcar como no pagado
               </button>
             )}

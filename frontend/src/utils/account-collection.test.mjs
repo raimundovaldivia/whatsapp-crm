@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { saveCollectionPayment } from './account-collection.mjs';
+import { orderPaymentResetPayload, saveCollectionPayment } from './account-collection.mjs';
 
 const order = {
   id: '1206', source: 'bot', status: 'paid', payment_method: 'efectivo',
@@ -58,4 +58,25 @@ test('mantiene los errores de conciliación visibles', async () => {
     refresh: async () => assert.fail('no debe recargar por un pago conciliado'),
     canSave: current => current.can_reset_payment,
   }), error);
+});
+
+test('Pedidos envía la versión exacta y la marca del efectivo que se mostró', () => {
+  const payment_version = '2026-12-21 13:00:05.123456';
+  const payment_mark = '2026-12-21 13:00:00.456789';
+  assert.deepEqual(orderPaymentResetPayload({ payment_method: 'efectivo', payment_version, payment_mark }),
+    { cashPaymentVersion: payment_version, paymentMark: payment_mark });
+  assert.deepEqual(orderPaymentResetPayload({ payment_method: 'transferencia', payment_mark }), { paymentMark: payment_mark });
+});
+
+test('Pedidos recarga una edición del total y requiere una nueva confirmación', async () => {
+  const original = { ...order, total_price: '90000', payment_cash_amount: '90000', payment_version: 'old' };
+  let attempts = 0;
+  const saved = await saveCollectionPayment({
+    order: original,
+    save: async () => { attempts++; throw conflict(); },
+    refresh: async () => ({ ...original, total_price: '60000', payment_cash_amount: '60000', payment_version: 'new' }),
+    canSave: () => true,
+  });
+  assert.equal(saved, false);
+  assert.equal(attempts, 1);
 });

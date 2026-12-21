@@ -193,6 +193,8 @@ router.get('/', async (req, res) => {
     const { rows: orders } = await getPool().query(
       `SELECT
         o.*,
+        o.updated_at::text AS payment_version,
+        o.payment_marked_at::text AS payment_mark,
         COALESCE(NULLIF(receiver.name, ''), receiver.email) AS warehouse_payment_receiver_name,
         c.phone_number,
         c.pipeline_state,
@@ -1637,10 +1639,10 @@ router.patch('/mark-dispatched', async (req, res) => {
 
 function dispatchSummary(order) {
   const { delivered_at, payment_method, payment_cash_amount, payment_transfer_amount,
-    payment_marked_at, status, crm_status, financial_status } = order;
+    payment_marked_at, payment_record_source, status, crm_status, financial_status } = order;
   return {
     delivered_at, payment_method, payment_cash_amount, payment_transfer_amount,
-    payment_marked_at, status, crm_status, financial_status,
+    payment_marked_at, payment_record_source, status, crm_status, financial_status,
     delivery_follow_up: deliveryFollowUp.deliveryFollowUp(order),
   };
 }
@@ -1802,7 +1804,8 @@ async function unmarkPaid(req, res, source) {
     }
 
     const cashReset = order.payment_method === 'efectivo';
-    if (cashReset && (typeof cashPaymentVersion !== 'string' || cashPaymentVersion !== order.payment_version)) {
+    if ((cashReset || cashPaymentVersion !== undefined) &&
+        (!cashReset || typeof cashPaymentVersion !== 'string' || cashPaymentVersion !== order.payment_version)) {
       throw Object.assign(new Error('El pago cambió. Actualiza Cobranza y vuelve a revisar el pedido.'), { status: 409, code: 'PAYMENT_CHANGED' });
     }
     if (cashReset && (![null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(order.payment_record_source)
