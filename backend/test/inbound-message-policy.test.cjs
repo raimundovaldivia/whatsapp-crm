@@ -49,6 +49,62 @@ test('Evolution registra la baja aunque el chat esté en modo humano', async () 
   assert.deepEqual(events, [[7, '56911111111', true], [12, 'opted_out', 0]]);
 });
 
+test('Evolution conserva el modo humano tras un agradecimiento y una aclaración inmediata', async () => {
+  const humanReplyAt = Date.now() - 7 * 60_000;
+  const conversation = {
+    id: 12, organization_id: 7, phone_number: '56911111111',
+    agent_mode: 'human', agent_mode_changed_at: new Date(humanReplyAt),
+    last_message_at: new Date(humanReplyAt), pipeline_state: 'collecting_order',
+  };
+  const history = [{ direction: 'outbound', content: 'Lo anotamos para hoy', sent_by: 'human' }];
+  const modeChanges = [];
+  const pendingReplies = [];
+  let lastHumanReplyMinutes = 7;
+  const db = {
+    upsertConversation: async () => ({ ...conversation }),
+    saveMessage: async message => {
+      history.push({ direction: message.direction, content: message.content });
+      return { id: history.length };
+    },
+    updateConversationLastMessage: async () => { conversation.last_message_at = new Date(); },
+    getConversationById: async () => ({ ...conversation }),
+    getLastMessages: async () => history,
+    minutesSinceLastHumanReply: async () => lastHumanReplyMinutes,
+    setAgentMode: async (_, mode) => {
+      modeChanges.push(mode);
+      conversation.agent_mode = mode;
+      return true;
+    },
+  };
+  const service = load('src/services/inbound-text.js', {
+    '../db/database': db,
+    './notifications': {
+      notifyAdminHumanPendingReply: async (_orgId, _conversation, text) => pendingReplies.push(text),
+    },
+  });
+  const inbound = (text, messageId) => service.processInboundText({
+    org: { id: 7 }, whatsappConfig: { provider: 'evolution' }, whatsappChannelId: 1,
+    parsed: { from: conversation.phone_number, text, messageId, type: 'text' },
+    scheduleResponse: () => assert.fail('El bot no debe programar una respuesta'),
+  });
+
+  await inbound('Perfecto, gracias!', 'thanks');
+  assert.equal(conversation.agent_mode, 'human');
+  assert.deepEqual(pendingReplies, []);
+
+  await inbound('Estaré a partir de las 18:00 en el depa', 'delivery-time');
+  assert.equal(conversation.agent_mode, 'human');
+  assert.deepEqual(modeChanges, []);
+  assert.deepEqual(pendingReplies, ['Estaré a partir de las 18:00 en el depa']);
+
+  const idleSince = new Date(Date.now() - 120 * 60_000);
+  conversation.agent_mode_changed_at = idleSince;
+  conversation.last_message_at = idleSince;
+  lastHumanReplyMinutes = 120;
+  await inbound('Gracias', 'thanks-after-idle');
+  assert.deepEqual(modeChanges, ['ai']);
+});
+
 test('detecta la autorespuesta comercial observada después de una campaña', () => {
   assert.equal(isLikelyAutomaticReply('Gracias por comunicarte con Lilabat. ¿Cómo podemos ayudarte?'), true);
 });
