@@ -288,23 +288,23 @@ export async function sendEnRouteNotification(routeId, stopKey) {
 }
 
 /** Chat central del cliente asociado a una parada de la ruta. */
-export async function getStopChat(routeId, stopKey) {
+export async function getStopChat(routeId, stopKey, line) {
   const client = await getClient();
-  const res = await client.get(`/api/delivery/routes/${routeId}/stops/chat`, { params: { stopKey } });
+  const res = await client.get(`/api/delivery/routes/${routeId}/stops/chat`, { params: { stopKey, line } });
   return res.data;
 }
 
 /** Envía un mensaje desde el número oficial del negocio, nunca desde el teléfono del repartidor. */
-export async function sendStopChatMessage(routeId, stopKey, text) {
+export async function sendStopChatMessage(routeId, stopKey, text, line) {
   const client = await getClient();
-  const res = await client.post(`/api/delivery/routes/${routeId}/stops/chat`, { stopKey, text });
+  const res = await client.post(`/api/delivery/routes/${routeId}/stops/chat`, { stopKey, text, line });
   return res.data;
 }
 
 /** Envía una foto o documento por el chat oficial de una parada. */
-export async function sendStopChatMedia(routeId, stopKey, media) {
+export async function sendStopChatMedia(routeId, stopKey, media, line) {
   const client = await getClient();
-  const res = await client.post(`/api/delivery/routes/${routeId}/stops/chat/media`, { stopKey, ...media }, { timeout: 120000 });
+  const res = await client.post(`/api/delivery/routes/${routeId}/stops/chat/media`, { stopKey, ...media, line }, { timeout: 120000 });
   return res.data;
 }
 

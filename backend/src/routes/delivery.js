@@ -1833,9 +1833,44 @@ async function evolutionChatRoute(orgId, stop, { create = false, window = null }
   return { window, conversation, config, available: true, channel: 'evolution', fallback: true };
 }
 
-async function deliveryChatRoute(orgId, stop, { create = false } = {}) {
+async function primaryDeliveryChatRoute(orgId, stop) {
+  const [channels, official] = await Promise.all([db.listWhatsappChannels(orgId), db.getWhatsappConfig(orgId)]);
+  const endsIn6413 = phone => String(phone || '').replace(/\D/g, '').endsWith('6413');
+  const channel = channels.find(item => !item.assigned_user_id && endsIn6413(item.phone_number));
+  const officialPhone = official?.display_phone_number || official?.twilio_phone_number;
+  if (!channel && !endsIn6413(officialPhone)) {
+    return { available: false, message: 'La línea principal 6413 no está configurada.' };
+  }
+
+  const { rows: [match] } = await getPool().query(`
+    SELECT id FROM conversations
+     WHERE organization_id = $1
+       AND source_channel = 'whatsapp'
+       AND whatsapp_channel_id IS NOT DISTINCT FROM $2::int
+       AND regexp_replace(phone_number, '[^0-9]', '', 'g') = $3
+     ORDER BY (phone_number = $3) DESC, id DESC LIMIT 1`,
+  [orgId, channel?.id ?? null, db.normalizePhone(stop.phone)]);
+  return {
+    available: false,
+    conversation: match ? await db.getConversationById(match.id, orgId) : null,
+    message: 'Historial del WhatsApp principal. Puedes responder desde la pestaña Repartidor.',
+  };
+}
+
+function requestedDeliveryChatLine(value, sending = false) {
+  if (value === undefined || value === 'dispatcher') return value;
+  if (value === 'primary') {
+    if (!sending) return value;
+    throw Object.assign(new Error('El historial principal es de solo lectura desde Despachos.'), { status: 403 });
+  }
+  throw Object.assign(new Error('Línea de chat inválida'), { status: 400 });
+}
+
+async function deliveryChatRoute(orgId, stop, { create = false, line } = {}) {
+  if (line === 'primary') return primaryDeliveryChatRoute(orgId, stop);
   const personal = await require('../services/driver-whatsapp').route(orgId, stop, create);
   if (personal) return personal;
+  if (line === 'dispatcher') return { available: false, message: 'El repartidor aún no tiene un WhatsApp vinculado.' };
 
   const resolved = await conversationForStop(orgId, stop);
   const primaryConversation = resolved.conversation;
@@ -1885,8 +1920,10 @@ router.get('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor',
     if (!stopKey) return res.status(400).json({ success: false, error: 'Falta stopKey' });
     const stop = await getOwnedActiveStop(req, req.params.id, stopKey);
     if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene teléfono registrado' });
-    const routing = await deliveryChatRoute(req.orgId, stop);
-    const messages = routing.personal
+    res.set('Cache-Control', 'no-store');
+    const line = requestedDeliveryChatLine(req.query.line);
+    const routing = await deliveryChatRoute(req.orgId, stop, { line });
+    const messages = line || routing.personal
       ? routing.conversation ? await db.getMessagesByConversation(routing.conversation.id, 60) : []
       : typeof db.getMessagesByCustomerPhone === 'function'
       ? await db.getMessagesByCustomerPhone(req.orgId, stop.phone, 60, true)
@@ -1903,6 +1940,7 @@ router.get('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor',
           fallback: routing.fallback,
           sender: routing.sender || null,
           personal: !!routing.personal,
+          line: line || null,
           message: routing.message || (routing.available
             ? routing.fallback
               ? 'La ventana de Kapso está cerrada. Los mensajes se enviarán automáticamente por Evolution.'
@@ -1927,7 +1965,8 @@ router.post('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor'
 
     const stop = await getOwnedActiveStop(req, req.params.id, stopKey);
     if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene teléfono registrado' });
-    let routing = await deliveryChatRoute(req.orgId, stop, { create: true });
+    const line = requestedDeliveryChatLine(req.body?.line, true);
+    let routing = await deliveryChatRoute(req.orgId, stop, { create: true, line });
     let { conversation, config } = routing;
     if (!config) return res.status(400).json({ success: false, error: 'WhatsApp no está configurado para esta cuenta' });
     if (!routing.available) {
@@ -2000,7 +2039,8 @@ router.post('/routes/:id/stops/chat/media', requireRole('owner', 'admin', 'super
     const stop = await getOwnedActiveStop(req, req.params.id, stopKey);
     if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene teléfono registrado' });
 
-    let routing = await deliveryChatRoute(req.orgId, stop, { create: true });
+    const line = requestedDeliveryChatLine(req.body?.line, true);
+    let routing = await deliveryChatRoute(req.orgId, stop, { create: true, line });
     let { conversation, config } = routing;
     if (!config) return res.status(400).json({ success: false, error: 'WhatsApp no está configurado para esta cuenta' });
     if (!routing.available) {

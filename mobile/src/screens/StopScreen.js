@@ -944,7 +944,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
                 <Text style={s.callBtnText}>📞  Llamar</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[s.callBtn, { flex: 1 }]} onPress={openCustomerChat} activeOpacity={0.85}>
-                <Text style={s.callBtnText}>💬  Chat central</Text>
+                <Text style={s.callBtnText}>💬  Ver chats</Text>
               </TouchableOpacity>
             </View>
           )}

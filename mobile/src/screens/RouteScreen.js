@@ -24,6 +24,8 @@ import { stopLabel, loadStopLabelMode, saveStopLabelMode } from '../utils/stopLa
 import { enqueueExpense, flushExpenses, pendingCount, onQueueChange, legacyExpenses, recoverLegacyExpenses } from '../utils/expenseQueue';
 import { C, R, shadowSoft } from '../theme';
 import RouteLoadSummary, { loadCount } from '../components/RouteLoadSummary';
+import PhoneSearch from '../components/PhoneSearch';
+import { matchesPhone, phoneDigits } from '../utils/phoneSearch.mjs';
 import { buildRouteManifest } from '../utils/routeLoad.mjs';
 
 const CLP = n => `$${Math.round(Number(n) || 0).toLocaleString('es-CL')}`;
@@ -83,6 +85,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const [checkBusy, setCheckBusy] = useState('');
   const [startBusy, setStartBusy] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
+  const [phoneSearch, setPhoneSearch] = useState(navRoute.params.phoneSearch || '');
   const [cashVisit, setCashVisit] = useState(null);
   const [visitAmount, setVisitAmount] = useState('');
   const [visitBusy, setVisitBusy] = useState(false);
@@ -203,6 +206,9 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   }
 
   const stops      = stopsOf(route);
+  const query = phoneDigits(phoneSearch);
+  const visibleStops = query ? stops.filter(stop => matchesPhone(stop.phone, query)) : stops;
+  const noMatches = <Text style={s.noMatches}>No hay despachos con ese teléfono</Text>;
   const priorityCount = stops.filter(isPriorityRetry).length;
   const coverageReviewStops = stops.filter(stop => ['outside', 'unlocated'].includes(stop?.coverage?.status));
   const statuses   = route?.stop_statuses && typeof route.stop_statuses === 'object' ? route.stop_statuses : {};
@@ -254,7 +260,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   }
 
   async function handleDragEnd({ data, from, to }) {
-    if (from === to || savingOrder) return;
+    if (from === to || savingOrder || query || data.length !== stops.length) return;
     const previousRoute = route;
     const orderedStops = data.map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
     setRoute(current => routeWithStopOrder(current, orderedStops));
@@ -318,7 +324,15 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   if (route?.status === 'sent') {
     return (
       <View style={s.container}>
-        <ScrollView contentContainerStyle={s.preStartContent}>
+        <ScrollView contentContainerStyle={s.preStartContent} keyboardShouldPersistTaps="handled">
+          <PhoneSearch value={phoneSearch} onChangeText={setPhoneSearch} />
+          {!!query && (visibleStops.length ? visibleStops.map(stop => (
+            <TouchableOpacity key={stopKeyOf(stop)} onPress={() => openStopDetail(stop)}
+              style={s.coverageStopBtn} accessibilityRole="button">
+              <Text style={s.coverageStopText}>{stop.customerName || stop.orderName} · {stop.phone}</Text>
+              <Text style={s.coverageStopLink}>Ver entrega</Text>
+            </TouchableOpacity>
+          )) : noMatches)}
           <View style={s.preStartHero}>
             <Text style={s.preStartIcon}>📦</Text>
             <Text style={s.preStartTitle}>Consolidación de carga</Text>
@@ -416,8 +430,13 @@ export default function RouteScreen({ route: navRoute, navigation }) {
           </TouchableOpacity>
         )}
 
+        <View style={s.phoneSearch}>
+          <PhoneSearch value={phoneSearch} onChangeText={setPhoneSearch} disabled={savingOrder} />
+        </View>
         <DraggableFlatList
-          data={stops}
+          data={visibleStops}
+          keyboardShouldPersistTaps="handled"
+          ListEmptyComponent={query ? noMatches : null}
           keyExtractor={stopKeyOf}
           onDragEnd={handleDragEnd}
           activationDistance={8}
@@ -427,7 +446,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
           contentContainerStyle={{ paddingBottom: insets.bottom + 48 }}
           refreshing={loading && !savingOrder}
           onRefresh={savingOrder ? undefined : load}
-          ListHeaderComponent={(
+          ListHeaderComponent={query ? null : (
             <>
               <View style={s.reorderHint}>
                 <Text style={s.reorderHintIcon}>↕</Text>
@@ -493,14 +512,14 @@ export default function RouteScreen({ route: navRoute, navigation }) {
                 <TouchableOpacity
                   style={[s.stopCard, stop?.coverage?.status === 'outside' && s.stopOutside, isDone && s.stopDone, isNext && s.stopNext, isActive && s.stopDragging]}
                   onPress={() => !isActive && openStopDetail(stop)}
-                  onLongPress={!savingOrder ? drag : undefined}
+                  onLongPress={!query && !savingOrder ? drag : undefined}
                   delayLongPress={220}
                   disabled={savingOrder}
-                  accessibilityHint="Mantén presionado para mover esta parada"
+                  accessibilityHint={query ? undefined : 'Mantén presionado para mover esta parada'}
                   activeOpacity={0.75}>
-                  <View style={s.dragHandle}>
+                  {!query && <View style={s.dragHandle}>
                     <Text style={s.dragHandleText}>☰</Text>
-                  </View>
+                  </View>}
                   <View style={[s.stopNum, { backgroundColor: color }]}>
                     <Text style={[s.stopNumText, labelMode === 'letters' && String(stopLabel(stop.stopNumber, labelMode)).length > 1 && { fontSize: 12 }]}>{stopLabel(stop.stopNumber, labelMode)}</Text>
                   </View>
@@ -508,6 +527,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
                     <Text style={[s.stopName, isDone && s.textDone]} numberOfLines={1}>
                       {stop.customerName}
                     </Text>
+                    {!!query && <Text style={s.stopAddr}>{stop.phone}</Text>}
                     <Text style={s.stopAddr} numberOfLines={2}>{[stop.fullAddress || navigationDestination(stop) || 'Sin dirección', stop.address2].filter(Boolean).join(' · ')}</Text>
                     {stop?.coverage?.status === 'outside' ? <Text style={s.coverageChip}>⚠ Fuera de cobertura · {stop.coverage.distanceKm} km</Text> : null}
                     {stop?.coverage?.status === 'unlocated' ? <Text style={s.coverageChip}>⚠ Dirección sin ubicar</Text> : null}
@@ -539,7 +559,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
               </ScaleDecorator>
             );
           }}
-          ListFooterComponent={<>
+          ListFooterComponent={query ? null : <>
             {(route.cash_collections || []).map(visit => (
               <View key={visit.id} style={s.moneyCard}>
                 <Text style={s.moneyTitle}>Cobro en efectivo · {visit.customer_name}</Text>
@@ -642,6 +662,8 @@ export default function RouteScreen({ route: navRoute, navigation }) {
 }
 
 const s = StyleSheet.create({
+  phoneSearch: { marginHorizontal: 14, marginVertical: 8 },
+  noMatches: { color: C.muted, textAlign: 'center', padding: 20 },
   container:    { flex: 1, backgroundColor: C.bg },
   center:       { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
   errorText:    { color: C.red, fontSize: 14, textAlign: 'center' },

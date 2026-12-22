@@ -104,7 +104,7 @@ async function route(orgId, stop, create = false) {
   if (create && available && !conversation) {
     conversation = await db.upsertConversation(orgId, stop.phone, stop.customerName || stop.customer_name || 'Cliente', config.id);
   }
-  if (conversation) await db.setAgentMode(conversation.id, 'human');
+  if (create && conversation) await db.setAgentMode(conversation.id, 'human');
   return { config, conversation, available, personal: true, channel: 'evolution', fallback: false,
     window: {}, sender: safe(config), message: available
       ? `Envías desde ${config.name} · +${config.phone_number}`
