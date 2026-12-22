@@ -106,9 +106,9 @@ function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, sche
       updateConversationLastMessage: async () => {}, updateLastInbound: async () => {},
       setAgentMode: async (_id, nextMode) => { conv.agent_mode = nextMode; },
       clearLastEscalation: async () => {},
+      minutesSinceLastHumanReply: async () => 0,
       getPool: () => ({ query: async (...args) => { queries.push(args); } }),
     },
-    './conversation-mode': { resumeDivaOnInbound: async () => false },
     './notifications': { notifyAdminHumanPendingReply: async () => {} },
     './commercial': { permitted: async () => permitted },
     './pipeline': { processMessage: async (...args) => { pipelineCalls.push(args); onProcess(conv); return { response: 'Anotado', agentType: 'orders' }; } },
@@ -159,13 +159,13 @@ test('duplicate, human-controlled and unsubscribed audio messages do not invoke 
   }
 });
 
-test('a terminal reply closes human mode silently so the next message can return to the bot', async () => {
+test('a terminal reply stays silent and preserves recent human mode', async () => {
   const h = inboundHarness({
     mode: 'human',
     history: [{ direction: 'outbound', content: 'Listo, tu pedido quedó confirmado.' }],
   });
   await h.invoke(null, 'Gracias');
-  assert.equal(h.conv.agent_mode, 'ai');
+  assert.equal(h.conv.agent_mode, 'human');
   assert.equal(h.pipelineCalls.length, 0);
   assert.equal(h.sent.length, 0);
 });
