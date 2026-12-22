@@ -1,0 +1,12 @@
+name: Publicar bandeja Chats en Despachos
+jobs:
+  publish_production:
+    name: Publicar Despachos para Android
+    type: update
+    environment: production
+    env:
+      EXPO_PUBLIC_API_URL: https://whatsapp-crm-api-production-f804.up.railway.app
+    params:
+      platform: android
+      channel: production
+      message: Bandeja general de chats y conversaciones no leídas
