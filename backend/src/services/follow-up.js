@@ -20,6 +20,7 @@ const salesClosing = require('./sales-closing');
 const personalOffers = require('./personal-offers');
 const { getCustomerServiceWindow } = require('./delivery-notifications');
 const checkout = require('./order-checkout');
+const { isAwaitingCustomerTransfer } = require('./payment-promises');
 
 const FOLLOW_UP_PROMPT = `Eres alguien que trabaja en una tienda y vas a escribirle a un cliente que estaba interesado pero dejó de responder.
 
@@ -116,6 +117,11 @@ async function runFollowUp(io = null, now = new Date(), options = {}) {
         const history      = await db.getLastMessages(conv.id, 8);
         const storeContext = await db.getSetting(conv.organization_id, 'store_context') || '';
 
+        if (isAwaitingCustomerTransfer(history)) {
+          skipped++;
+          continue;
+        }
+
         if (shouldSkipAutomatedFollowUp(history)) {
           console.log(`[FollowUp] SKIP conv ${conv.id}: el cliente postergó o el hilo ya fue cerrado`);
           await db.updatePipelineState(conv.id, 'future_interest').catch(() => {});
@@ -143,7 +149,8 @@ async function runFollowUp(io = null, now = new Date(), options = {}) {
 
         // Si hubo actividad mientras se redactaba, la conversación ya no está abandonada.
         const latestHistory = await db.getLastMessages(conv.id, 8);
-        if (latestHistory.at(-1)?.id !== history.at(-1)?.id || shouldSkipAutomatedFollowUp(latestHistory)) {
+        if (latestHistory.at(-1)?.id !== history.at(-1)?.id || shouldSkipAutomatedFollowUp(latestHistory)
+            || isAwaitingCustomerTransfer(latestHistory)) {
           skipped++;
           continue;
         }
@@ -229,6 +236,10 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
       }
 
       const history = await db.getLastMessages(candidate.id, 10);
+      if (isAwaitingCustomerTransfer(history)) {
+        skipped++;
+        continue;
+      }
       if (shouldSkipAutomatedFollowUp(history)) {
         await db.updatePipelineState(candidate.id, 'future_interest').catch(() => {});
         skipped++;

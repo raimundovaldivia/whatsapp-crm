@@ -108,6 +108,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
     './campaign-offers': require('../src/services/campaign-offers'),
     './payment-collection': { getPendingCharges: async () => options.pendingCharges || [] },
     './payment-promises': {
+      isUndatedTransferPromise: require('../src/services/payment-promises').isUndatedTransferPromise,
       isTemporaryPaymentAccessIssue: message => /bloque[oó].{0,40}(clave|banco)/i.test(message),
       detectPaymentPromise: () => options.paymentPromise || null,
       recordPaymentPromise: async (...args) => { options.promiseRecords?.push(args); },
@@ -131,6 +132,25 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
     './agents/orders': options.ordersAgent || ordersAgent,
   });
 }
+
+test('una transferencia pendiente de un pedido entregado conserva el estado del chat', async () => {
+  const promiseRecords = [];
+  const pipeline = buildPipeline(null, 'entregado', {
+    activeOrder: false,
+    pipelineState: 'interested',
+    intent: 'wants_to_order',
+    promiseRecords,
+    pendingCharges: [{
+      id: 811, source: 'bot', customer_phone: '56911111111',
+      order_label: '#DR-811', total_price: 9900, proofs_pending: 0,
+    }],
+  });
+  const result = await pipeline.processMessage(1, 71, 'Sí... recién llegué a la casa, en un momento le transfiero');
+  assert.equal(result.newState, 'interested');
+  assert.equal(result.agentType, 'orchestrator');
+  assert.match(result.response, /transferencia del pedido #DR-811.*comprobante/u);
+  assert.deepEqual(promiseRecords, []);
+});
 
 test('guarda la instrucción de conserjería en el pedido activo, incluso si menciona los huevos', async () => {
   const poolQueries = [];

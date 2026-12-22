@@ -1047,6 +1047,19 @@ Reglas estrictas:
     };
   }
 
+  if (chargeOrder && paymentPromises.isUndatedTransferPromise(userMessage)) {
+    const proofReceived = Number(chargeOrder.proofs_pending) > 0;
+    L.agent('orchestrator', 0);
+    L.step('payment_expected', chargeOrder.order_label);
+    return {
+      response: proofReceived
+        ? `Gracias por avisarnos. Ya tenemos el comprobante del pedido ${chargeOrder.order_label} en revisión.`
+        : `Perfecto, gracias por avisarnos. Cuando hagas la transferencia del pedido ${chargeOrder.order_label}, envíanos el comprobante por este chat 🙏`,
+      agentType: 'orchestrator',
+      newState: currentState,
+    };
+  }
+
   if (!activeOrder && !chargeOrder && !['scheduled', 'confirmed', 'awaiting_payment', 'opted_out'].includes(currentState)) {
     const paused = currentState === 'future_interest' || customerPausedFollowUp(history);
     const reply = pausedSalesReply(userMessage, paused);
