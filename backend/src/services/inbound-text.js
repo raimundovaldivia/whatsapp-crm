@@ -1,7 +1,7 @@
 const db = require('../db/database');
 const { createBotExecution } = require('./bot-execution');
 const pipeline = require('./pipeline');
-const { resumeDivaOnInbound } = require('./conversation-mode');
+const { resumeDivaOnInbound, resumeDivaAfterTerminalReply } = require('./conversation-mode');
 const { notifyAdminHumanPendingReply } = require('./notifications');
 const provider = require('./whatsapp-provider');
 const { isTerminalConversationReply } = require('./inbound-message-policy');
@@ -75,10 +75,11 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
     if (updatedConv.agent_mode !== 'ai') {
       const recentHistory = await db.getLastMessages(conversation.id, 20).catch(() => []);
       if (!(updatedConv.agent_mode === 'coordinating' && updatedConv.last_escalation_at) && isTerminalConversationReply(parsed.text, recentHistory)) {
-        await db.setAgentMode(conversation.id, 'ai');
-        if (typeof db.clearLastEscalation === 'function') await db.clearLastEscalation(conversation.id).catch(() => {});
-        io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
-        return execution.record('skipped', { reason: 'TERMINAL_REPLY' });
+        const resumed = await resumeDivaAfterTerminalReply(conversation, updatedConv, db);
+        if (resumed) {
+          io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
+        }
+        return execution.record('skipped', { reason: resumed ? 'TERMINAL_REPLY' : 'TERMINAL_REPLY_HUMAN' });
       }
       const resumed = await resumeDivaOnInbound(conversation, db);
       if (!resumed) {
