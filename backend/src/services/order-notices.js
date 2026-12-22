@@ -4,6 +4,7 @@ const ai = require('./ai-provider');
 const noticeQueue = require('./order-notice-queue');
 const { STORE_SLUG } = require('./xl-welcome-pricing');
 const { normalizeOrderLabel } = require('../utils/order-reference');
+const { getTransferDetails } = require('./transfer-details');
 const noticeMarkers = /\b(?:NOMBRE|PEDIDO|TOTAL|FECHA|ESCALA|PRODUCTO|PRIMERA|SEGUNDA|TERCERA)\b/g;
 
 const instructions = {
@@ -125,7 +126,7 @@ async function draft(orgId, kind, fields, recent) {
   throw Object.assign(new Error('La IA no produjo un aviso válido.'), { code: 'AI_NOTICE_INVALID', status: 503 });
 }
 
-async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paymentMethod, agentType = kind, respectSendingHours = false, queueRef = {}, chat = null, io = null }) {
+async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paymentMethod, transferBalance, agentType = kind, respectSendingHours = false, queueRef = {}, chat = null, io = null }) {
   const config = chat ? chat.config : await channel(orgId, true);
   if (!config) throw Object.assign(new Error('El canal Evolution de la tienda no está conectado.'), { code: 'EVOLUTION_UNAVAILABLE', status: 409 });
   const rawPhone = String(stop.phone || '').trim();
@@ -168,7 +169,10 @@ async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paym
   const paymentLine = transferDelivery
     ? 'Medio de pago registrado: ' + (paymentMethod === 'mixto' ? 'efectivo y transferencia' : 'transferencia')
     : null;
-  const text = [body, details, paymentLine, trackingUrl].filter(Boolean).join('\n');
+  const hasTransferBalance = transferDelivery && Number.isSafeInteger(transferBalance) && transferBalance > 0;
+  const balanceLine = hasTransferBalance ? `Monto a pagar por transferencia: $${transferBalance.toLocaleString('es-CL')}` : null;
+  const account = hasTransferBalance ? await getTransferDetails(orgId) : null;
+  const text = [body, details, paymentLine, balanceLine, account && `\n${account}`, trackingUrl].filter(Boolean).join('\n');
   return noticeQueue.enqueue({ orgId, conversationId: conversation.id, phone, channelId: config.id,
     kind, text, agentType, respectSendingHours, ref, io });
 }

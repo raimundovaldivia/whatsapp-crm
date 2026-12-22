@@ -43,7 +43,7 @@ test('Diva, el chat y Cobranza usan la cuenta vigente de cada tienda', async () 
   assert.equal((await collection.getChargeSettings(7)).bankDetails, 'Cuenta anterior del bot');
   await transfer.saveTransferDetails(7, '  Banco vigente\r\nCuenta 123  ');
   assert.equal(await transfer.getTransferDetails(7), 'Banco vigente\nCuenta 123');
-  assert.equal(await options.buildPaymentOptionsMessage(7, { transferOnly: true }), '*Datos de transferencia*\n\nBanco vigente\nCuenta 123');
+  assert.equal(await options.buildPaymentOptionsMessage(7, { transferOnly: true }), 'Banco vigente\nCuenta 123');
   assert.match(collection.buildChargeMessage(
     { customer_name: 'Ana', order_label: 'DR-1', total_price: 1000 },
     await collection.getChargeSettings(7),
@@ -53,4 +53,24 @@ test('Diva, el chat y Cobranza usan la cuenta vigente de cada tienda', async () 
   await transfer.saveTransferDetails(7, '');
   assert.equal((await collection.getChargeSettings(7)).bankDetails, '');
   assert.equal(await options.buildPaymentOptionsMessage(7, { transferOnly: true }), '');
+});
+
+test('los datos de Banco de prueba salen en seis líneas sin etiquetas', async () => {
+  const configured = [
+    'TITULAR DE PRUEBA',
+    'RUT: 761234567',
+    'Banco de prueba',
+    'Cuenta Vista',
+    'Número de cuenta: 123456789',
+    'pagos@example.test',
+  ].join('\r\n');
+  const payment = service({ transfer_details: JSON.stringify(configured) });
+  assert.equal(await payment.buildPaymentOptionsMessage(7, { transferOnly: true }), [
+    'TITULAR DE PRUEBA',
+    '76.123.456-7',
+    'Banco de prueba',
+    'Cuenta Vista',
+    '123456789',
+    'pagos@example.test',
+  ].join('\n'));
 });

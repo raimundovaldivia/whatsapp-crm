@@ -67,8 +67,10 @@ const { load, handler, response, noop } = require('./helpers.cjs');
 test('confirmar una visita actualiza todos los pedidos en una transacción y rechaza saldos desactualizados', async () => {
   const engine = new PGlite();
   let failOrder = false;
+  const notices = [];
   const query = async (sql, params) => {
     if (failOrder && /UPDATE orders\s+SET status/.test(sql) && params[1] === 2) throw new Error('simulated update failure');
+    if (sql.includes('INSERT INTO delivery_customer_events')) return { rows: [{ id: 1 }] };
     const result = params?.length ? await engine.query(sql, params) : (await engine.exec(sql)).at(-1);
     return { ...result, rowCount: result.affectedRows ?? result.rows?.length ?? 0 };
   };
@@ -109,8 +111,26 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
       './delivery-cash-collections': noop,
       '../services/delivery-items': { routeItems: noop },
       '../services/customer-delivery-location': { saveMissingCustomerLocation: async () => {} },
-      '../services/order-notices': { enabled: async () => false },
-      '../services/payment-collection': { getChargeSettings: async () => ({ autoSendOnTransfer: false }) },
+      '../services/order-notices': {
+        enabled: async () => true,
+        send: async (orgId, _stop, options) => {
+          assert.equal(orgId, 1);
+          notices.push(options);
+          return { queued: true };
+        },
+      },
+      '../services/payment-collection': {
+        getChargeSettings: async () => ({ autoSendOnTransfer: false }),
+        getPendingCharges: async orgId => {
+          assert.equal(orgId, 1);
+          const { rows } = await engine.query("SELECT id FROM orders WHERE status = 'entregado' AND payment_method = 'transferencia'");
+          assert.deepEqual(rows.map(row => row.id), [2]);
+          return [
+            { source: 'bot', id: 2, total_price: 8000 },
+            { source: 'bot', id: 99, total_price: 14000 },
+          ];
+        },
+      },
     });
     const submit = async (body = {}, scope = {}) => {
       const res = response();
@@ -130,12 +150,15 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
     assert.deepEqual((await engine.query('SELECT stop_statuses FROM delivery_routes')).rows[0].stop_statuses, {});
     assert.equal((await engine.query('SELECT COUNT(*)::int AS marked FROM orders WHERE delivered_at IS NOT NULL')).rows[0].marked, 0);
     failOrder = false;
-    const saved = await submit();
+    const saved = await submit({ paymentMethod: 'mixto', paymentCashAmount: 8792, paymentTransferAmount: 8000 });
     assert.equal(saved.code, 200, JSON.stringify(saved.body));
     assert.equal(saved.body.routeStatus, 'completed');
     assert.equal(saved.body.stopPaymentAmounts.bot_1.cash, 8792);
-    assert.equal(saved.body.stopPaymentAmounts.bot_2.cash, 8000);
+    assert.equal(saved.body.stopPaymentAmounts.bot_2.transfer, 8000);
     assert.equal(saved.body.stopPayments.bot_3, 'prepaid');
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].paymentMethod, 'mixto');
+    assert.equal(notices[0].transferBalance, 8000);
     assert.equal((await engine.query('SELECT COUNT(*)::int AS marked FROM orders WHERE delivered_at IS NOT NULL')).rows[0].marked, 3);
     assert.equal((await submit()).code, 409);
   } finally {
