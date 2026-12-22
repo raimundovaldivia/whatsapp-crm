@@ -405,16 +405,6 @@ router.post('/:id/messages', async (req, res) => {
       if (paused) io?.to(`org_${req.orgId}`).emit(`agent_mode_changed_${req.orgId}`, { conversationId: conv.id, mode: 'human' });
     };
 
-    const queued = await require('../services/outbound-message-queue').deferOutsideHours({
-      orgId: req.orgId, conversationId: conv.id, text, replyQuote, sentBy: 'human', manualChatReply: true, createdBy: req.userId, sendingProvider: wc.provider || 'meta', io,
-    });
-    if (queued) {
-      await pauseAfterReply();
-      const pending = queued.outbound_queue.state !== 'sent';
-      if (!pending) await db.attachConversationTrackingLinksToMessage(req.orgId, conv.id, queued.id, extractTrackingTokens(text.trim()));
-      return res.status(pending ? 202 : 200).json({ success: true, queued: pending, data: queued });
-    }
-
     // Enviar por el proveedor correcto según configuración
     let sentResult;
     try {
@@ -682,15 +672,6 @@ router.post('/start', async (req, res) => {
     const selectedChannelId = wc.provider === 'evolution' ? wc.id : null;
     const existingConversation = await db.upsertConversation(req.orgId, phoneNorm, name?.trim() || null, selectedChannelId);
     const convId = existingConversation.id;
-
-    const queued = await require('../services/outbound-message-queue').deferOutsideHours({
-      orgId: req.orgId, conversationId: convId, text, sentBy: 'human', manualChatReply: true, createdBy: req.userId, sendingProvider: wc.provider || 'meta', io,
-    });
-    if (queued) {
-      await db.setAgentMode(convId, 'human');
-      const pending = queued.outbound_queue.state !== 'sent';
-      return res.status(pending ? 202 : 200).json({ success: true, queued: pending, data: { conversationId: convId, message: queued, conversation: await db.getConversationById(convId, req.orgId) } });
-    }
 
     // Enviar por el proveedor correcto
     let sentResult;
