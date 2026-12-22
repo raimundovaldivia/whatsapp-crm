@@ -22,7 +22,7 @@ async function buildPaymentOptionsMessage(orgId, { transferOnly = false } = {}) 
     transferOnly ? null : db.getSetting(orgId, 'delivery_info'),
   ]);
   if (transferOnly) {
-    return paymentInfo ? `*Datos de transferencia*\n\n${paymentInfo}` : '';
+    return paymentInfo;
   }
   let paymentMethods = '';
   try { paymentMethods = JSON.parse(deliveryRaw || '{}')?.paymentMethods || ''; } catch {}

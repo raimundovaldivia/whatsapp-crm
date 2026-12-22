@@ -106,7 +106,7 @@ router.put('/', async (req, res) => {
     if (payment_mode !== undefined)
       await db.setSetting(req.orgId, 'payment_mode', payment_mode);
     if (payment_info !== undefined)
-      await db.setSetting(req.orgId, 'payment_info', payment_info);
+      await transferDetails.saveTransferDetails(req.orgId, payment_info);
     if (admin_alert_phone !== undefined)
       await db.setSetting(req.orgId, 'admin_alert_phone', admin_alert_phone.replace(/\D/g, ''));
     if (bot_improvement_rules !== undefined)

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { load } = require('./helpers.cjs');
 
-function fixture({ compose, defer, pool } = {}) {
+function fixture({ compose, defer, pool, account } = {}) {
   const requests = [];
   const sends = []; // Avisos preparados para la cola; el transporte se prueba con PostgreSQL.
   const notices = load('src/services/order-notices.js', {
@@ -18,6 +18,10 @@ function fixture({ compose, defer, pool } = {}) {
       client: { messages: { create: async request => { requests.push(request); return compose(request); } } },
       responseText: result => result,
     },
+    './transfer-details': { getTransferDetails: async orgId => {
+      assert.equal(orgId, 1);
+      return account;
+    } },
     './order-notice-queue': { existing: async () => null, enqueue: async input => {
       if (defer) await defer(input);
       sends.push(input.text);
@@ -26,6 +30,21 @@ function fixture({ compose, defer, pool } = {}) {
   });
   return { notices, requests, sends };
 }
+
+test('el aviso de entrega incluye el saldo por transferencia y la cuenta al final', async () => {
+  const account = 'Titular de prueba\n76.123.456-7\nBanco de prueba\nCuenta Vista\n123456\npagos@example.test';
+  const { notices, requests } = fixture({ account, compose: () => 'Registramos la entrega de PEDIDO.' });
+  const stop = { phone: '56911112222', orderName: '#DR-10' };
+
+  const { text } = await notices.send(1, stop, { kind: 'entregado', paymentMethod: 'mixto', transferBalance: 8000 });
+  assert.equal(text, 'Registramos la entrega de #DR-10.\nMedio de pago registrado: efectivo y transferencia\nMonto a pagar por transferencia: $8.000\n\n' + account);
+  assert.doesNotMatch(JSON.stringify(requests), /8000|123456|example\.test/);
+
+  for (const [paymentMethod, transferBalance] of [['efectivo', 8000], ['transferencia', 0], [null, 0]]) {
+    const result = await notices.send(1, stop, { kind: 'entregado', paymentMethod, transferBalance });
+    assert.doesNotMatch(result.text, /Monto a pagar|Cuenta Vista/);
+  }
+});
 
 test('la IA redacta el cobro y los datos de transferencia y el importe se insertan del registro', async () => {
   const { notices, sends, requests } = fixture({ compose: () => 'NOMBRE, ¿nos ayudas a verificar el pago de PEDIDO por TOTAL?' });

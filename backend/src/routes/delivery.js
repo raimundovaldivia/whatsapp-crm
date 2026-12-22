@@ -3961,14 +3961,28 @@ async function applyStopUpdate(req, res, id, stopKey) {
     try {
       const recovery = ['cancelled', 'postponed', 'not_delivered'].includes(status);
       if (recovery || (isDelivery && await orderNotices.enabled(req.orgId))) {
+        const noticePaymentMethod = prepaid ? null : (grouped ? requestedPayment : paymentMethod || orderRow.payment_method);
         customerFollowup = await sendDeliveryCustomerEvent(
           req.orgId, { id: Number(id), name: owned.name }, operationalStop, `delivery_outcome:${status}`,
-          queueRef => recovery
-            ? deliveryNotifications.sendDeliveryOutcomeRecovery(req.orgId, { ...operationalStop, queueRef }, { status, note: cleanNote, deliveryDate: deliverDate })
-            : orderNotices.send(req.orgId, operationalStop, {
-                kind: status, queueRef, paymentMethod: prepaid ? null : (grouped ? requestedPayment : paymentMethod || orderRow.payment_method),
-                fields: partial ? { FECHA: deliverDate.split('-').reverse().join('-') } : {},
-              }),
+          async queueRef => {
+            if (recovery) {
+              return deliveryNotifications.sendDeliveryOutcomeRecovery(req.orgId, { ...operationalStop, queueRef }, { status, note: cleanNote, deliveryDate: deliverDate });
+            }
+            let transferBalance = 0;
+            if (['transferencia', 'mixto'].includes(noticePaymentMethod)) {
+              const balanceOrders = new Set(outcomes.filter(outcome => !outcome.prepaid)
+                .map(outcome => `${outcome.source}_${outcome.orderId}`));
+              const charges = await collection.getPendingCharges(req.orgId);
+              transferBalance = charges
+                .filter(charge => balanceOrders.has(`${charge.source}_${charge.id}`)
+                  && !['pending', 'pre_verified'].includes(charge.proof_status))
+                .reduce((sum, charge) => sum + charge.total_price, 0);
+            }
+            return orderNotices.send(req.orgId, operationalStop, {
+              kind: status, queueRef, paymentMethod: noticePaymentMethod, transferBalance,
+              fields: partial ? { FECHA: deliverDate.split('-').reverse().join('-') } : {},
+            });
+          },
           { status, note: cleanNote, deliveryDate: deliverDate }
         );
       }
