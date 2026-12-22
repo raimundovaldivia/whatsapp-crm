@@ -43,6 +43,9 @@ test('dispatcher connection is dedicated, idempotent, identity checked, tenant s
     assert.equal(route.available, true); assert.equal(route.personal, true);
     assert.equal(route.config.id, result.channel.id);
     assert.equal((await db.getConversationById(route.conversation.id, 1)).agent_mode, 'human');
+    await db.setAgentMode(route.conversation.id, 'ai');
+    assert.equal((await service.route(1, stop)).conversation.id, route.conversation.id);
+    assert.equal((await db.getConversationById(route.conversation.id, 1)).agent_mode, 'ai');
     state = 'disconnected'; await service.inspect(1, 3);
     assert.equal((await service.route(1, stop, true)).available, false);
 

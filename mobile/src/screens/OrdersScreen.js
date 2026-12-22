@@ -15,6 +15,8 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { getActiveRoutes } from '../services/api';
+import PhoneSearch from '../components/PhoneSearch';
+import { matchesPhone, phoneDigits } from '../utils/phoneSearch.mjs';
 import UpdateStatus from '../components/UpdateStatus';
 import { flushExpenses } from '../utils/expenseQueue';
 import { C, R, shadow, shadowSoft } from '../theme';
@@ -66,6 +68,9 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
   const [refreshing, setRefreshing] = useState(false);
   const [routes,     setRoutes]     = useState([]);
   const [error,      setError]      = useState(null);
+  const [phoneSearch, setPhoneSearch] = useState('');
+  const query = phoneDigits(phoneSearch);
+  const visibleRoutes = query ? routes.filter(route => stopsOf(route).some(stop => matchesPhone(stop.phone, query))) : routes;
 
   const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true); else setLoading(true);
@@ -96,7 +101,7 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
       Alert.alert('Ruta vacía', 'Esta ruta no tiene paradas.');
       return;
     }
-    navigation.navigate('Route', { routeId: route.id, routeName: route.name });
+    navigation.navigate('Route', { routeId: route.id, routeName: route.name, phoneSearch: query ? phoneSearch : '' });
   }
 
   function handleLogout() {
@@ -137,8 +142,12 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
         </TouchableOpacity>
       </View>
 
+      <View style={{ marginHorizontal: 16, marginVertical: 8 }}>
+        <PhoneSearch value={phoneSearch} onChangeText={setPhoneSearch} />
+      </View>
       <ScrollView
         style={s.scroll}
+        keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} tintColor={C.green} />}
         contentContainerStyle={s.scrollContent}>
 
@@ -164,7 +173,7 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
           <Text style={{color:C.text,marginTop:5}}>Ver retiros y reemplazos asignados</Text>
         </TouchableOpacity>
 
-        {!loading && !error && routes.length === 0 && (
+        {!loading && !error && !query && routes.length === 0 && (
           <View style={s.emptyBox}>
             <Text style={s.emptyIcon}>📭</Text>
             <Text style={s.emptyTitle}>Sin rutas por ahora</Text>
@@ -177,8 +186,12 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
           </View>
         )}
 
-        {!loading && !error && routes.map(route => {
+        {!loading && !error && !!query && visibleRoutes.length === 0 && (
+          <View style={s.emptyBox}><Text style={s.emptyTitle}>No hay despachos con ese teléfono</Text></View>
+        )}
+        {!loading && !error && visibleRoutes.map(route => {
           const { stops, statuses, done, partial, fail, postponed, pend, pct, priorityCount, coverageReviewCount } = summarize(route);
+          const previewStops = query ? stops.filter(stop => matchesPhone(stop.phone, query)) : stops;
           const color = STATUS_COLOR[route.status] || C.muted;
           const isActive = route.status === 'sent' || route.status === 'in_progress';
           const cashCount = route.cash_collections?.length || 0;
@@ -241,7 +254,7 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
               {/* Próximas paradas */}
               {stops.length > 0 && (
                 <View style={s.stopsPreview}>
-                  {stops.slice(0, 4).map((stop, idx) => {
+                  {previewStops.slice(0, 4).map((stop, idx) => {
                     const st = statuses[`${stop.source}_${stop.id}`] || 'pending';
                     const c  = st === 'entregado' ? C.green : st === 'partial' ? '#f59e0b' : st === 'cancelled' ? C.red : st === 'not_delivered' ? C.blue : C.orange;
                     return (
@@ -252,14 +265,15 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
                         <Text style={[s.stopName, st !== 'pending' && s.textDim]} numberOfLines={1}>
                           {isPriorityRetry(stop) ? '⚠ ' : ''}{stop.customerName}
                         </Text>
+                        {!!query && <Text style={{ color: C.muted, fontSize: 12 }}>{stop.phone}</Text>}
                         <Text style={[s.stopStatus, { color: c }]}>
                           {st === 'entregado' ? '✓' : st === 'partial' ? '◐' : st === 'cancelled' ? '✕' : st === 'not_delivered' ? '!' : '•'}
                         </Text>
                       </View>
                     );
                   })}
-                  {stops.length > 4 && (
-                    <Text style={s.moreStops}>+{stops.length - 4} más</Text>
+                  {previewStops.length > 4 && (
+                    <Text style={s.moreStops}>+{previewStops.length - 4} más</Text>
                   )}
                 </View>
               )}

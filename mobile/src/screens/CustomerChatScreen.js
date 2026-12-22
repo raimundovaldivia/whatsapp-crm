@@ -26,15 +26,32 @@ function statusLabel(status) {
 }
 
 export default function CustomerChatScreen({ route }) {
-  const { routeId, stopKey, stop } = route.params;
+  const { routeId, stopKey } = route.params;
+  return <CustomerChat key={`${routeId}:${stopKey}`} {...route.params} />;
+}
+
+function CustomerChat({ routeId, stopKey, stop }) {
+  const [line, setLine] = useState('dispatcher');
+  const drafts = useRef({});
+  return (
+    <CustomerConversation key={line || 'route'} routeId={routeId} stopKey={stopKey} stop={stop}
+      line={line} draft={drafts.current[line || 'route']}
+      onSwitch={(target, draft) => {
+        drafts.current[line || 'route'] = draft;
+        setLine(target);
+      }} />
+  );
+}
+
+function CustomerConversation({ routeId, stopKey, stop, line, draft, onSwitch }) {
   const insets = useSafeAreaInsets();
   const [messages, setMessages] = useState([]);
   const [windowInfo, setWindowInfo] = useState({ available: false, reason: null });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
-  const [text, setText] = useState('');
-  const [attachment, setAttachment] = useState(null);
+  const [text, setText] = useState(draft?.text || '');
+  const [attachment, setAttachment] = useState(draft?.attachment || null);
   const [selecting, setSelecting] = useState(false);
   const [error, setError] = useState('');
   const scrollRef = useRef(null);
@@ -43,18 +60,21 @@ export default function CustomerChatScreen({ route }) {
     if (!quiet) setLoading(true);
     else setRefreshing(true);
     try {
-      const response = await getStopChat(routeId, stopKey);
+      const response = await getStopChat(routeId, stopKey, line);
+      if (line && response?.data?.window?.line !== line) {
+        throw new Error('La línea seleccionada aún no está disponible.');
+      }
       setMessages(Array.isArray(response?.data?.messages) ? response.data.messages : []);
       setWindowInfo(response?.data?.window || { available: false });
       setError('');
     } catch (err) {
       if (err.response?.status === 401) return;
-      setError(err.response?.data?.error || 'No se pudo cargar el chat. Revisa tu conexión.');
+      setError(err.response?.data?.error || err.message || 'No se pudo cargar el chat. Revisa tu conexión.');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [routeId, stopKey]);
+  }, [routeId, stopKey, line]);
 
   useFocusEffect(useCallback(() => {
     let active = true;
@@ -69,13 +89,13 @@ export default function CustomerChatScreen({ route }) {
 
   async function send() {
     const clean = text.trim();
-    if ((!clean && !attachment) || sending) return;
+    if ((!clean && !attachment) || sending || !canWrite) return;
     const pendingAttachment = attachment;
     setSending(true);
     try {
       const response = pendingAttachment
-        ? await sendStopChatMedia(routeId, stopKey, { ...pendingAttachment, caption: clean })
-        : await sendStopChatMessage(routeId, stopKey, clean);
+        ? await sendStopChatMedia(routeId, stopKey, { ...pendingAttachment, caption: clean }, line)
+        : await sendStopChatMessage(routeId, stopKey, clean, line);
       setText('');
       setAttachment(null);
       if (response?.data?.message) setMessages(prev => [...prev, response.data.message]);
@@ -161,7 +181,7 @@ export default function CustomerChatScreen({ route }) {
     ]);
   }
 
-  const canWrite = !!windowInfo.available;
+  const canWrite = line !== 'primary' && !!windowInfo.available;
   const usingEvolution = canWrite && windowInfo.channel === 'evolution';
 
   return (
@@ -178,21 +198,42 @@ export default function CustomerChatScreen({ route }) {
         {refreshing && <ActivityIndicator size="small" color={C.green} />}
       </View>
 
+      <View style={s.lines}>
+        {[['primary', 'Principal · 6413'], ['dispatcher', 'Repartidor']].map(([target, label]) => (
+          <TouchableOpacity key={target} accessibilityRole="tab"
+            accessibilityState={{ selected: line === target, disabled: sending || selecting }}
+            disabled={sending || selecting}
+            onPress={() => { if (line !== target) onSwitch(target, { text, attachment }); }}
+            style={[s.line, line === target && s.lineSelected]}>
+            <Text style={[s.lineLabel, line === target && s.lineLabelSelected]}>{label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
       <View style={[s.channelBanner, canWrite ? s.channelOpen : s.channelClosed]}>
         <View style={[s.channelIcon, { backgroundColor: (canWrite ? C.green : C.orange) + '1F' }]}>
           <MaterialCommunityIcons name={canWrite ? (usingEvolution ? 'swap-horizontal-circle-outline' : 'message-check-outline') : 'clock-alert-outline'} size={20} color={canWrite ? C.green : C.orange} />
         </View>
         <View style={{ flex: 1 }}>
           <Text style={[s.channelTitle, { color: canWrite ? C.green : C.orange }]}>
-            {canWrite ? (usingEvolution ? 'Conversación por Evolution' : 'Canal oficial disponible') : 'Canales no disponibles'}
+            {line === 'primary' ? 'WhatsApp principal · Solo lectura'
+              : line === 'dispatcher' ? 'WhatsApp del repartidor' : 'Chat de ruta'}
           </Text>
           <Text style={s.channelText}>
-            {canWrite
+            {line
+              ? windowInfo.message || (loading ? 'Cargando historial…' : 'Línea no disponible.')
+              : canWrite
               ? windowInfo.personal ? windowInfo.message : usingEvolution
                 ? 'La ventana de Kapso está cerrada. La app enviará automáticamente por Evolution y guardará la conversación.'
                 : 'El mensaje saldrá por Kapso y quedará registrado en el chat central.'
               : (windowInfo.message || 'Kapso está cerrado y Evolution no está disponible.')}
           </Text>
+          {!loading && line === 'dispatcher' && !windowInfo.personal && (
+            <TouchableOpacity accessibilityRole="button" style={s.legacyLink}
+              onPress={() => onSwitch(undefined, { text, attachment })}>
+              <Text style={s.lineLabelSelected}>Abrir chat de ruta</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -233,7 +274,7 @@ export default function CustomerChatScreen({ route }) {
         </ScrollView>
       )}
 
-      <View style={[s.composer, { paddingBottom: Math.max(11, insets.bottom + 6) }]}>
+      {line !== 'primary' && <View style={[s.composer, { paddingBottom: Math.max(11, insets.bottom + 6) }]}>
         {attachment && (
           <View style={s.attachmentPreview}>
             {String(attachment.mimeType).startsWith('image/') && String(attachment.data).startsWith('data:')
@@ -263,12 +304,18 @@ export default function CustomerChatScreen({ route }) {
           {sending ? <ActivityIndicator color={C.inkOnAccent} /> : <MaterialCommunityIcons name={attachment ? 'upload' : 'send'} size={20} color={C.inkOnAccent} />}
         </TouchableOpacity>
         </View>
-      </View>
+      </View>}
     </KeyboardAvoidingView>
   );
 }
 
 const s = StyleSheet.create({
+  lines: { flexDirection: 'row', gap: 8, marginHorizontal: 12, marginTop: 12 },
+  line: { flex: 1, minHeight: 44, borderRadius: R.md, alignItems: 'center', justifyContent: 'center', backgroundColor: C.card },
+  lineSelected: { backgroundColor: C.green + '26' },
+  lineLabel: { color: C.textSoft, fontWeight: '700' },
+  lineLabelSelected: { color: C.green },
+  legacyLink: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
   screen: { flex: 1, backgroundColor: C.bg },
   identity: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: C.borderSoft, backgroundColor: C.card },
   avatar: { width: 44, height: 44, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0A3D3A', borderWidth: 1, borderColor: '#147A72' },
