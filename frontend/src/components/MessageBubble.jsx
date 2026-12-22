@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { formatTime } from '../utils/dates.js';
-import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus, Reply, MapPin, X } from 'lucide-react';
+import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus, Reply, MapPin, Trash2, X } from 'lucide-react';
 import { useTheme } from '../theme.js';
 import { API_BASE, conversationsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
@@ -62,7 +62,7 @@ function ChatImage({ src, alt, onError, style }) {
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🙌'];
 
-export default function MessageBubble({ message, conversation, onReact, onReply }) {
+export default function MessageBubble({ message, conversation, onReact, onReply, onDelete }) {
   const { colors, isDark } = useTheme();
   const [mediaFailed, setMediaFailed] = useState(false);
   const [queueError, setQueueError] = useState('');
@@ -70,6 +70,20 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
   const [showReactions, setShowReactions] = useState(false);
   const [sendingReaction, setSendingReaction] = useState(false);
   const [reactionError, setReactionError] = useState('');
+  const [showDeleteOptions, setShowDeleteOptions] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const requestDelete = async (scope) => {
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await onDelete(message.conversation_id || conversation.id, message.id, scope);
+    } catch (error) {
+      setDeleteError(error.response?.data?.error || 'No se pudo borrar el mensaje.');
+    } finally {
+      setDeleting(false);
+    }
+  };
   const ownReaction = message.reactions?.business?.emoji;
   const customerReaction = message.reactions?.customer?.emoji;
   const react = async (emoji) => {
@@ -127,12 +141,25 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
   const templateData = parseTemplateContent(message.content);
   const location = /^📍 (Ubicación compartida|Ubicación en tiempo real): (https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?)$/.exec(message.content || '');
   const provider = message.whatsapp_provider || conversation?.whatsapp_provider;
+  const canDelete = onDelete && !['queued', 'processing'].includes(queue?.state);
+  const canDeleteForEveryone = provider === 'evolution' && isOutbound && message.whatsapp_message_id
+    && message.status !== 'failed' && Date.now() - new Date(message.created_at).getTime() < 48 * 60 * 60 * 1000;
   const canReact = onReact && provider === 'evolution' && message.whatsapp_message_id && message.status !== 'failed';
   const canReply = onReply && provider === 'evolution' && message.type === 'text'
     && message.whatsapp_message_id && message.status !== 'failed' && message.content?.trim();
   const businessPhone = message.business_phone_number || conversation?.whatsapp_channel_phone;
   const channelName = message.whatsapp_channel_name || conversation?.whatsapp_channel_name;
   const channelLabel = `${provider === 'evolution' ? 'Evolution' : provider === 'kapso' ? 'Kapso' : 'WhatsApp oficial'}${businessPhone ? ` · +${String(businessPhone).replace(/^\+/, '')}` : channelName ? ` · ${channelName}` : ''}`;
+
+  if (message.type === 'deleted') {
+    return (
+      <div style={{ display: 'flex', justifyContent: isOutbound ? 'flex-end' : 'flex-start', marginBottom: '2px' }}>
+        <span style={{ padding: '7px 12px', borderRadius: '7px', background: colors.bgPanel, color: colors.textSecondary, fontSize: '13px', fontStyle: 'italic' }}>
+          Mensaje eliminado <small>{time}</small>
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div style={{
@@ -391,7 +418,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
             </>
           )}
         </div>
-        {(canReply || canReact || ownReaction || customerReaction) && (
+        {(canReply || canReact || canDelete || ownReaction || customerReaction) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
             {customerReaction && (
               <span role="img" title="Reacción del cliente" aria-label={`Cliente: ${customerReaction}`} style={{ padding: '1px 5px', borderRadius: '10px', background: colors.bgPanel }}>
@@ -402,6 +429,16 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
               <span role="img" title="Nuestra reacción" aria-label={`Nuestra reacción: ${ownReaction}`} style={{ padding: '1px 5px', borderRadius: '10px', background: colors.bgAccent }}>
                 {ownReaction}
               </span>
+            )}
+            {canDelete && (
+              <button
+                type="button" title="Borrar mensaje" aria-label="Borrar mensaje" aria-expanded={showDeleteOptions}
+                disabled={deleting}
+                onClick={() => { setDeleteError(''); setShowDeleteOptions(open => !open); }}
+                style={{ display: 'grid', placeItems: 'center', width: '28px', height: '28px', border: 0, borderRadius: '6px', color: colors.textSecondary, background: 'transparent', cursor: 'pointer' }}
+              >
+                <Trash2 size={15} />
+              </button>
             )}
             {canReply && (
               <button
@@ -421,6 +458,17 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
                 <SmilePlus size={15} />
               </button>
             )}
+          </div>
+        )}
+        {canDelete && showDeleteOptions && (
+          <div role="group" aria-label="Opciones para borrar el mensaje" style={{ padding: '8px', borderRadius: '7px', background: colors.bgPanel, color: colors.textPrimary, fontSize: '12px' }}>
+            <div style={{ marginBottom: '6px' }}>¿Dónde quieres borrar este mensaje?</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              <button type="button" disabled={deleting} onClick={() => requestDelete('resel')}>Borrar de Resel</button>
+              {canDeleteForEveryone && <button type="button" disabled={deleting} onClick={() => requestDelete('everyone')}>Borrar para todos en WhatsApp</button>}
+              <button type="button" disabled={deleting} onClick={() => setShowDeleteOptions(false)}>Cancelar</button>
+            </div>
+            {deleteError && <div role="alert" style={{ marginTop: '6px', color: colors.red }}>{deleteError}</div>}
           </div>
         )}
         {canReact && showReactions && (
