@@ -2266,6 +2266,7 @@ function HistorialRepartos({ colors }) {
   const [addPool,  setAddPool]  = useState([]);     // pedidos pendientes para elegir
   const [addSel,   setAddSel]   = useState(new Set());
   const [addBusy,  setAddBusy]  = useState(false);
+  const [removingOrder, setRemovingOrder] = useState(null);
   const [loadBusy, setLoadBusy] = useState('');
   const [loadBreakdown, setLoadBreakdown] = useState({});
   const [cloneBusy, setCloneBusy] = useState(null);
@@ -2276,7 +2277,7 @@ function HistorialRepartos({ colors }) {
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
-    api.get('/delivery/routes', { params: { includeFirstPurchases: '1' } })
+    return api.get('/delivery/routes', { params: { includeFirstPurchases: '1' } })
       .then(r => setRoutes(r.data.routes || []))
       .catch(e => setError(e.response?.data?.error || e.message))
       .finally(() => setLoading(false));
@@ -2327,6 +2328,23 @@ function HistorialRepartos({ colors }) {
       if (data?.added) alert(`✅ ${data.added} parada${data.added > 1 ? 's' : ''} agregada${data.added > 1 ? 's' : ''} a la ruta.${data.checklistInvalidated ? '\n\nEl checklist de carga quedó desactivado porque el reparto ya había comenzado.' : ''}`);
     } catch (e) { alert(e.response?.data?.error || e.message); }
     finally { setAddBusy(false); }
+  }
+
+  async function removeRouteOrder(route, order) {
+    const key = `${order.source}_${order.id}`;
+    const label = order.orderName || order.customerName || key;
+    if (removingOrder || !window.confirm(`¿Quitar ${label} de esta ruta? El pedido quedará pendiente de despacho.`)) return;
+    setRemovingOrder(key);
+    try {
+      await api.delete(`/delivery/routes/${route.id}/orders/${encodeURIComponent(key)}`);
+      setAddFor(null);
+      setReoptimizeResult(previous => ({ ...previous, [route.id]: null }));
+      await load();
+    } catch (error) {
+      window.alert(error.response?.data?.error || 'No se pudo quitar el pedido de la ruta.');
+    } finally {
+      setRemovingOrder(null);
+    }
   }
 
   async function handleCancel(id) {
@@ -2795,6 +2813,14 @@ function HistorialRepartos({ colors }) {
                                 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: colors.textSecondary, backgroundColor: colors.bg, border: `1px solid ${colors.border}`, borderRadius: '999px', padding: '3px 10px', maxWidth: '220px' }}>
                                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: col, flexShrink: 0 }} />
                                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{idx + 1}. {o.customerName || key}</span>
+                                {['draft', 'sent'].includes(route.status) && ['bot', 'shopify'].includes(o.source) && st === 'pending' && (
+                                  <button type="button" disabled={removingOrder !== null}
+                                    onClick={() => removeRouteOrder(route, o)}
+                                    aria-label={`Quitar de la ruta: ${o.orderName || o.customerName || key}`}
+                                    style={{ flexShrink: 0, border: 0, padding: '2px 0', background: 'none', color: '#f87171', cursor: removingOrder ? 'wait' : 'pointer', fontSize: '11px' }}>
+                                    {removingOrder === key ? 'Quitando…' : 'Quitar'}
+                                  </button>
+                                )}
                               </span>
                             );
                           })}

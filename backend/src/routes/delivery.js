@@ -1678,10 +1678,11 @@ router.patch('/routes/:id/load-checklist', requireRole('owner', 'admin', 'superv
     const { rows: [updated] } = await pool.query(
       `UPDATE delivery_routes
           SET load_checklist = COALESCE(load_checklist, '{}'::jsonb) || jsonb_build_object($1::text, $2::boolean)
-        WHERE id = $3 AND organization_id = $4
+        WHERE id = $3 AND organization_id = $4 AND status = 'sent' AND orders = $5::jsonb
         RETURNING load_checklist`,
-      [itemName, checked, route.id, req.orgId]
+      [itemName, checked, route.id, req.orgId, JSON.stringify(jsonList(storedRoute.orders))]
     );
+    if (!updated) return res.status(409).json({ success: false, error: 'La ruta cambió. Actualiza la carga e intenta nuevamente.' });
     res.json({ success: true, loadChecklist: updated.load_checklist || {} });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -2932,6 +2933,63 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
 });
 
 // ─── ADMIN: Eliminar ruta borrador ───────────────────────────────────────────
+
+router.delete('/routes/:id/orders/:stopKey', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
+  const routeId = Number(req.params.id);
+  const { stopKey } = req.params;
+  if (!Number.isSafeInteger(routeId) || routeId <= 0 || !/^(bot|shopify)_\d+$/.test(stopKey)) {
+    return res.status(400).json({ success: false, error: 'La ruta o el pedido indicado no es válido' });
+  }
+  let client;
+  try {
+    client = await getPool().connect();
+    await client.query('BEGIN');
+    const { rows: [route] } = await client.query(
+      `SELECT id, status, orders, optimized_route, stop_statuses
+         FROM delivery_routes WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+      [routeId, req.orgId]
+    );
+    if (!route) throw Object.assign(new Error('Ruta no encontrada'), { status: 404 });
+    if (!['draft', 'sent'].includes(route.status)) {
+      throw Object.assign(new Error('Solo se pueden quitar pedidos antes de iniciar el reparto'), { status: 409 });
+    }
+    const orders = jsonList(route.orders);
+    const target = orders.find(order => orderKey(order) === stopKey);
+    if (!target) throw Object.assign(new Error('El pedido ya no pertenece a la ruta'), { status: 404 });
+    if ((jsonObject(route.stop_statuses)[stopKey] || 'pending') !== 'pending') {
+      throw Object.assign(new Error('Este pedido ya fue atendido'), { status: 409 });
+    }
+    const remainingOrders = orders.filter(order => orderKey(order) !== stopKey);
+    if (!remainingOrders.length) {
+      throw Object.assign(new Error('Para quitar el último pedido, cancela la ruta desde Repartos'), { status: 409 });
+    }
+
+    const remainingStops = jsonList(route.optimized_route).filter(stop => orderKey(stop) !== stopKey);
+    const optimized = groupDeliveryOrders(remainingStops).flatMap((visit, index) =>
+      visit.map(stop => ({ ...stop, stopNumber: index + 1 })));
+    if (route.status === 'sent') {
+      await lockDeliveryAssignments(client, req.orgId, [target]);
+      const released = await releaseOrdersFromRoute(client, req.orgId, [target]);
+      if (released !== 1) {
+        throw Object.assign(new Error('El estado del pedido cambió. Actualiza la ruta e intenta nuevamente.'), { status: 409 });
+      }
+    }
+    await client.query(
+      `UPDATE delivery_routes
+          SET orders = $3::jsonb, optimized_route = $4::jsonb, load_checklist = '{}'::jsonb,
+              maps_url = NULL, total_distance = NULL, total_duration = NULL
+        WHERE id = $1 AND organization_id = $2`,
+      [routeId, req.orgId, JSON.stringify(remainingOrders), JSON.stringify(optimized)]
+    );
+    await client.query('COMMIT');
+    res.json({ success: true });
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    res.status(err.status || 500).json({ success: false, error: err.message });
+  } finally {
+    client?.release();
+  }
+});
 
 router.delete('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const pool = getPool();
