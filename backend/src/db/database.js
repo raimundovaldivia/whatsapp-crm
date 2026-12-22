@@ -1417,6 +1417,7 @@ async function saveMessage({ conversationId, whatsappMessageId, direction, conte
        WHERE messages.conversation_id = EXCLUDED.conversation_id
          AND messages.direction = 'outbound' AND EXCLUDED.direction = 'outbound'
          AND messages.sent_by = 'human' AND EXCLUDED.sent_by = 'ai'
+         AND messages.type IS DISTINCT FROM 'deleted'
        RETURNING *`;
   const values = [conversationId, whatsappMessageId || null, direction, content, type, status, sentBy, agentType, mediaId || null, aiProvider, aiModel, promptVersion, replyQuote];
   try {
@@ -1449,6 +1450,7 @@ async function saveMessage({ conversationId, whatsappMessageId, direction, conte
            WHERE messages.conversation_id = EXCLUDED.conversation_id
              AND messages.direction = 'outbound' AND EXCLUDED.direction = 'outbound'
              AND messages.sent_by = 'human' AND EXCLUDED.sent_by = 'ai'
+             AND messages.type IS DISTINCT FROM 'deleted'
            RETURNING *`,
           [conversationId, whatsappMessageId || null, direction, content, type, status, sentBy, agentType, mediaId || null]
         );
@@ -2084,6 +2086,7 @@ async function getMessagesByCustomerPhone(orgId, phoneNumber, limit = 80, exclud
 async function getLastMessages(conversationId, limit = 10, { includeQueued = false, excludeStickers = false } = {}) {
   const rows = await query(
     `SELECT * FROM messages m WHERE conversation_id = $1
+      AND m.type IS DISTINCT FROM 'deleted'
       AND (COALESCE(to_jsonb(m)->'outbound_queue'->>'state','sent')='sent'
         OR ($3 AND to_jsonb(m)->'outbound_queue'->>'state' IN ('queued', 'processing')))
       AND (NOT $4 OR m.type IS DISTINCT FROM 'sticker')
