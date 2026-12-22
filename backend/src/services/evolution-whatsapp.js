@@ -187,6 +187,12 @@ async function sendReaction(message, phone, emoji, config) {
   return { actor: 'business', emoji, timestamp: sent?.timestamp ?? timestamp };
 }
 
+async function deleteMessageForEveryone(message, phone, config) {
+  const { instance } = credentials(config);
+  const key = await directMessageKey(message.whatsapp_message_id, true, phone, config);
+  await client(config).delete(`/chat/deleteMessageForEveryone/${encodeURIComponent(instance)}`, { data: key });
+}
+
 async function markAsRead(messageId, remoteJid, config) {
   if (!messageId || !remoteJid) return;
   const { instance } = credentials(config);
@@ -481,7 +487,7 @@ async function configureWebhook(config, webhookUrl, options = {}) {
 
 module.exports = {
   fetchProfilePicture, latestDirectMessage, isApiMessage, mediaReference, downloadMessageMedia, downloadMediaReference,
-  sendTextMessage, sendMediaMessage, sendReaction, markAsRead, parseWebhookMessage, parseWebhookReaction, parseStatusUpdate,
+  sendTextMessage, sendMediaMessage, sendReaction, deleteMessageForEveryone, markAsRead, parseWebhookMessage, parseWebhookReaction, parseStatusUpdate,
   parseConnectionUpdate, normalizeConnectionState,
   getConnectionState, getConnectedPhone, createInstance, getConnectQr, configureWebhook,
 };
