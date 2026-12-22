@@ -287,6 +287,12 @@ export async function sendEnRouteNotification(routeId, stopKey) {
   return res.data;
 }
 
+export async function getDeliveryChats() {
+  const client = await getClient();
+  const res = await client.get('/api/delivery/chats');
+  return Array.isArray(res.data.chats) ? res.data.chats : [];
+}
+
 /** Chat central del cliente asociado a una parada de la ruta. */
 export async function getStopChat(routeId, stopKey, line) {
   const client = await getClient();

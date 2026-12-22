@@ -29,6 +29,11 @@ Funciona con cualquier tienda del CRM — con Shopify conectado o sin él.
 
 - Cada ruta tiene un **repartidor asignado** (usuario con rol `repartidor`).
   El chofer ve solo sus rutas, más las que quedaron sin asignar.
+- En **Chats**, el repartidor puede buscar por nombre o teléfono y alternar entre
+  **Todos** y **No leídos**. La bandeja muestra las conversaciones de su ruta en curso
+  y de entregas recientes que requieren seguimiento. Cada conversación indica si
+  corresponde a **Principal · 6413** o **Repartidor**. La línea principal es de
+  solo lectura y los no leídos se guardan en el dispositivo por cuenta.
 - El rol `repartidor` **solo accede a `/api/delivery/*`**. Puede leer y
   responder únicamente el chat del cliente que pertenece a una parada de su
   ruta activa. Una incidencia cerrada conserva ese acceso durante 7 días;

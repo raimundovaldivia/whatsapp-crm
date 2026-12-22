@@ -1775,8 +1775,21 @@ router.patch('/routes/:id/start', requireRole('owner', 'admin', 'supervisor', 'c
   }
 });
 
+function deliveryChatDriverScope(req) {
+  return ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
+}
+
+function isDeliveryChatAvailable(route, stopKey) {
+  return route.status === 'in_progress' || (
+    route.status === 'completed'
+    && ['cancelled', 'postponed', 'not_delivered'].includes(jsonObject(route.stop_statuses)[stopKey])
+    && route.completed_at
+    && Date.now() - new Date(route.completed_at).getTime() <= 7 * 24 * 60 * 60 * 1000
+  );
+}
+
 async function getOwnedActiveStop(req, routeId, stopKey) {
-  const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
+  const driverScope = deliveryChatDriverScope(req);
   const { rows: [route] } = await getPool().query(`
     SELECT id, status, orders, stop_statuses, driver_user_id, completed_at
       FROM delivery_routes
@@ -1787,12 +1800,7 @@ async function getOwnedActiveStop(req, routeId, stopKey) {
   const orders = Array.isArray(route.orders) ? route.orders : JSON.parse(route.orders || '[]');
   const stop = orders.find(item => `${item.source}_${item.id}` === stopKey);
   if (!stop) throw Object.assign(new Error('El pedido no pertenece a la ruta'), { status: 404 });
-  const stopStatus = jsonObject(route.stop_statuses)[stopKey];
-  const completedRecently = route.status === 'completed'
-    && ['cancelled', 'postponed', 'not_delivered'].includes(stopStatus)
-    && route.completed_at
-    && Date.now() - new Date(route.completed_at).getTime() <= 7 * 24 * 60 * 60 * 1000;
-  if (route.status !== 'in_progress' && !completedRecently) {
+  if (!isDeliveryChatAvailable(route, stopKey)) {
     throw Object.assign(new Error('El chat está disponible durante el reparto y por 7 días cuando queda una entrega por resolver'), { status: 409 });
   }
   return { ...stop, driver_user_id: route.driver_user_id || driverScope };
@@ -1833,14 +1841,17 @@ async function evolutionChatRoute(orgId, stop, { create = false, window = null }
   return { window, conversation, config, available: true, channel: 'evolution', fallback: true };
 }
 
-async function primaryDeliveryChatRoute(orgId, stop) {
+async function primaryDeliveryChatChannel(orgId) {
   const [channels, official] = await Promise.all([db.listWhatsappChannels(orgId), db.getWhatsappConfig(orgId)]);
   const endsIn6413 = phone => String(phone || '').replace(/\D/g, '').endsWith('6413');
   const channel = channels.find(item => !item.assigned_user_id && endsIn6413(item.phone_number));
   const officialPhone = official?.display_phone_number || official?.twilio_phone_number;
-  if (!channel && !endsIn6413(officialPhone)) {
-    return { available: false, message: 'La línea principal 6413 no está configurada.' };
-  }
+  return channel || (endsIn6413(officialPhone) ? { id: null } : null);
+}
+
+async function primaryDeliveryChatRoute(orgId, stop) {
+  const channel = await primaryDeliveryChatChannel(orgId);
+  if (!channel) return { available: false, message: 'La línea principal 6413 no está configurada.' };
 
   const { rows: [match] } = await getPool().query(`
     SELECT id FROM conversations
@@ -1911,6 +1922,91 @@ async function deliveryChatRoute(orgId, stop, { create = false, line } = {}) {
   return { ...evolutionRoute, conversation: evolutionRoute.conversation || primaryConversation };
 }
 
+router.get('/chats', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const driverScope = deliveryChatDriverScope(req);
+    const pool = getPool();
+    const { rows: routes } = await pool.query(`
+      SELECT id, status, orders, stop_statuses, driver_user_id, completed_at
+        FROM delivery_routes
+       WHERE organization_id = $1
+         AND ($2::int IS NULL OR driver_user_id = $2 OR driver_user_id IS NULL)
+         AND (status = 'in_progress' OR (status = 'completed' AND completed_at >= NOW() - INTERVAL '7 days'))
+       ORDER BY (status = 'in_progress') DESC, started_at DESC NULLS LAST, id DESC`, [req.orgId, driverScope]);
+
+    const stops = [];
+    for (const route of routes) {
+      const orders = Array.isArray(route.orders) ? route.orders : JSON.parse(route.orders || '[]');
+      for (const stop of orders) {
+        const stopKey = `${stop.source}_${stop.id}`;
+        const phone = db.normalizePhone(stop.phone);
+        if (!phone || !isDeliveryChatAvailable(route, stopKey)) continue;
+        stops.push({
+          position: stops.length,
+          routeId: route.id,
+          stopKey,
+          phone,
+          rawPhone: String(stop.phone),
+          customerName: stop.customerName || stop.customer_name || 'Cliente',
+          driverId: route.driver_user_id || driverScope,
+        });
+      }
+    }
+    if (!stops.length) return res.json({ chats: [] });
+
+    const primary = await primaryDeliveryChatChannel(req.orgId);
+    const { rows } = await pool.query(`
+      SELECT DISTINCT ON (chat.id)
+             chat.id AS "conversationId", target."routeId", target."stopKey", target."customerName",
+             target.phone, channel.line, recent.preview, recent.at, inbound.id AS "inboundId"
+        FROM jsonb_to_recordset($2::jsonb) AS target(position int, "routeId" int, "stopKey" text,
+          phone text, "rawPhone" text, "customerName" text, "driverId" int)
+        JOIN delivery_routes r ON r.id = target."routeId" AND r.organization_id = $1
+          AND COALESCE(r.driver_user_id, $3::int) IS NOT DISTINCT FROM target."driverId"
+          AND ($3::int IS NULL OR r.driver_user_id = $3 OR r.driver_user_id IS NULL)
+          AND (r.status = 'in_progress' OR (
+            r.status = 'completed' AND r.completed_at >= NOW() - INTERVAL '7 days'
+            AND r.stop_statuses->>target."stopKey" IN ('cancelled', 'postponed', 'not_delivered')
+          ))
+          AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(r.orders) AS stop
+             WHERE (stop->>'source') || '_' || (stop->>'id') = target."stopKey"
+               AND stop->>'phone' = target."rawPhone"
+          )
+        JOIN LATERAL (
+          SELECT 'primary'::text AS line, $4::int AS id WHERE $5::boolean
+          UNION ALL
+          SELECT 'dispatcher', personal.id FROM whatsapp_channels personal
+           WHERE personal.organization_id = $1 AND personal.assigned_user_id = target."driverId"
+        ) channel ON true
+        JOIN LATERAL (
+          SELECT c.id FROM conversations c
+           WHERE c.organization_id = $1
+             AND c.whatsapp_channel_id IS NOT DISTINCT FROM channel.id
+             AND CASE WHEN channel.line = 'primary'
+               THEN c.source_channel = 'whatsapp' AND regexp_replace(c.phone_number, '[^0-9]', '', 'g') = target.phone
+               ELSE c.phone_number = target.phone END
+           ORDER BY (c.phone_number = target.phone) DESC, c.id DESC LIMIT 1
+        ) chat ON true
+        JOIN LATERAL (
+          SELECT LEFT(m.content, 180) AS preview, m.created_at AT TIME ZONE 'UTC' AS at
+            FROM messages m WHERE m.conversation_id = chat.id
+           ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+        ) recent ON true
+        LEFT JOIN LATERAL (
+          SELECT MAX(m.id) AS id FROM messages m
+           WHERE m.conversation_id = chat.id AND m.direction = 'inbound'
+        ) inbound ON true
+       ORDER BY chat.id, target.position`,
+    [req.orgId, JSON.stringify(stops), driverScope, primary?.id ?? null, !!primary]);
+    res.json({ chats: rows });
+  } catch (error) {
+    console.error('[Delivery/chats]', error.message);
+    res.status(500).json({ error: 'No se pudieron cargar los chats de reparto.' });
+  }
+});
+
 // Chat acotado a una parada de la ruta. El teléfono y la conversación siempre
 // se resuelven en el servidor para impedir que un repartidor consulte clientes
 // ajenos enviando un número o conversationId arbitrario.
@@ -1923,6 +2019,11 @@ router.get('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor',
     res.set('Cache-Control', 'no-store');
     const line = requestedDeliveryChatLine(req.query.line);
     const routing = await deliveryChatRoute(req.orgId, stop, { line });
+    const conversationId = line || routing.personal ? routing.conversation?.id : null;
+    const inbound = conversationId ? (await getPool().query(
+      "SELECT MAX(id) AS id FROM messages WHERE conversation_id = $1 AND direction = 'inbound'",
+      [conversationId]
+    )).rows[0]?.id : null;
     const messages = line || routing.personal
       ? routing.conversation ? await db.getMessagesByConversation(routing.conversation.id, 60) : []
       : typeof db.getMessagesByCustomerPhone === 'function'
@@ -1932,6 +2033,8 @@ router.get('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor',
       success: true,
       data: {
         conversation: routing.conversation,
+        conversationId,
+        inboundId: inbound ?? null,
         messages,
         window: {
           ...routing.window,
