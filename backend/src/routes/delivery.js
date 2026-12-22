@@ -2934,22 +2934,35 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
 
 // ─── ADMIN: Eliminar ruta borrador ───────────────────────────────────────────
 
-router.delete('/routes/:id/orders/:stopKey', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
-  const routeId = Number(req.params.id);
+async function removeOrderFromDeliveryRoute(req, res) {
+  const routeId = req.params.id === undefined ? null : Number(req.params.id);
   const { stopKey } = req.params;
-  if (!Number.isSafeInteger(routeId) || routeId <= 0 || !/^(bot|shopify)_\d+$/.test(stopKey)) {
+  if ((routeId !== null && (!Number.isSafeInteger(routeId) || routeId <= 0)) || !/^(bot|shopify)_\d+$/.test(stopKey)) {
     return res.status(400).json({ success: false, error: 'La ruta o el pedido indicado no es válido' });
   }
   let client;
   try {
     client = await getPool().connect();
     await client.query('BEGIN');
-    const { rows: [route] } = await client.query(
-      `SELECT id, status, orders, optimized_route, stop_statuses
-         FROM delivery_routes WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
-      [routeId, req.orgId]
-    );
-    if (!route) throw Object.assign(new Error('Ruta no encontrada'), { status: 404 });
+    const { rows: [route, duplicate] } = routeId !== null
+      ? await client.query(
+        `SELECT id, status, orders, optimized_route, stop_statuses
+           FROM delivery_routes WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+        [routeId, req.orgId]
+      )
+      : await client.query(
+        `SELECT id, status, orders, optimized_route, stop_statuses
+           FROM delivery_routes
+          WHERE organization_id = $1 AND status = 'sent'
+            AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(orders) AS member
+               WHERE member->>'source' = $2 AND member->>'id' = $3
+            )
+          ORDER BY id LIMIT 2 FOR UPDATE`,
+        [req.orgId, ...stopKey.split('_')]
+      );
+    if (!route) throw Object.assign(new Error('El pedido no está en una ruta disponible para quitarlo'), { status: 404 });
+    if (duplicate) throw Object.assign(new Error('El pedido figura en más de una ruta. Revisa la asignación en Repartos.'), { status: 409 });
     if (!['draft', 'sent'].includes(route.status)) {
       throw Object.assign(new Error('Solo se pueden quitar pedidos antes de iniciar el reparto'), { status: 409 });
     }
@@ -2979,7 +2992,7 @@ router.delete('/routes/:id/orders/:stopKey', requireRole('owner', 'admin', 'supe
           SET orders = $3::jsonb, optimized_route = $4::jsonb, load_checklist = '{}'::jsonb,
               maps_url = NULL, total_distance = NULL, total_duration = NULL
         WHERE id = $1 AND organization_id = $2`,
-      [routeId, req.orgId, JSON.stringify(remainingOrders), JSON.stringify(optimized)]
+      [route.id, req.orgId, JSON.stringify(remainingOrders), JSON.stringify(optimized)]
     );
     await client.query('COMMIT');
     res.json({ success: true });
@@ -2989,7 +3002,11 @@ router.delete('/routes/:id/orders/:stopKey', requireRole('owner', 'admin', 'supe
   } finally {
     client?.release();
   }
-});
+}
+
+const requireRouteOrderRemovalRole = requireRole('owner', 'admin', 'supervisor', 'coordinador');
+router.delete('/routes/:id/orders/:stopKey', requireRouteOrderRemovalRole, removeOrderFromDeliveryRoute);
+router.delete('/orders/:stopKey/route', requireRouteOrderRemovalRole, removeOrderFromDeliveryRoute);
 
 router.delete('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const pool = getPool();
