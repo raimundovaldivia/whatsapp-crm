@@ -31,18 +31,21 @@ function fixture({ compose, defer, pool, account } = {}) {
   return { notices, requests, sends };
 }
 
-test('el aviso de entrega incluye el saldo por transferencia y la cuenta al final', async () => {
+test('un solo aviso de entrega incluye el saldo, la cuenta y la solicitud de comprobante', async () => {
   const account = 'Titular de prueba\n76.123.456-7\nBanco de prueba\nCuenta Vista\n123456\npagos@example.test';
-  const { notices, requests } = fixture({ account, compose: () => 'Registramos la entrega de PEDIDO.' });
+  const { notices, requests, sends } = fixture({ account, compose: () => 'Registramos la entrega de PEDIDO.' });
   const stop = { phone: '56911112222', orderName: '#DR-10' };
 
-  const { text } = await notices.send(1, stop, { kind: 'entregado', paymentMethod: 'mixto', transferBalance: 8000 });
-  assert.equal(text, 'Registramos la entrega de #DR-10.\nMedio de pago registrado: efectivo y transferencia\nMonto a pagar por transferencia: $8.000\n\n' + account);
+  for (const [method, label] of [['transferencia', 'transferencia'], ['mixto', 'efectivo y transferencia']]) {
+    const { text } = await notices.send(1, stop, { kind: 'entregado', paymentMethod: method, transferBalance: 8000 });
+    assert.equal(text, `Registramos la entrega de #DR-10.\nMedio de pago registrado: ${label}\nMonto a pagar por transferencia: $8.000\n\n${account}\n\nPor favor, envíanos el comprobante de la transferencia por este chat.`);
+  }
+  assert.equal(sends.length, 2);
   assert.doesNotMatch(JSON.stringify(requests), /8000|123456|example\.test/);
 
   for (const [paymentMethod, transferBalance] of [['efectivo', 8000], ['transferencia', 0], [null, 0]]) {
     const result = await notices.send(1, stop, { kind: 'entregado', paymentMethod, transferBalance });
-    assert.doesNotMatch(result.text, /Monto a pagar|Cuenta Vista/);
+    assert.doesNotMatch(result.text, /Monto a pagar|Cuenta Vista|comprobante/);
   }
 });
 

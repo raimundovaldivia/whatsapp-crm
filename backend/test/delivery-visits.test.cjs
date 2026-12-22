@@ -68,6 +68,7 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
   const engine = new PGlite();
   let failOrder = false;
   const notices = [];
+  let automaticCharges = 0;
   const query = async (sql, params) => {
     if (failOrder && /UPDATE orders\s+SET status/.test(sql) && params[1] === 2) throw new Error('simulated update failure');
     if (sql.includes('INSERT INTO delivery_customer_events')) return { rows: [{ id: 1 }] };
@@ -120,7 +121,9 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
         },
       },
       '../services/payment-collection': {
-        getChargeSettings: async () => ({ autoSendOnTransfer: false }),
+        getChargeSettings: async () => ({ autoSendOnTransfer: true }),
+        getOrderForCharge: async () => ({ source: 'bot', id: 2 }),
+        sendChargeRequest: async () => { automaticCharges++; return { ok: true }; },
         getPendingCharges: async orgId => {
           assert.equal(orgId, 1);
           const { rows } = await engine.query("SELECT id FROM orders WHERE status = 'entregado' AND payment_method = 'transferencia'");
@@ -159,6 +162,8 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
     assert.equal(notices.length, 1);
     assert.equal(notices[0].paymentMethod, 'mixto');
     assert.equal(notices[0].transferBalance, 8000);
+    assert.equal(automaticCharges, 0);
+    assert.equal(saved.body.autoCharge, null);
     assert.equal((await engine.query('SELECT COUNT(*)::int AS marked FROM orders WHERE delivered_at IS NOT NULL')).rows[0].marked, 3);
     assert.equal((await submit()).code, 409);
   } finally {

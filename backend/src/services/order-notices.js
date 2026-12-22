@@ -172,7 +172,8 @@ async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paym
   const hasTransferBalance = transferDelivery && Number.isSafeInteger(transferBalance) && transferBalance > 0;
   const balanceLine = hasTransferBalance ? `Monto a pagar por transferencia: $${transferBalance.toLocaleString('es-CL')}` : null;
   const account = hasTransferBalance ? await getTransferDetails(orgId) : null;
-  const text = [body, details, paymentLine, balanceLine, account && `\n${account}`, trackingUrl].filter(Boolean).join('\n');
+  const receiptLine = hasTransferBalance ? 'Por favor, envíanos el comprobante de la transferencia por este chat.' : null;
+  const text = [body, details, paymentLine, balanceLine, account && `\n${account}`, receiptLine && `\n${receiptLine}`, trackingUrl].filter(Boolean).join('\n');
   return noticeQueue.enqueue({ orgId, conversationId: conversation.id, phone, channelId: config.id,
     kind, text, agentType, respectSendingHours, ref, io });
 }
