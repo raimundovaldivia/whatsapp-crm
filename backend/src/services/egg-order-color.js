@@ -1,6 +1,6 @@
 'use strict';
 
-const colors = { MIXTO: 'mixtas (caf� y blancos)', CAFE: 'solo caf�', BLANCO: 'solo blancas' };
+const colors = { MIXTO: 'mixtas (café y blancos)', CAFE: 'solo café', BLANCO: 'solo blancas' };
 const normalize = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const itemName = item => item.product_name || item.name || item.title || '';
 
@@ -84,7 +84,7 @@ function acknowledgedColor(history, formatKey, formats, message, now) {
       const age = new Date(now) - new Date(inbound.created_at);
       if (!(age >= 0 && age <= 2 * 60 * 60 * 1000)) return [];
     }
-    const quote = normalize(outbound.content).split(/[\n�?]/, 1)[0];
+    const quote = normalize(outbound.content).split(/[\n¿?]/, 1)[0];
     const [grade, units] = formatKey.toLowerCase().split('-');
     const formatsMentioned = new Set(quote.match(/\b(?:jumbo|xl|l|m|s|primera)\b/g));
     if (formatsMentioned.size !== 1 || (!formatsMentioned.has(grade) && !(grade === 'l' && formatsMentioned.has('primera')))
@@ -159,12 +159,12 @@ function chooseColors({ products, previous, draft, message, affirmative, history
         const label = grade === 'JUMBO' ? 'Jumbo' : grade;
         const presentation = `${quantity === 1 ? 'la bandeja' : 'las ' + quantity + ' bandejas'} de ${units} huevos ${label}`;
         const labels = available.map(color => colors[color]);
-        const reply = labels.length === 1 ? `Para ${presentation}, tenemos ${labels[0]}. �Te sirve esa presentaci�n?`
-          : `Para ${presentation}, �prefieres ${labels.join(' o ')}?`;
+        const reply = labels.length === 1 ? `Para ${presentation}, tenemos ${labels[0]}. ¿Te sirve esa presentación?`
+          : `Para ${presentation}, ¿prefieres ${labels.join(' o ')}?`;
         unresolved = { key, reply: key === target && requested.length > 1
-          ? `Para ${presentation}, �cu�ntas quieres de cada presentaci�n? Tenemos ${labels.join(' y ')}.`
+          ? `Para ${presentation}, ¿cuántas quieres de cada presentación? Tenemos ${labels.join(' y ')}.`
           : key === target && requested.length === 1 && colors[requested[0]] && !options[requested[0]]
-            ? `Esa presentaci�n no est� disponible para este formato. ${reply}`
+            ? `Esa presentación no está disponible para este formato. ${reply}`
             : reply };
       }
       continue;
