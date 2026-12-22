@@ -75,7 +75,8 @@ test('deleting in Resel only scrubs the selected message and updates the inbox p
   assert.equal(result.body.data.message.media_id, null);
   assert.equal(providerCalls.length, 0);
   assert.equal(events[0].room, 'org_10');
-  assert.equal(events[0].data.deletedMessage.previousPreview, 'Foto');
+  assert.equal(events[0].event, 'message_deleted_10');
+  assert.equal(events[0].data.previousPreview, 'Foto');
   assert.equal((await pg.query('SELECT * FROM message_media_blobs')).rows.length, 0);
   const { rows } = await pg.query('SELECT last_message, agent_mode FROM conversations WHERE id = 1');
   assert.deepEqual(rows[0], { last_message: 'Mensaje eliminado', agent_mode: 'human' });
