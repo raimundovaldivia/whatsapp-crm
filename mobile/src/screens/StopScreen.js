@@ -24,7 +24,9 @@ const ATTEMPT_LABEL = {
 export default function StopScreen({ route: navRoute, navigation }) {
   // onComplete es opcional y legacy: RouteScreen se refresca sola al volver.
   const { stop, routeId, stopKey, stopNumber, stopLabel, totalStops, onComplete, isFirstPurchase } = navRoute.params;
-  const { recordedStatus, recordedPayment } = navRoute.params;
+  const { recordedStatus, recordedPayment, orderStatuses = {} } = navRoute.params;
+  const isGroup = Array.isArray(stop.visitOrders);
+  const [amountDue, setAmountDue] = useState(Number(stop.amountDue) || 0);
   const alreadyDelivered = ['entregado', 'partial'].includes(recordedStatus);
   const alertedStopKey = useRef(null);
   const [loading, setLoading] = useState(false);
@@ -131,7 +133,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
       : partialOrderedUnits > 0 ? partialDeliveredUnits / partialOrderedUnits : 0
   ));
   const partialPendingTotal = Math.max(0, Math.round(orderTotal - partialDeliveredTotal));
-  const paymentOrderTotal = deliveryStatus === 'partial' ? partialDeliveredTotal : orderTotal;
+  const paymentOrderTotal = isGroup ? amountDue : deliveryStatus === 'partial' ? partialDeliveredTotal : orderTotal;
 
   function bumpExtra(p, delta) {
     setExtras(prev => {
@@ -260,7 +262,20 @@ export default function StopScreen({ route: navRoute, navigation }) {
     try {
       if (!stop.isReturn) {
         const route = await getRoute(routeId);
-        const current = route?.orders?.find(order => `${order.source}_${order.id}` === stopKey);
+        const current = isGroup
+          ? route?.delivery_stops?.find(visit => `${visit.source}_${visit.id}` === stopKey)
+          : route?.orders?.find(order => `${order.source}_${order.id}` === stopKey);
+        if (isGroup) {
+          const keys = current?.visitOrderKeys || [];
+          if (keys.length !== stop.visitOrderKeys.length || !keys.every(key => stop.visitOrderKeys.includes(key))) {
+            Alert.alert('La parada cambió', 'Vuelve a la ruta para revisar los pedidos vigentes.',
+              [{ text: 'Volver a la ruta', onPress: () => navigation.goBack() }]);
+            return;
+          }
+          setAmountDue(Number(current.amountDue) || 0);
+          setCurrentItems(current.items || []);
+          setOrderTotal(Number(current.totalPrice) || 0);
+        }
         if (!current) throw new Error('La parada ya no pertenece a esta ruta.');
         setPrepaid(current.prepaid === true);
         if (current.prepaid && extrasTotal > 0) {
@@ -387,7 +402,8 @@ export default function StopScreen({ route: navRoute, navigation }) {
       const resp = await updateStopStatus(
         routeId, stopKey, newStatus, paymentMethod, finalNote, extrasArray,
         newStatus === 'partial' ? partialDate : deliverAfter,
-        paymentBreakdown, partialDelivery, prepaid && ['entregado', 'partial'].includes(newStatus)
+        paymentBreakdown, partialDelivery, prepaid && ['entregado', 'partial'].includes(newStatus),
+        isGroup ? { visitOrderKeys: stop.visitOrderKeys, expectedDue: amountDue } : null
       );
       setStatus(newStatus);
       setPaidWith(resp?.prepaid ? 'prepaid' : paymentMethod || null);
@@ -609,7 +625,21 @@ export default function StopScreen({ route: navRoute, navigation }) {
       </View>}
       <View style={s.infoCard}>
         <Text style={s.infoLabel}>🧾 Pedido</Text>
-        <Text style={s.infoValue}>{stop.orderName}</Text>
+        {isGroup ? stop.visitOrders.map(order => {
+          const key = `${order.source}_${order.id}`;
+          const orderStatus = orderStatuses[key] || 'pending';
+          return <TouchableOpacity key={key}
+            accessibilityRole="button"
+            style={{ paddingVertical: 8 }}
+            onPress={() => navigation.push('Stop', {
+              ...navRoute.params, stop: order, stopKey: key, isFirstPurchase: false,
+              recordedStatus: orderStatus, recordedPayment: null,
+            })}>
+            <Text style={s.infoValue}>{order.orderName} · {CLP(order.totalPrice)} ›</Text>
+            {orderStatus !== 'pending' && <Text style={s.infoLabel}>{ATTEMPT_LABEL[orderStatus] || orderStatus}</Text>}
+          </TouchableOpacity>;
+        }) : <Text style={s.infoValue}>{stop.orderName}</Text>}
+        {isGroup && !done && <Text style={s.infoValue}>Saldo de la parada: {CLP(amountDue)}</Text>}
       </View>
 
       {Array.isArray(stop.attemptHistory) && stop.attemptHistory.length > 0 && (
@@ -940,7 +970,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
           </View>
 
           {sellEnabled && prepaid && <Text style={s.sellSummary}>Registra las ventas adicionales en otro pedido.</Text>}
-          {sellEnabled && !prepaid && catalog.length > 0 && (
+          {!isGroup && sellEnabled && !prepaid && catalog.length > 0 && (
             <View style={s.sellBox}>
               <TouchableOpacity style={s.sellHead} onPress={() => setShowPicker(v => !v)} activeOpacity={0.7}>
                 <Text style={s.sellTitle}>🥚 Vender extra{extrasTotal > 0 ? ` · +${CLP(extrasTotal)}` : ''}</Text>
@@ -966,7 +996,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
             </View>
           )}
 
-          {editItemsEnabled && (
+          {!isGroup && editItemsEnabled && (
             <View style={s.editBox}>
               {!showItemsEditor ? (
                 <TouchableOpacity style={s.editOpenBtn} onPress={openItemsEditor} disabled={loadingItems} activeOpacity={0.85}>
@@ -1037,7 +1067,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
               <Text style={[s.statusBtnText, { color: C.red }]}>No entregado</Text>
             </TouchableOpacity>
           </View>
-          {!stop?.isReturn && (
+          {!isGroup && !stop?.isReturn && (
             <TouchableOpacity
               style={[s.partialActionBtn, loading && s.btnDisabled]}
               onPress={openPartialDelivery}

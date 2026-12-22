@@ -238,9 +238,10 @@ export async function unregisterPushToken(expoToken) {
  *        Si es transferencia, el pedido queda en "Por cobrar" en el CRM
  *        hasta que llegue el comprobante.
  */
-export async function updateStopStatus(routeId, stopKey, status, paymentMethod, note, extras, deliverAfter, paymentBreakdown, partialDelivery, expectPrepaid = false) {
+export async function updateStopStatus(routeId, stopKey, status, paymentMethod, note, extras, deliverAfter, paymentBreakdown, partialDelivery, expectPrepaid = false, visit = null) {
   const client = await getClient();
   const body = { stopKey, status };
+  if (visit) Object.assign(body, visit);
   if (expectPrepaid) body.expectPrepaid = true;
   if (paymentMethod) body.paymentMethod = paymentMethod;
   if (paymentBreakdown) {

@@ -658,6 +658,7 @@ function NuevoReparto({ colors }) {
         throw new Error('Asigna un repartidor a cada ruta que tiene cobros.');
       }
       let sentCount = 0;
+      let sentStops = 0;
       let skippedAll = [];
       for (const rt of optRoutes) {
         const drvId = routeDrivers[rt.vehicle] ? parseInt(routeDrivers[rt.vehicle], 10) : null;
@@ -680,10 +681,11 @@ function NuevoReparto({ colors }) {
         }, { timeout: 60000 });
         if (Array.isArray(data?.skipped)) skippedAll = skippedAll.concat(data.skipped);
         sentCount++;
+        sentStops += data?.visitCount ?? (rt.visits || rt.stops || []).length;
         sentVehicles.push(rt.vehicle);
       }
       // Avisar si el backend omitió pedidos ya entregados/pagados/cancelados
-      setSentRoute({ count: sentCount, skipped: skippedAll });
+      setSentRoute({ count: sentCount, stops: sentStops, skipped: skippedAll });
       setStep('done');
     } catch (e) {
       if (sentVehicles.length) {
@@ -1151,7 +1153,7 @@ function NuevoReparto({ colors }) {
                     color: vehicleColor(i),
                     ordered: true,
                     path: rt.path || [],
-                    points: (rt.stops || []).map(s => ({
+                    points: (rt.visits || rt.stops || []).map(s => ({
                       lat: s.lat, lng: s.lng, label: s.stopNumber, name: s.customerName, address: s.fullAddress, coverageStatus: s.coverage?.status,
                       editKey: !sending && editableDeliveryStop(s) ? deliveryStopKey(s) : undefined,
                     })),
@@ -1183,7 +1185,7 @@ function NuevoReparto({ colors }) {
                       {optRoutes.length > 1 ? `Vehículo ${rt.vehicle}` : 'Ruta'}
                     </span>
                     <span style={{ marginLeft: 'auto', color: colors.textMuted, fontSize: '12px' }}>
-                      {(rt.stops || []).length} paradas{rt.totalDistance ? ` · ${rt.totalDistance}` : ''}{rt.totalDuration ? ` · ${rt.totalDuration}` : ''}
+                      {(rt.visits || rt.stops || []).length} paradas{rt.totalDistance ? ` · ${rt.totalDistance}` : ''}{rt.totalDuration ? ` · ${rt.totalDuration}` : ''}
                     </span>
                   </div>
 
@@ -1208,7 +1210,7 @@ function NuevoReparto({ colors }) {
 
                   {/* Paradas en orden */}
                   <div>
-                    {(rt.stops || []).map((stop, idx) => (
+                    {(rt.visits || rt.stops || []).map((stop, idx) => (
                       <div key={`${stop.source}_${stop.id}`} style={{
                         display: 'flex', alignItems: 'center', gap: '12px',
                         padding: '9px 14px', borderTop: `1px solid ${colors.border}`,
@@ -1222,6 +1224,7 @@ function NuevoReparto({ colors }) {
                         </div>
                         {editableDeliveryStop(stop) && <button type="button" disabled={sending} style={ui.btn(colors, 'secondary')}
                           onClick={() => openLocation(deliveryStopKey(stop))}>Editar ubicación</button>}
+                        {stop.visitOrders?.length > 1 && <span>{stop.visitOrders.length} pedidos · {stop.orderName}</span>}
                         {stop.durationText && (
                           <span style={{ color: colors.textMuted, fontSize: '11px', flexShrink: 0 }}>{stop.durationText}</span>
                         )}
@@ -2523,7 +2526,7 @@ function HistorialRepartos({ colors }) {
                       </span>
                     </span>
                     <span style={{ display: 'flex', flexWrap: 'wrap', gap: '3px 10px', color: colors.textSecondary, fontSize: 12 }}>
-                      <span>{total} paradas</span>
+                      <span>{route.delivery_stops?.length ?? total} paradas</span>
                       {route.firstPurchases && (
                         <span style={{ color: colors.textPrimary, fontWeight: 600 }}>
                           {route.firstPurchases.count} {route.firstPurchases.count === 1 ? 'primera compra' : 'primeras compras'}
@@ -2770,7 +2773,7 @@ function HistorialRepartos({ colors }) {
                     return (
                       <>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                          <span style={{ fontSize: '11px', color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Paradas ({ordersList.length})</span>
+                          <span style={{ fontSize: '11px', color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Pedidos ({ordersList.length})</span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                             <span style={{ fontSize: '11px', color: colors.textMuted }}>El detalle y la cobranza están en 📦 Despachos</span>
                             {['draft', 'sent', 'in_progress'].includes(route.status) && addFor !== route.id && (

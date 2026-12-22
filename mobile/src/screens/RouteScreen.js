@@ -43,10 +43,11 @@ const PAY_LABEL = { efectivo: '💵 Efectivo', transferencia: '🏦 Transferenci
 const stopKeyOf = stop => `${stop.source}_${stop.id}`;
 
 function routeWithStopOrder(route, orderedStops) {
-  const optimizedRoute = orderedStops.map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
+  const optimizedRoute = orderedStops.flatMap((stop, index) =>
+    (stop.visitOrders || [stop]).map(order => ({ ...order, stopNumber: index + 1 })));
   const ordersByKey = new Map((Array.isArray(route?.orders) ? route.orders : []).map(order => [stopKeyOf(order), order]));
   const orders = optimizedRoute.map(stop => ({ ...(ordersByKey.get(stopKeyOf(stop)) || stop), stopNumber: stop.stopNumber }));
-  return { ...route, orders, optimized_route: optimizedRoute };
+  return { ...route, orders, optimized_route: optimizedRoute, delivery_stops: orderedStops };
 }
 const isPriorityRetry = stop => stop?.isRetry === true || stop?.deliveryPriority === 'retry' || Number(stop?.dispatchCount || 0) > 0;
 const retryDetail = stop => {
@@ -205,7 +206,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const priorityCount = stops.filter(isPriorityRetry).length;
   const coverageReviewStops = stops.filter(stop => ['outside', 'unlocated'].includes(stop?.coverage?.status));
   const statuses   = route?.stop_statuses && typeof route.stop_statuses === 'object' ? route.stop_statuses : {};
-  const pendingStops = stops.filter(stop => (statuses[stopKeyOf(stop)] || 'pending') === 'pending');
+  const pendingStops = stopsOf(route, { byOrder: true }).filter(stop => (statuses[stopKeyOf(stop)] || 'pending') === 'pending');
   const manifest = buildChecklist(pendingStops);
   const routeLoad = buildRouteManifest(pendingStops);
   const payments   = route?.stop_payments && typeof route.stop_payments === 'object' ? route.stop_payments : {};
@@ -239,6 +240,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
       routeId,
       stopKey,
       recordedStatus: stateOf(stop),
+      orderStatuses: statuses,
       recordedPayment: payments[stopKey],
       isFirstPurchase: route?.firstPurchaseStopKeys?.includes(stopKey) === true,
       stopNumber: stop.stopNumber,
@@ -258,7 +260,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
     setRoute(current => routeWithStopOrder(current, orderedStops));
     setSavingOrder(true);
     try {
-      const saved = await reorderRouteStops(routeId, orderedStops.map(stopKeyOf));
+      const saved = await reorderRouteStops(routeId, orderedStops.flatMap(stop => (stop.visitOrders || [stop]).map(stopKeyOf)));
       setRoute(current => ({
         ...current,
         orders: saved.orders,
@@ -509,6 +511,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
                     <Text style={s.stopAddr} numberOfLines={2}>{[stop.fullAddress || navigationDestination(stop) || 'Sin dirección', stop.address2].filter(Boolean).join(' · ')}</Text>
                     {stop?.coverage?.status === 'outside' ? <Text style={s.coverageChip}>⚠ Fuera de cobertura · {stop.coverage.distanceKm} km</Text> : null}
                     {stop?.coverage?.status === 'unlocated' ? <Text style={s.coverageChip}>⚠ Dirección sin ubicar</Text> : null}
+                    {stop.visitOrders && <Text style={s.stopHistory}>{stop.visitOrders.length} pedidos · {stop.orderName}</Text>}
                     {stop.isReturn ? <Text style={s.stopHistory}>↩️ Cambio/devolución · abre para confirmar retiro y reemplazo</Text> : null}
                     {!isDone && stop.prepaid && <Text style={s.stopPay}>Ya pagado · Saldo $0</Text>}
                     {isPriorityRetry(stop) && (

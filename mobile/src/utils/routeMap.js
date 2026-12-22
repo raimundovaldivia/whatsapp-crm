@@ -13,7 +13,8 @@ export function stopCoordinates(stop) {
   return lat === null || lng === null || (lat === 0 && lng === 0) ? null : { lat, lng };
 }
 
-export function routeStops(route) {
+export function routeStops(route, { byOrder = false } = {}) {
+  if (!byOrder && Array.isArray(route?.delivery_stops)) return route.delivery_stops;
   const optimized = Array.isArray(route?.optimized_route) ? route.optimized_route : [];
   const stops = optimized.length ? optimized : Array.isArray(route?.orders) ? route.orders : [];
   // The saved array order is authoritative, including a driver's manual reorder.
