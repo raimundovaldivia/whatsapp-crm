@@ -303,16 +303,17 @@ async function getDefaultWhatsappChannel(orgId) {
   );
 }
 
-async function getEvolutionWhatsappChannel(orgId) {
+async function getEvolutionWhatsappChannel(orgId, phone = null) {
   return queryOne(
     `SELECT * FROM whatsapp_channels
       WHERE organization_id = $1 AND provider = 'evolution' AND assigned_user_id IS NULL
         AND evolution_api_url IS NOT NULL
         AND (evolution_api_key IS NOT NULL OR $2::boolean)
         AND evolution_instance IS NOT NULL
+        AND ($3::text IS NULL OR regexp_replace(phone_number, '[^0-9]', '', 'g') = $3)
       ORDER BY (status = 'connected') DESC, is_default DESC, id ASC
       LIMIT 1`,
-    [orgId, Boolean(process.env.EVOLUTION_API_KEY)]
+    [orgId, Boolean(process.env.EVOLUTION_API_KEY), phone]
   );
 }
 
