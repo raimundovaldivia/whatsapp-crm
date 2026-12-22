@@ -120,6 +120,7 @@ test('una consulta por promo para mañana aclara condiciones y no agenda cantida
 });
 
 test('la cantidad promocional elegida después conserva fecha y precio en vez de crear un agendado genérico', async () => {
+  const now = new Date('2026-09-29T14:00:00Z');
   let scheduledOrders = 0;
   let savedDraft = null;
   const promoText = '[Template: promocion_general_entrega_mismo_dia]\n\n🥚✨ ¡Tenemos promos Enrique! 40 Jumbo $16.000 | 60 Jumbo $23.500 | 100 Jumbo $35.000 | Válido solo para pedidos de hoy. Haz tu pedido antes de las 11:00 AM y, si tenemos stock disponible, te lo entregamos el mismo día.';
@@ -138,7 +139,7 @@ test('la cantidad promocional elegida después conserva fecha y precio en vez de
   const db = {
     getConversationById: async () => ({ id: 18, organization_id: 1, phone_number: '56918181818', contact_name: 'Enrique', pipeline_state: 'interested', agent_mode: 'ai' }),
     getLastMessages: async () => [
-      { direction: 'outbound', content: promoText, created_at: new Date() },
+      { direction: 'outbound', content: promoText, created_at: now },
       { direction: 'inbound', content: 'Me gustaría pedir pero para mañana, ¿me respetan la oferta?' },
       { direction: 'outbound', content: 'Sí. ¿Cuál te guardo: 40 Jumbo, 60 Jumbo o 100 Jumbo?' },
     ],
@@ -181,7 +182,7 @@ test('la cantidad promocional elegida después conserva fecha y precio en vez de
     './shopify-api': { formatProductsForAI: () => '' },
   });
 
-  const result = await pipeline.processMessage(1, 18, '60 huevos Jumbo $23.500 para el miércoles 30, por favor');
+  const result = await pipeline.processMessage(1, 18, '60 huevos Jumbo $23.500 para el miércoles 30, por favor', null, { now });
   assert.equal(result.newState, 'collecting_order');
   assert.equal(scheduledOrders, 0);
   assert.equal(savedDraft.delivery_date, '2026-09-30');
