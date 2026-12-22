@@ -4061,9 +4061,12 @@ async function applyStopUpdate(req, res, id, stopKey) {
     pool = null;
 
     let customerFollowup = null;
+    let useLegacyAutoCharge = false;
     try {
       const recovery = ['cancelled', 'postponed', 'not_delivered'].includes(status);
-      if (recovery || (isDelivery && await orderNotices.enabled(req.orgId))) {
+      const useDeliveryNotice = isDelivery && await orderNotices.enabled(req.orgId);
+      useLegacyAutoCharge = isDelivery && !useDeliveryNotice;
+      if (recovery || useDeliveryNotice) {
         const noticePaymentMethod = prepaid ? null : (grouped ? requestedPayment : paymentMethod || orderRow.payment_method);
         customerFollowup = await sendDeliveryCustomerEvent(
           req.orgId, { id: Number(id), name: owned.name }, operationalStop, `delivery_outcome:${status}`,
@@ -4095,13 +4098,14 @@ async function applyStopUpdate(req, res, id, stopKey) {
     }
 
     // ── Cobro automático por transferencia ────────────────────────────────
-    // Solo si la org lo activó (setting charge_settings.autoSendOnTransfer).
+    // El aviso de entrega ya incluye la solicitud de comprobante. Solo las tiendas
+    // sin ese aviso usan el cobro automático separado.
     // Apagado por defecto: hasta entonces el cobro se manda a mano desde el
     // tab "Por cobrar" del CRM. No bloquea la respuesta al repartidor — si el
     // envío falla, el pedido queda igual listado en el tab.
     let autoCharge = null;
     const transferOrders = outcomes.filter(outcome => outcome.savePayment && ['transferencia', 'mixto'].includes(outcome.paymentMethod));
-    if (transferOrders.length) {
+    if (useLegacyAutoCharge && transferOrders.length) {
       try {
         const settings = await collection.getChargeSettings(req.orgId);
         if (settings.autoSendOnTransfer) {
