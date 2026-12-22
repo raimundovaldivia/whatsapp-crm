@@ -194,7 +194,7 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
           const previewStops = query ? stops.filter(stop => matchesPhone(stop.phone, query)) : stops;
           const color = STATUS_COLOR[route.status] || C.muted;
           const isActive = route.status === 'sent' || route.status === 'in_progress';
-          const cashCount = route.cash_collections?.length || 0;
+          const cashCount = route.cash_collections?.filter(visit => visit.status === 'pending').length || 0;
           return (
             <TouchableOpacity key={route.id} style={s.routeCard} onPress={() => openRoute(route)} activeOpacity={0.85}>
               <View style={s.routeHeader}>
@@ -224,7 +224,7 @@ export default function OrdersScreen({ navigation, user, onLogout }) {
                 </View>
                 {cashCount > 0 && <View style={s.statItem}>
                   <Text style={s.statNum}>{cashCount}</Text>
-                  <Text style={s.statLabel}>Cobros</Text>
+                  <Text style={s.statLabel}>Cobros pendientes</Text>
                 </View>}
                 {!!route.total_distance && (
                   <View style={s.statItem}>
