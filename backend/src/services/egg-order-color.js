@@ -54,11 +54,14 @@ function requestedColors(text) {
 
 function colorReplyText(message) {
   return splitJoinedColor(normalize(message))
-    .replace(/^\s*(?:perdon(?:a|ame|e)?|disculp(?:a|ame|e)|me equivoque|mejor(?!\s+si\b))\b[\s,:.]+/, '');
+    .replace(/([*_~]+)([^*_~\r\n]+)\1/g, '$2')
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]+/gu, ' ')
+    .trim()
+    .replace(/^(?:perdon(?:a|ame|e)?|disculp(?:a|ame|e)|me equivoque|mejor(?!\s+si\b))\b[\s,:.]+/, '');
 }
 
 function isColorOnlyReply(message) {
-  const text = colorReplyText(message).replace(/\p{Extended_Pictographic}|\uFE0F/gu, '').trim();
+  const text = colorReplyText(message);
   return /^(?:(?:en|las?|los|ambas|todos|solo|las dos)\s+)*(?:mixt[oa]s?(?:\s*[,(:-]?\s*(?:cafes? y blanc[oa]s?|blanc[oa]s? y cafes?)\)?)?|cafes?(?: y blanc[oa]s?)?|blanc[oa]s?(?: y cafes?)?)(?:[ ,]+(?:por favor|gracias))?[.!]?$/.test(text);
 }
 
@@ -102,7 +105,7 @@ function chooseColors({ products, previous, draft, message, affirmative, history
     || Boolean(pending && /\b(?:para|el)\s+(?:hoy|manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\s+(?:solo\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)(?:\s+gracias)?[.!]?\s*$/.test(text))
     || /^\s*(?:(?:en|las?|los|ambas|todos|solo|las dos|una|1|dos|2)\s+)*(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/.test(text)
     || /\b(?:bandejas?|huevos?|prefiero|quiero|dejame|anotame|de cada)\b/.test(text)
-    || /^\s*(?:jumbo|xl|l|m|s|primera)\s+(?:en\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)\s*[.!]?\s*$/.test(text);
+    || /^(?:(?:\d{1,3}|una?|dos|tres|cuatro|cinco|seis)\s+)?(?:jumbo|xl|l|m|s|primera)\s+(?:en\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)(?:\s+(?:de\s+)?(?:20|30))?(?:[ ,]+(?:porfa|por favor|gracias))?[.!]?$/.test(text);
   const requested = isColorReply ? requestedColors(text) : [];
   const indifferent = /\b(?:me da (?:lo )?mismo|cualquiera|la que tengan|lo que tengan)\b/.test(text);
   const namedGrades = new Set(text.match(/\b(?:jumbo|xl|l|m|s|primera)\b/g));
