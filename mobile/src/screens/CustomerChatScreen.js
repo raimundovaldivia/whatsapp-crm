@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TextInput, TouchableOpacity,
-  ActivityIndicator, KeyboardAvoidingView, Platform, Alert, Image, Linking,
+  ActivityIndicator, KeyboardAvoidingView, Platform, Alert, Image, Linking, AppState,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -25,17 +25,17 @@ function statusLabel(status) {
   return '✓ Enviado';
 }
 
-export default function CustomerChatScreen({ route }) {
-  const { routeId, stopKey } = route.params;
-  return <CustomerChat key={`${routeId}:${stopKey}`} {...route.params} />;
+export default function CustomerChatScreen({ route, onRead }) {
+  const { routeId, stopKey, line } = route.params;
+  return <CustomerChat key={`${routeId}:${stopKey}:${line || ''}`} {...route.params} onRead={onRead} />;
 }
 
-function CustomerChat({ routeId, stopKey, stop }) {
-  const [line, setLine] = useState('dispatcher');
+function CustomerChat({ routeId, stopKey, stop, line: initialLine = 'dispatcher', onRead }) {
+  const [line, setLine] = useState(initialLine);
   const drafts = useRef({});
   return (
     <CustomerConversation key={line || 'route'} routeId={routeId} stopKey={stopKey} stop={stop}
-      line={line} draft={drafts.current[line || 'route']}
+      line={line} draft={drafts.current[line || 'route']} onRead={onRead}
       onSwitch={(target, draft) => {
         drafts.current[line || 'route'] = draft;
         setLine(target);
@@ -43,7 +43,7 @@ function CustomerChat({ routeId, stopKey, stop }) {
   );
 }
 
-function CustomerConversation({ routeId, stopKey, stop, line, draft, onSwitch }) {
+function CustomerConversation({ routeId, stopKey, stop, line, draft, onSwitch, onRead }) {
   const insets = useSafeAreaInsets();
   const [messages, setMessages] = useState([]);
   const [windowInfo, setWindowInfo] = useState({ available: false, reason: null });
@@ -56,31 +56,47 @@ function CustomerConversation({ routeId, stopKey, stop, line, draft, onSwitch })
   const [error, setError] = useState('');
   const scrollRef = useRef(null);
 
+  const request = useRef(null);
+
   const load = useCallback(async (quiet = false) => {
+    if (request.current) return;
+    const pending = {};
+    request.current = pending;
     if (!quiet) setLoading(true);
     else setRefreshing(true);
     try {
       const response = await getStopChat(routeId, stopKey, line);
+      if (request.current !== pending) return;
       if (line && response?.data?.window?.line !== line) {
         throw new Error('La línea seleccionada aún no está disponible.');
       }
       setMessages(Array.isArray(response?.data?.messages) ? response.data.messages : []);
       setWindowInfo(response?.data?.window || { available: false });
+      if (AppState.currentState === 'active') {
+        onRead?.(response?.data?.conversationId, Number(response?.data?.inboundId));
+      }
       setError('');
     } catch (err) {
-      if (err.response?.status === 401) return;
+      if (request.current !== pending || err.response?.status === 401) return;
       setError(err.response?.data?.error || err.message || 'No se pudo cargar el chat. Revisa tu conexión.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (request.current === pending) {
+        request.current = null;
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [routeId, stopKey, line]);
+  }, [routeId, stopKey, line, onRead]);
 
   useFocusEffect(useCallback(() => {
-    let active = true;
     load(false);
-    const timer = setInterval(() => { if (active) load(true); }, 5000);
-    return () => { active = false; clearInterval(timer); };
+    const timer = setInterval(() => { if (AppState.currentState === 'active') load(true); }, 5000);
+    const appState = AppState.addEventListener('change', state => { if (state === 'active') load(true); });
+    return () => {
+      request.current = null;
+      appState.remove();
+      clearInterval(timer);
+    };
   }, [load]));
 
   useEffect(() => {

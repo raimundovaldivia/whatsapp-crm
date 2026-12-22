@@ -70,3 +70,10 @@ export function listenForRouteNotifications(onRoute) {
   Notifications.getLastNotificationResponseAsync().then(response => { if (response) open(response); }).catch(() => {});
   return () => subscription.remove();
 }
+
+export function listenForDeliveryMessages(onMessage) {
+  const subscription = Notifications.addNotificationReceivedListener(notification => {
+    if (notification.request.content.data?.kind === 'delivery_chat') onMessage();
+  });
+  return () => subscription.remove();
+}
