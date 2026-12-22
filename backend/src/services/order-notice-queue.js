@@ -288,91 +288,11 @@ async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), 
   return updated;
 }
 
-// One-time cleanup of confirmed pending notices. The cutoff makes restarts safe.
-async function purgeConfirmedNotices() {
-  const scope = ['diez-rios-mrs96z69', '2026-12-22T12:01:35.388Z'];
-  const result = await transaction(db.getPool(), async client => {
-    const { rows: [before] } = await client.query(`SELECT COUNT(*)::int AS sent
-  FROM messages m JOIN conversations c ON c.id=m.conversation_id
-  JOIN organizations o ON o.id=c.organization_id
-  WHERE o.slug=$1 AND m.direction='outbound' AND m.outbound_queue ? 'orderNotice'
-    AND (m.whatsapp_message_id IS NOT NULL OR m.status IN ('sent','delivered','read')
-      OR m.outbound_queue->>'state'='sent' OR m.outbound_queue->>'sentAt' IS NOT NULL)
-    AND m.created_at <= ($2::timestamptz AT TIME ZONE 'UTC')`, scope);
-    const { rows: [deleted] } = await client.query(`WITH target AS MATERIALIZED (
-  SELECT m.id, c.organization_id, m.outbound_queue->>'state' AS state,
-         m.outbound_queue->'orderNotice'->'ref' AS ref
-  FROM messages m
-  JOIN conversations c ON c.id=m.conversation_id
-  JOIN organizations o ON o.id=c.organization_id
-  WHERE o.slug=$1 AND m.direction='outbound' AND m.outbound_queue ? 'orderNotice'
-    AND m.whatsapp_message_id IS NULL
-    AND m.status IN ('pending','failed')
-    AND m.outbound_queue->>'state' IS DISTINCT FROM 'sent'
-    AND m.outbound_queue->>'sentAt' IS NULL
-    AND m.created_at <= ($2::timestamptz AT TIME ZONE 'UTC')
-  FOR UPDATE OF m
-), released AS (
-  UPDATE order_notice_lanes l SET active_message_id=NULL
-  FROM target t WHERE l.organization_id=t.organization_id AND l.active_message_id=t.id
-  RETURNING l.organization_id
-), delivery AS (
-  UPDATE delivery_customer_events e SET status='failed', last_error='Aviso eliminado por solicitud', updated_at=NOW()
-  FROM target t WHERE e.organization_id=t.organization_id AND e.id::text=t.ref->>'deliveryEventId'
-    AND e.status IN ('pending','failed') AND e.sent_at IS NULL
-  RETURNING e.id
-), feedback AS (
-  UPDATE customer_feedback_requests f SET status='skipped', last_error='Aviso eliminado por solicitud', updated_at=NOW()
-  FROM target t WHERE f.organization_id=t.organization_id AND f.id::text=t.ref->>'feedbackId'
-    AND f.status IN ('pending','sending','failed') AND f.sent_at IS NULL
-  RETURNING f.id
-), scheduled AS (
-  UPDATE scheduled_orders s SET status='cancelled'
-  FROM target t WHERE s.organization_id=t.organization_id AND s.id::text=t.ref->>'scheduledId'
-    AND s.status='pending' AND s.sent_at IS NULL
-  RETURNING s.id
-), removed AS (
-  DELETE FROM messages m USING target t WHERE m.id=t.id RETURNING t.state
-)
-SELECT (SELECT COUNT(*)::int FROM removed) AS deleted,
-       (SELECT COUNT(*)::int FROM removed WHERE state='uncertain') AS uncertain,
-       (SELECT COUNT(*)::int FROM released) AS released,
-       (SELECT COUNT(*)::int FROM delivery) AS delivery,
-       (SELECT COUNT(*)::int FROM feedback) AS feedback,
-       (SELECT COUNT(*)::int FROM scheduled) AS scheduled`, scope);
-    const { rows: [after] } = await client.query(`SELECT COUNT(*)::int AS sent
-  FROM messages m JOIN conversations c ON c.id=m.conversation_id
-  JOIN organizations o ON o.id=c.organization_id
-  WHERE o.slug=$1 AND m.direction='outbound' AND m.outbound_queue ? 'orderNotice'
-    AND (m.whatsapp_message_id IS NOT NULL OR m.status IN ('sent','delivered','read')
-      OR m.outbound_queue->>'state'='sent' OR m.outbound_queue->>'sentAt' IS NOT NULL)
-    AND m.created_at <= ($2::timestamptz AT TIME ZONE 'UTC')`, scope);
-    const { rows: [remaining] } = await client.query(`SELECT COUNT(*)::int AS remaining
-  FROM messages m JOIN conversations c ON c.id=m.conversation_id
-  JOIN organizations o ON o.id=c.organization_id
-  WHERE o.slug=$1 AND m.direction='outbound' AND m.outbound_queue ? 'orderNotice'
-    AND m.whatsapp_message_id IS NULL AND m.status IN ('pending','failed')
-    AND m.outbound_queue->>'state' IS DISTINCT FROM 'sent'
-    AND m.outbound_queue->>'sentAt' IS NULL
-    AND m.created_at <= ($2::timestamptz AT TIME ZONE 'UTC')`, scope);
-    if (remaining.remaining !== 0 || before.sent !== after.sent) {
-      throw new Error('La limpieza no superó la verificación');
-    }
-    return { ...deleted, ...remaining, sentPreserved: after.sent };
-  });
-  console.log('[OrderNoticeQueue] Limpieza confirmada', JSON.stringify(result));
-}
-
 let timer, running;
 function start(io) {
   if (timer) return;
   if (process.env.RESEL_ORDER_NOTICE_QUEUE_PAUSED === 'true') {
     console.log('[OrderNoticeQueue] Pausada por configuración');
-    if (!running && process.env.NODE_ENV === 'production') {
-      running = purgeConfirmedNotices()
-        .catch(error => console.error('[OrderNoticeQueue] Limpieza fallida', error.code || error.message))
-        .finally(() => { running = null; });
-    }
     return;
   }
   let inventoryLogged = false;
