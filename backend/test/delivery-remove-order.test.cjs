@@ -36,9 +36,11 @@ test('quitar un pedido libera solo ese pedido y actualiza la carga de la ruta', 
       '../db/database': { getPool: () => ({ connect: async () => ({ query, release() {} }) }) },
       '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
     });
-    async function remove(stopKey = 'bot_1254', orgId = 1) {
+    async function remove(stopKey = 'bot_1254', orgId = 1, fromCard = false) {
       const res = response();
-      await handler(router, 'delete', '/routes/:id/orders/:stopKey')({ orgId, role: 'owner', params: { id: '1', stopKey } }, res);
+      const path = fromCard ? '/orders/:stopKey/route' : '/routes/:id/orders/:stopKey';
+      const params = fromCard ? { stopKey } : { id: '1', stopKey };
+      await handler(router, 'delete', path)({ orgId, role: 'owner', params }, res);
       return res;
     }
     async function route() {
@@ -47,9 +49,13 @@ test('quitar un pedido libera solo ese pedido y actualiza la carga de la ruta', 
     async function statuses() {
       return (await engine.query('SELECT status FROM orders ORDER BY id')).rows.map(order => order.status);
     }
-    assert.equal((await remove('bot_1254', 2)).code, 404);
+    assert.equal((await remove('bot_1254', 2, true)).code, 404);
+    await engine.exec("INSERT INTO delivery_routes SELECT 2, organization_id, status, orders, optimized_route, stop_statuses, load_checklist, maps_url, total_distance, total_duration FROM delivery_routes WHERE id = 1");
+    assert.equal((await remove('bot_1254', 1, true)).code, 409);
+    await engine.exec('DELETE FROM delivery_routes WHERE id = 2');
     await engine.exec("UPDATE delivery_routes SET status = 'in_progress'");
     assert.equal((await remove()).code, 409);
+    assert.equal((await remove('bot_1254', 1, true)).code, 404);
     await engine.exec("UPDATE delivery_routes SET status = 'sent', stop_statuses = '{\"bot_1254\":\"entregado\"}'");
     assert.equal((await remove()).code, 409);
     await engine.exec("UPDATE delivery_routes SET stop_statuses = '{}'");
@@ -71,7 +77,7 @@ test('quitar un pedido libera solo ese pedido y actualiza la carga de la ruta', 
     assert.equal(updated.total_duration, null);
     assert.deepEqual(await statuses(), ['por_despachar', 'asignado_ruta']);
     assert.equal((await remove()).code, 404);
-    assert.equal((await remove('shopify_802')).code, 200);
+    assert.equal((await remove('shopify_802', 1, true)).code, 200);
     assert.equal((await engine.query('SELECT crm_status FROM shopify_orders')).rows[0].crm_status, 'por_despachar');
     assert.equal((await remove('bot_1255')).code, 409);
     assert.deepEqual(await statuses(), ['por_despachar', 'asignado_ruta']);

@@ -674,6 +674,7 @@ export default function App() {
       {/* Vista CRM (pedidos) */}
       {view === 'orders' && (
         <OrdersPanel
+          canRemoveRouteOrder={['owner', 'admin', 'supervisor', 'coordinador'].includes(userRole)}
           onSelectConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
           onOrderPaid={() => setPendingOrders(n => Math.max(0, n - 1))}
           onOrderUnpaid={loadOrderStats}

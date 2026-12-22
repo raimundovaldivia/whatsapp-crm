@@ -167,7 +167,7 @@ function getShopifyFulfillmentStyle(status, colors) {
 }
 
 // ─── Componente principal ─────────────────────────────────────────
-export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false, chatMessages, onSendChatReply }) {
+export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false, chatMessages, onSendChatReply }) {
   const [returnOrder,setReturnOrder]=useState(null);
   const { colors, isDark } = useTheme();
   const orderCardTheme = {
@@ -207,6 +207,7 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
 
   // Nuevo pedido manual
   const [newOrder, setNewOrder] = useState(null);
+  const [removingRouteOrder, setRemovingRouteOrder] = useState(null);
 
   // Selección masiva
   const [selected,       setSelected]      = useState(new Set()); // Set de _key
@@ -759,6 +760,22 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
       showToast(err.response?.data?.error || 'No se pudo exportar el despacho', 'error');
     } finally {
       setExportingDispatch(false);
+    }
+  };
+
+  const handleRemoveRouteOrder = async order => {
+    if (removingRouteOrder) return;
+    const label = order.source === 'bot' ? crmOrderLabel(order.rawId) : order.shopifyName;
+    if (!window.confirm(`¿Quitar ${label} de la ruta? El pedido quedará por despachar.`)) return;
+    setRemovingRouteOrder(order._key);
+    try {
+      await api.delete(`/delivery/orders/${encodeURIComponent(`${order.source}_${order.rawId}`)}/route`);
+      await load({ keepList: true });
+      showToast('Pedido quitado de la ruta');
+    } catch (error) {
+      showToast(error.response?.data?.error || 'No se pudo quitar el pedido de la ruta', 'error');
+    } finally {
+      setRemovingRouteOrder(null);
     }
   };
 
@@ -1558,6 +1575,13 @@ export default function OrdersPanel({ onSelectConversation, onOrderPaid, onOrder
               {paginated.map(order => {
                 const cardActions = {
                   onReturn: () => setReturnOrder(order),
+                  removeRouteAction: canRemoveRouteOrder && (order.botStatus || order.crmStatus) === 'asignado_ruta' && !order.raw.delivered_at ? (
+                    <button type="button" className="order-card__button order-card__button--small"
+                      disabled={removingRouteOrder !== null}
+                      onClick={event => { event.stopPropagation(); handleRemoveRouteOrder(order); }}>
+                      {removingRouteOrder === order._key ? 'Quitando…' : 'Quitar de la ruta'}
+                    </button>
+                  ) : null,
                   onEditPayment: order.raw.can_edit_payment_method && order.raw.payment_version
                     ? () => setPaymentEdit(toPaymentEditOrder(order.source, order.rawId, order.orderName || order.shopifyName, order.raw))
                     : undefined,
@@ -1787,7 +1811,7 @@ function SelectBox({ checked, onChange, colors, label = 'Seleccionar pedido' }) 
 }
 
 // ─── Card pedido Bot ──────────────────────────────────────────────
-function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated, onRepeat, onReturn, onEditPayment, deliveryZone }) {
+function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResendLink, onSyncShopify, onGoToConversation, syncing, selected, onToggleSelect, onItemsUpdated, onRepeat, onReturn, onEditPayment, deliveryZone, removeRouteAction }) {
   const { colors } = useTheme();
   const [expanded,   setExpanded]   = useState(false);
   const [editMode,   setEditMode]   = useState(false);
@@ -1925,7 +1949,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
             {warehouseWithoutName && paymentReceiver && <span className="order-card__meta">Cliente sin identificar</span>}
             <span className="order-card__badges">
               <span className="order-card__badge"><Package size={11} /> {orderLabel}</span>
-              <span className="order-card__badge" style={{ color: status.color, background: status.bg }}>{status.label}</span>
+              {!removeRouteAction && <span className="order-card__badge" style={{ color: status.color, background: status.bg }}>{status.label}</span>}
               {scheduled && <span className="order-card__badge" title={order.delivery_note || undefined}>
                 <Calendar size={11} /> Entregar el {deliveryDay}/{deliveryMonth}
               </span>}
@@ -1947,6 +1971,12 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
           <span className="order-card__total">{order.total_price == null ? '—' : `$${Number(order.total_price).toLocaleString('es-CL')}`}</span>
           <ChevronDown size={16} aria-hidden="true" className="order-card__chevron" />
         </button>
+        {removeRouteAction && (
+          <div style={{ gridColumn: 2, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+            <span className="order-card__badge" style={{ color: status.color, background: status.bg }}>{status.label}</span>
+            {removeRouteAction}
+          </div>
+        )}
       </header>
 
       {expanded && (
@@ -2338,7 +2368,7 @@ function DeliverySchedule({ source, id, currentDate, onSaved }) {
 }
 
 // ─── Card pedido Shopify ──────────────────────────────────────────
-function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch, onRepeat, onReturn, onEditPayment, deliveryZone }) {
+function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, onDispatch, onRepeat, onReturn, onEditPayment, deliveryZone, removeRouteAction }) {
   const { colors } = useTheme();
   const [expanded, setExpanded]     = useState(false);
   const [editingAddr, setEditingAddr] = useState(false);
@@ -2393,6 +2423,8 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, o
         <div style={{ backgroundColor: crmStyle.bg, color: crmStyle.color, borderRadius: '20px', padding: '3px 10px', fontSize: '11px', fontWeight: 500, border: `1px solid ${crmStyle.color}44`, flexShrink: 0 }}>
           {crmStyle.label}
         </div>
+
+        {removeRouteAction}
 
         {/* Badge estado pago Shopify */}
         <div style={{ backgroundColor: financial.bg, color: financial.color, borderRadius: '20px', padding: '3px 10px', fontSize: '11px', fontWeight: 500, border: `1px solid ${financial.color}33`, flexShrink: 0 }}>
