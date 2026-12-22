@@ -585,7 +585,7 @@ router.delete('/:id/messages/:messageId', requireRole('owner', 'admin', 'supervi
     connection.release();
     connection = null;
     const update = { conversationId, message, previousPreview: rowCount ? original.content : null };
-    io?.to(`org_${req.orgId}`).emit(`new_message_${req.orgId}`, { deletedMessage: update });
+    io?.to(`org_${req.orgId}`).emit(`message_deleted_${req.orgId}`, update);
     return res.json({ success: true, data: update });
   } catch (error) {
     console.error('[Conv] Error borrando mensaje:', error.code || error.name);
