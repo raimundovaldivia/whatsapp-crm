@@ -13,7 +13,10 @@ test('direct pacing serializes concurrent tabs, pauses each batch and survives r
     await pool.exec('CREATE TABLE organizations (id INTEGER PRIMARY KEY); INSERT INTO organizations VALUES (1),(2)');
     await pool.exec(migration);
     await pool.exec(migration);
-    const deps = { '../db/database': { getPool: () => pool } };
+    const deps = {
+      '../db/database': { getPool: () => pool },
+      './broadcast-send-window': { checkSendWindow: async () => ({ allowed: true }) },
+    };
     let random = 0.999;
     const globals = { Math: Object.assign(Object.create(Math), { random: () => random }) };
     let sender = load('src/services/broadcast-sender.js', deps, globals);
