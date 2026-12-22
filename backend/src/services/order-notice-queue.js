@@ -291,6 +291,10 @@ async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), 
 let timer, running;
 function start(io) {
   if (timer) return;
+  if (process.env.RESEL_ORDER_NOTICE_QUEUE_PAUSED === 'true') {
+    console.log('[OrderNoticeQueue] Pausada por configuración');
+    return;
+  }
   let inventoryLogged = false;
   const poll = async () => {
     if (!inventoryLogged) {
