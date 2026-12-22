@@ -25,6 +25,8 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     delivered.set(key, { key, route: {}, stop: { id: order.id, orderName: order.order_label }, at: order.dispatched_at, manual: true });
   }
   const receipts = [], unresolved = [];
+  const cashReceiptsByVisit = new Map();
+  const deliveriesByVisit = new Set();
   const drivers = new Map();
   const driverFor = (id, name) => {
     const key = id == null ? `name:${name || 'Sin repartidor'}` : `id:${id}`;
@@ -39,13 +41,14 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     const day = dayOf(at);
     const deliveryInRange = day >= from && day <= to;
     const order = orderMap.get(key);
-    const method = Object.hasOwn(route.stop_payments || {}, key) ? route.stop_payments[key] : order?.payment_method;
     const amounts = route.stop_payment_amounts?.[key];
+    const method = Object.hasOwn(route.stop_payments || {}, key)
+      ? route.stop_payments[key] : (amounts?.visitKey ? null : order?.payment_method);
     const extras = (route.stop_extras?.[key] || []).reduce((sum, item) => sum + Number(item.price || 0) * Number(item.quantity || 0), 0);
     const total = Number(order?.total_price ?? (Number(stop.totalPrice || 0) + extras));
     const dispatchPerson = order?.dispatch_details?.dispatchedBy;
     const receiver = order && dispatchCashReceiver(order);
-    const cash = method === 'efectivo' ? (manual && !receiver ? 0 : total)
+    const cash = method === 'efectivo' ? (manual && !receiver ? 0 : amounts?.visitKey ? Number(amounts.cash) : total)
       : method === 'mixto' ? Number(amounts?.cash ?? order?.payment_cash_amount) : 0;
     const recordedCashDay = receiver ? dayOf(order.payment_marked_at) : amounts?.cashPaidOn;
     const datedCash = cash > 0 && validDate(recordedCashDay);
@@ -53,7 +56,11 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     const cashInRange = cash > 0 && cashDay >= from && cashDay <= to;
     if (!deliveryInRange && !cashInRange) continue;
     const driver = deliveryInRange ? driverFor(dispatchPerson?.id ?? route.driver_user_id, dispatchPerson?.name || route.driver_name) : null;
-    if (driver) driver.deliveries += 1;
+    const visitId = amounts?.visitKey ? JSON.stringify([route.id, amounts.visitKey, at]) : key;
+    if (driver && !deliveriesByVisit.has(visitId)) {
+      driver.deliveries += 1;
+      deliveriesByVisit.add(visitId);
+    }
     const row = { key, day, at, customer: stop.customerName || order?.customer_name || 'Cliente',
       label: stop.orderName || '#' + stop.id, cash, approximateDate: !manual && !route.stop_times?.[key] };
     if (amounts?.cashPending) continue;
@@ -64,8 +71,19 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     } else if (cashInRange) {
       const collector = driverFor(receiver?.id ?? route.driver_user_id, receiver?.name || route.driver_name);
       const receiptDate = datedCash ? { day: cashDay, at: receiver ? order.payment_marked_at : cashDay + 'T12:00:00.000Z', approximateDate: false } : {};
-      receipts.push({ ...row, ...receiptDate, driver: collector.driver, driverId: collector.driverId });
-      collector.cashDeliveries += 1;
+      const receiptKey = JSON.stringify([visitId, collector.key, cashDay]);
+      const current = cashReceiptsByVisit.get(receiptKey);
+      if (current) {
+        current.cash += cash;
+        current.label += ' · ' + row.label;
+        current.orders.push({ key, label: row.label, cash });
+      } else {
+        const receipt = { ...row, ...receiptDate, driver: collector.driver, driverId: collector.driverId,
+          ...(amounts?.visitKey ? { orders: [{ key, label: row.label, cash }] } : {}) };
+        receipts.push(receipt);
+        cashReceiptsByVisit.set(receiptKey, receipt);
+        collector.cashDeliveries += 1;
+      }
       collector.cash += cash;
     }
   }

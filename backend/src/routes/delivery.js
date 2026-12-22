@@ -31,6 +31,8 @@ const axios   = require('axios');
 const db          = require('../db/database');
 const { getPool } = require('../db/database');
 const collection  = require('../services/payment-collection');
+const { keyOf: stopKeyFor, groupDeliveryOrders, deliveryVisitStops, customerKey, deliveryBalance } = require('../services/delivery-visits');
+const { installmentTotal } = require('../services/order-installments');
 const { paymentBreakdown, orderIsPaid } = require('../utils/payment-breakdown');
 const deliveryNotifications = require('../services/delivery-notifications');
 const orderNotices = require('../services/order-notices');
@@ -219,7 +221,7 @@ async function sendDeliveryCustomerEvent(orgId, route, stop, eventType, sender, 
 async function notifyConsolidatedRouteCustomers(orgId, route) {
   const statuses = jsonObject(route.stop_statuses);
   const terminal = new Set(['entregado', 'partial', 'cancelled', 'postponed', 'not_delivered']);
-  const stops = routeStops(route).filter(stop => !terminal.has(statuses[orderKey(stop)]));
+  const stops = deliveryVisitStops(routeStops(route).filter(stop => !terminal.has(statuses[orderKey(stop)])));
   const results = [];
   for (let index = 0; index < stops.length; index += 5) {
     const batch = stops.slice(index, index + 5);
@@ -276,14 +278,20 @@ async function hydrateRouteItems(pool, route, orgId) {
   const shopifyIds = [...new Set(all.filter(item => item?.source === 'shopify').map(item => String(item.id)).filter(Boolean))];
   const [botResult, shopifyResult] = await Promise.all([
     botIds.length
-      ? pool.query('SELECT id::text AS id, items, customer_phone, customer_name, shipping_address, status FROM orders WHERE organization_id = $1 AND id = ANY($2::int[])', [orgId, botIds])
+      ? pool.query('SELECT id::text AS id, items, customer_phone, customer_name, shipping_address, status, total_price, (SELECT SUM(i.amount) FROM order_installments i WHERE i.organization_id = orders.organization_id AND i.source = \'bot\' AND i.order_id = orders.id::text) AS installments FROM orders WHERE organization_id = $1 AND id = ANY($2::int[])', [orgId, botIds])
       : { rows: [] },
     shopifyIds.length
-      ? pool.query('SELECT shopify_order_id AS id, items, customer_phone, customer_name, shipping_address1, shipping_city, shipping_address2, shipping_address_description, financial_status, raw_json->\'shippingAddress\' AS raw_shipping FROM shopify_orders WHERE organization_id = $1 AND shopify_order_id = ANY($2::text[])', [orgId, shopifyIds])
+      ? pool.query('SELECT shopify_order_id AS id, items, customer_phone, customer_name, shipping_address1, shipping_city, shipping_address2, shipping_address_description, financial_status, raw_json->\'shippingAddress\' AS raw_shipping, total_price, (SELECT SUM(i.amount) FROM order_installments i WHERE i.organization_id = shopify_orders.organization_id AND i.source = \'shopify\' AND i.order_id = shopify_orders.shopify_order_id) AS installments FROM shopify_orders WHERE organization_id = $1 AND shopify_order_id = ANY($2::text[])', [orgId, shopifyIds])
       : { rows: [] },
   ]);
 
   const paidOrders = new Set();
+  const balances = new Map();
+  for (const [source, rows] of [['bot', botResult.rows], ['shopify', shopifyResult.rows]]) {
+    for (const row of rows) {
+      balances.set(source + '_' + row.id, deliveryBalance(row.total_price, orderIsPaid(source, row), row.installments));
+    }
+  }
   for (const row of botResult.rows) {
     if (orderIsPaid('bot', row)) paidOrders.add(`bot_${row.id}`);
     const items = jsonList(row.items);
@@ -307,6 +315,7 @@ async function hydrateRouteItems(pool, route, orgId) {
     const sameStreet = location && (location.address || location.address1) === stop.address && (!location.city || !stop.city || location.city === stop.city);
     const base = {
       ...stop,
+      amountDue: balances.get(key) ?? (Number(stop.totalPrice) || 0),
       prepaid: pending ? paidOrders.has(key) : route.stop_payments?.[key] === 'prepaid',
       ...(sameStreet && !['completed', 'cancelled'].includes(route.status) ? addressDetails(location) : {}),
       orderName: normalizeOrderLabel(stop?.orderName, stop?.source, stop?.id) || stop?.orderName,
@@ -316,10 +325,14 @@ async function hydrateRouteItems(pool, route, orgId) {
     const items = Array.isArray(stop?.items) && stop.items.length ? stop.items : itemMap.get(key);
     return items?.length ? { ...base, items: markRouteLoadItems(items) } : base;
   };
-  return {
+  const hydrated = {
     ...route,
     orders: orders.map(addItems),
     optimized_route: optimized.map(addItems),
+  };
+  return {
+    ...hydrated,
+    delivery_stops: deliveryVisitStops(routeStops(hydrated), hydrated.stop_statuses || {}),
   };
 }
 
@@ -697,116 +710,178 @@ function normalizeReturnTask(row) {
 
 // ─── ADMIN: Pedidos pendientes para seleccionar ──────────────────────────────
 
+async function pendingDeliveryOrders(pool, orgId, customers = null) {
+  const [shopifyRes, botRes, returnRes, catalogRes] = await Promise.all([
+    pool.query(`
+      SELECT shopify_order_id      AS id,
+             shopify_name          AS order_name,
+             customer_name,
+             customer_phone        AS phone,
+             shipping_city,
+             shipping_address1, shipping_address2, shipping_address_description,
+             manual_delivery_point,
+             raw_json->'shippingAddress'   AS shipping_address,
+             items,
+             total_price,
+             crm_status,
+             delivery_date,
+             delivery_note,
+             dispatch_count,
+             last_attempt_status
+      FROM shopify_orders
+      WHERE organization_id = $1
+        AND ($2::text[] IS NULL OR RIGHT(REGEXP_REPLACE(COALESCE(customer_phone, ''), '[^0-9]', '', 'g'), 9) = ANY($2))
+        AND (crm_status IS NULL OR crm_status NOT IN ('asignado_ruta', 'en_camino', 'entregado', 'cancelled'))
+        AND (delivery_date IS NULL OR delivery_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'America/Santiago')::date)
+        AND delivered_at IS NULL   -- ya se repartió: no vuelve a la lista
+        AND NOT ${importedShopifyClosed}
+        AND ${shopifyDispatchReady}
+      ORDER BY synced_at ASC
+    `, [orgId, customers]),
+    pool.query(`
+      SELECT o.id,
+             o.customer_name,
+             o.shipping_address,
+             o.manual_delivery_point,
+             o.customer_phone        AS phone,
+             o.items,
+             o.total_price,
+             o.status                AS crm_status,
+             o.delivery_date,
+             o.delivery_note,
+             o.dispatch_count,
+             o.last_attempt_status,
+             ct.name                 AS contact_name,
+             COALESCE(NULLIF(ct.address1, ''), ct.address) AS contact_address,
+             ct.address2 AS contact_address2, ct.address_description AS contact_description,
+             ct.city                 AS contact_city,
+             COALESCE(so.raw_json->'shippingAddress', '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object('address1', so.shipping_address1, 'address2', so.shipping_address2, 'addressDescription', so.shipping_address_description)) AS shopify_shipping,
+             so.shipping_city                AS shopify_city
+      FROM orders o
+      LEFT JOIN LATERAL (
+        SELECT name, address, address1, address2, address_description, city
+        FROM contacts
+        WHERE organization_id = o.organization_id
+          AND phone = ANY(ARRAY[
+                o.customer_phone,
+                CASE WHEN o.customer_phone ~ '^569' THEN SUBSTRING(o.customer_phone FROM 3) END,
+                CASE WHEN o.customer_phone ~ '^9'   THEN '56' || o.customer_phone END,
+                CASE WHEN o.customer_phone ~ '^569' THEN '+' || o.customer_phone END
+              ])
+        ORDER BY CASE WHEN phone = o.customer_phone THEN 0 ELSE 1 END,
+                 updated_at DESC NULLS LAST,
+                 id DESC
+        LIMIT 1
+      ) ct ON true
+      LEFT JOIN LATERAL (
+        SELECT raw_json, shipping_city, shipping_address1, shipping_address2, shipping_address_description
+        FROM shopify_orders
+        WHERE organization_id = o.organization_id
+          AND customer_phone = ANY(ARRAY[
+                o.customer_phone,
+                CASE WHEN o.customer_phone ~ '^569' THEN SUBSTRING(o.customer_phone FROM 3) END,
+                CASE WHEN o.customer_phone ~ '^9'   THEN '56' || o.customer_phone END,
+                CASE WHEN o.customer_phone ~ '^569' THEN '+' || o.customer_phone END
+              ])
+        ORDER BY shopify_created_at DESC
+        LIMIT 1
+      ) so ON true
+      WHERE o.organization_id = $1
+        AND ($2::text[] IS NULL OR RIGHT(REGEXP_REPLACE(COALESCE(o.customer_phone, ''), '[^0-9]', '', 'g'), 9) = ANY($2))
+        AND (o.status IS NULL OR o.status NOT IN ('asignado_ruta', 'en_camino', 'entregado', 'cancelled', 'paid'))
+        AND (
+          o.delivery_date IS NULL
+          OR o.delivery_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'America/Santiago')::date
+          OR o.status = 'no_entregado'
+        )
+        AND o.delivered_at IS NULL   -- ya se repartió (aunque quede en 'paid'): no vuelve a la lista
+        AND ${botDispatchReady}
+      ORDER BY o.created_at ASC
+    `, [orgId, customers]),
+    customers ? { rows: [] } : pool.query(`
+      SELECT id, order_id, kind, status, items, customer, reason, manual_delivery_point,
+             replacement_description, pickup_required, money_direction,
+             money_method, money_amount, scheduled_date
+        FROM order_returns
+       WHERE organization_id = $1
+         AND route_id IS NULL
+         AND status IN ('approved','scheduled')
+         AND (scheduled_date IS NULL OR scheduled_date <= ${chileTodaySql})
+       ORDER BY scheduled_date NULLS FIRST, created_at ASC
+    `, [orgId]),
+    pool.query(`
+      SELECT id, title, description, is_business, egg_size, pack_units
+        FROM products
+       WHERE organization_id = $1
+    `, [orgId]),
+  ]);
+  const shopifyOrders = shopifyRes.rows.map(normalizeShopifyOrder);
+  const normalizeBotItem = deliveryBusinessEggFormats(catalogRes.rows);
+  const botOrders     = botRes.rows.map(row => normalizeBotOrder(row, normalizeBotItem));
+  const returnTasks   = returnRes.rows.map(normalizeReturnTask);
+  const orders        = prioritizeOrders([...returnTasks, ...shopifyOrders, ...botOrders]);
+  return { orders, shopifyOrders, botOrders, returnTasks, botRes };
+}
+
+async function includeCustomerOrders(client, orgId, orders, existing = []) {
+  const keys = new Set([...orders, ...existing].map(orderKey));
+  const day = businessDate.todayISOChile();
+  const daysByCustomer = new Map();
+  for (const order of orders) {
+    const customer = customerKey(order);
+    if (!customer) continue;
+    if (!daysByCustomer.has(customer)) daysByCustomer.set(customer, new Set());
+    daysByCustomer.get(customer).add(order.deliveryDate || day);
+  }
+  if (!daysByCustomer.size) return orders;
+  const { orders: candidates } = await pendingDeliveryOrders(client, orgId, [...daysByCustomer.keys()]);
+  const related = candidates.filter(order =>
+    !keys.has(orderKey(order)) && daysByCustomer.get(customerKey(order))?.has(order.deliveryDate || day));
+  const expanded = [...orders, ...related];
+  groupDeliveryOrders([...existing, ...expanded], { strict: true, date: day });
+  return expanded;
+}
+
+async function lockDeliveryAssignments(client, orgId, orders) {
+  if (orders.some(customerKey)) {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('delivery-visits:' || $1::text, 0))", [orgId]);
+  }
+}
+
+async function rejectOtherDeliveryVisits(client, orgId, orders, routeId = null) {
+  const customers = [...new Set(orders.map(customerKey).filter(Boolean))];
+  if (!customers.length) return;
+  const { rows: [conflict] } = await client.query(`
+    SELECT r.name, r.id, stop->>'customerName' AS customer, COALESCE(r.stop_statuses->>delivery.key, 'pending') AS status
+      FROM delivery_routes r
+      CROSS JOIN LATERAL jsonb_array_elements(r.orders) AS stop
+      CROSS JOIN LATERAL (SELECT (stop->>'source') || '_' || (stop->>'id') AS key) AS delivery
+     WHERE r.organization_id = $1
+       AND r.id IS DISTINCT FROM $2::int
+       AND r.status IN ('sent', 'in_progress', 'completed')
+       AND stop->>'source' IN ('bot', 'shopify')
+       AND (
+         (r.status IN ('sent', 'in_progress') AND COALESCE(r.stop_statuses->>delivery.key, 'pending') = 'pending')
+         OR (r.stop_statuses->>delivery.key IN ('entregado', 'partial')
+             AND (COALESCE((r.stop_times->>delivery.key)::timestamptz, r.completed_at, r.sent_at, r.created_at)
+                  AT TIME ZONE 'America/Santiago')::date = ${chileTodaySql})
+       )
+       AND RIGHT(REGEXP_REPLACE(COALESCE(stop->>'phone', ''), '[^0-9]', '', 'g'), 9) = ANY($3::text[])
+     LIMIT 1`, [orgId, routeId, customers]);
+  if (conflict) {
+    const customer = conflict.customer || 'El cliente';
+    const route = conflict.name || 'la ruta ' + conflict.id;
+    const message = conflict.status === 'pending'
+      ? `${customer} ya tiene una parada pendiente en ${route}. Agrega los pedidos a esa ruta.`
+      : `${customer} ya recibió un despacho hoy en ${route}. Programa el siguiente pedido para otro día.`;
+    throw Object.assign(new Error(message), { status: 409 });
+  }
+}
+
 router.get('/orders', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const pool = getPool();
   try {
-    const [shopifyRes, botRes, returnRes, catalogRes] = await Promise.all([
-      pool.query(`
-        SELECT shopify_order_id      AS id,
-               shopify_name          AS order_name,
-               customer_name,
-               customer_phone        AS phone,
-               shipping_city,
-               shipping_address1, shipping_address2, shipping_address_description,
-               manual_delivery_point,
-               raw_json->'shippingAddress'   AS shipping_address,
-               items,
-               total_price,
-               crm_status,
-               delivery_date,
-               delivery_note,
-               dispatch_count,
-               last_attempt_status
-        FROM shopify_orders
-        WHERE organization_id = $1
-          AND (crm_status IS NULL OR crm_status NOT IN ('asignado_ruta', 'en_camino', 'entregado', 'cancelled'))
-          AND (delivery_date IS NULL OR delivery_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'America/Santiago')::date)
-          AND delivered_at IS NULL   -- ya se repartió: no vuelve a la lista
-          AND NOT ${importedShopifyClosed}
-          AND ${shopifyDispatchReady}
-        ORDER BY synced_at ASC
-      `, [req.orgId]),
-      pool.query(`
-        SELECT o.id,
-               o.customer_name,
-               o.shipping_address,
-               o.manual_delivery_point,
-               o.customer_phone        AS phone,
-               o.items,
-               o.total_price,
-               o.status                AS crm_status,
-               o.delivery_date,
-               o.delivery_note,
-               o.dispatch_count,
-               o.last_attempt_status,
-               ct.name                 AS contact_name,
-               COALESCE(NULLIF(ct.address1, ''), ct.address) AS contact_address,
-               ct.address2 AS contact_address2, ct.address_description AS contact_description,
-               ct.city                 AS contact_city,
-               COALESCE(so.raw_json->'shippingAddress', '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object('address1', so.shipping_address1, 'address2', so.shipping_address2, 'addressDescription', so.shipping_address_description)) AS shopify_shipping,
-               so.shipping_city                AS shopify_city
-        FROM orders o
-        LEFT JOIN LATERAL (
-          SELECT name, address, address1, address2, address_description, city
-          FROM contacts
-          WHERE organization_id = o.organization_id
-            AND phone = ANY(ARRAY[
-                  o.customer_phone,
-                  CASE WHEN o.customer_phone ~ '^569' THEN SUBSTRING(o.customer_phone FROM 3) END,
-                  CASE WHEN o.customer_phone ~ '^9'   THEN '56' || o.customer_phone END,
-                  CASE WHEN o.customer_phone ~ '^569' THEN '+' || o.customer_phone END
-                ])
-          ORDER BY CASE WHEN phone = o.customer_phone THEN 0 ELSE 1 END,
-                   updated_at DESC NULLS LAST,
-                   id DESC
-          LIMIT 1
-        ) ct ON true
-        LEFT JOIN LATERAL (
-          SELECT raw_json, shipping_city, shipping_address1, shipping_address2, shipping_address_description
-          FROM shopify_orders
-          WHERE organization_id = o.organization_id
-            AND customer_phone = ANY(ARRAY[
-                  o.customer_phone,
-                  CASE WHEN o.customer_phone ~ '^569' THEN SUBSTRING(o.customer_phone FROM 3) END,
-                  CASE WHEN o.customer_phone ~ '^9'   THEN '56' || o.customer_phone END,
-                  CASE WHEN o.customer_phone ~ '^569' THEN '+' || o.customer_phone END
-                ])
-          ORDER BY shopify_created_at DESC
-          LIMIT 1
-        ) so ON true
-        WHERE o.organization_id = $1
-          AND (o.status IS NULL OR o.status NOT IN ('asignado_ruta', 'en_camino', 'entregado', 'cancelled', 'paid'))
-          AND (
-            o.delivery_date IS NULL
-            OR o.delivery_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'America/Santiago')::date
-            OR o.status = 'no_entregado'
-          )
-          AND o.delivered_at IS NULL   -- ya se repartió (aunque quede en 'paid'): no vuelve a la lista
-          AND ${botDispatchReady}
-        ORDER BY o.created_at ASC
-      `, [req.orgId]),
-      pool.query(`
-        SELECT id, order_id, kind, status, items, customer, reason, manual_delivery_point,
-               replacement_description, pickup_required, money_direction,
-               money_method, money_amount, scheduled_date
-          FROM order_returns
-         WHERE organization_id = $1
-           AND route_id IS NULL
-           AND status IN ('approved','scheduled')
-           AND (scheduled_date IS NULL OR scheduled_date <= ${chileTodaySql})
-         ORDER BY scheduled_date NULLS FIRST, created_at ASC
-      `, [req.orgId]),
-      pool.query(`
-        SELECT id, title, description, is_business, egg_size, pack_units
-          FROM products
-         WHERE organization_id = $1
-      `, [req.orgId]),
-    ]);
-    const shopifyOrders = shopifyRes.rows.map(normalizeShopifyOrder);
-    const normalizeBotItem = deliveryBusinessEggFormats(catalogRes.rows);
-    const botOrders     = botRes.rows.map(row => normalizeBotOrder(row, normalizeBotItem));
-    const returnTasks   = returnRes.rows.map(normalizeReturnTask);
-    const orders        = prioritizeOrders([...returnTasks, ...shopifyOrders, ...botOrders]);
+    const { orders, shopifyOrders, botOrders, returnTasks, botRes } = await pendingDeliveryOrders(pool, req.orgId);
 
     // Las ubicaciones manuales ya están cargadas. Buscar solo las automáticas.
     await attachCoords(req.orgId, orders).catch(err =>
@@ -959,6 +1034,17 @@ function buildOptimizedRoute(ordered, directions, warehouse) {
 
 /** Optimiza una ruta, sin permitir que Maps deje un reintento tras pedidos nuevos. */
 async function optimizeOneRoute(stops, warehouse, apiKey) {
+  const groups = groupDeliveryOrders(stops);
+  const byVisit = new Map(groups.map(group => [orderKey(group[0]), group]));
+  const route = await optimizeVisitDirections(groups.map(group => group[0]), warehouse, apiKey);
+  return {
+    ...route,
+    stops: route.stops.flatMap(stop => byVisit.get(orderKey(stop)).map((member, index) =>
+      index ? { ...member, stopNumber: stop.stopNumber, lat: stop.lat, lng: stop.lng } : stop)),
+  };
+}
+
+async function optimizeVisitDirections(stops, warehouse, apiKey) {
   // Directions omite los waypoints vacíos. Sus índices se deben leer sobre
   // exactamente la misma lista que recibió, nunca sobre el manifiesto completo.
   const destinations = stops.filter(stop => routeDestination(stop)?.trim());
@@ -998,12 +1084,21 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
   const { orders: rawOrders, vehicles: vehiclesRaw } = req.body;
   let availability;
   try {
-    availability = await partitionDispatchable(getPool(), req.orgId, rawOrders || []);
+    const pool = getPool();
+    availability = await partitionDispatchable(pool, req.orgId, rawOrders || []);
+    availability.keep = await includeCustomerOrders(pool, req.orgId, availability.keep);
   } catch (err) {
     console.error('[Delivery/optimize availability]', err.message);
-    return res.status(500).json({ success: false, error: 'No se pudo validar la lista de pedidos' });
+    return res.status(err.status || 500).json({ success: false, error: err.status ? err.message : 'No se pudo validar la lista de pedidos' });
   }
-  const orders = availability.keep;
+  const grouped = groupDeliveryOrders(availability.keep);
+  const byVisit = new Map(grouped.map(visit => [orderKey(visit[0]), visit]));
+  const orders = grouped.map(visit => visit[0]);
+  const expand = route => {
+    const stops = route.stops.flatMap(stop => byVisit.get(orderKey(stop)).map((member, index) =>
+      index ? { ...member, stopNumber: stop.stopNumber, lat: stop.lat, lng: stop.lng } : stop));
+    return { ...route, stops, visits: deliveryVisitStops(stops) };
+  };
   const skipped = availability.skip;
   const vehicles = Math.max(1, Math.min(parseInt(vehiclesRaw) || 1, 10));
   if (!orders || orders.length === 0)
@@ -1021,6 +1116,7 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
   const whLng = parseFloat(await db.getSetting(req.orgId, 'warehouse_lng').catch(() => null));
   const warehouse = (whAddress && Number.isFinite(whLat) && Number.isFinite(whLng))
     ? { address: whAddress, lat: whLat, lng: whLng } : null;
+  await attachCoords(req.orgId, orders.filter(order => !validGeoPoint(order))).catch(() => {});
   await attachCoverage(req.orgId, orders, warehouse).catch(err =>
     console.warn('[Delivery/optimize] cobertura falló:', err.message));
 
@@ -1031,11 +1127,11 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
     const routes = [];
     for (let v = 0; v < vehicles; v++) {
       const slice = orders.slice(v * per, (v + 1) * per);
-      if (slice.length) routes.push({
+      if (slice.length) routes.push(expand({
         vehicle: v + 1,
         stops: slice.map((o, i) => ({ ...o, stopNumber: i + 1 })),
         totalDistance: '', totalDuration: '', mapsUrl: null,
-      });
+      }));
     }
     return res.json({
       success: true, optimized: false, warehouse, routes, skipped,
@@ -1075,10 +1171,10 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
       if (!stops.length) continue;
       try {
         const r = await optimizeOneRoute(stops, warehouse, apiKey);
-        routes.push({ vehicle: v + 1, ...r });
+        routes.push(expand({ vehicle: v + 1, ...r }));
       } catch (e) {
         console.error(`[Delivery/optimize] vehículo ${v + 1}:`, e.message);
-        routes.push({ vehicle: v + 1, stops: stops.map((o, i) => ({ ...o, stopNumber: i + 1 })), totalDistance: '', totalDuration: '', mapsUrl: null, error: e.message });
+        routes.push(expand({ vehicle: v + 1, stops: stops.map((o, i) => ({ ...o, stopNumber: i + 1 })), totalDistance: '', totalDuration: '', mapsUrl: null, error: e.message }));
       }
     }
 
@@ -1263,7 +1359,7 @@ async function routeFinancialSummary(pool, route, orgId) {
     routeValue += amount;
     if (!['entregado', 'partial'].includes(statuses[key])) continue;
     deliveredValue += deliveredAmount;
-    const method = payments[key] || orderPayments.get(key)?.payment_method;
+    const method = payments[key] || (paymentAmounts[key]?.visitKey ? null : orderPayments.get(key)?.payment_method);
     const saved = paymentAmounts[key] || orderPayments.get(key) || {};
     const cash = Number(saved.cash ?? saved.payment_cash_amount);
     const transfer = Number(saved.transfer ?? saved.payment_transfer_amount);
@@ -1621,6 +1717,20 @@ router.patch('/routes/:id/start', requireRole('owner', 'admin', 'supervisor', 'c
         throw Object.assign(new Error(`Revisa estas paradas con el administrador antes de iniciar el reparto: ${labels.join(', ')}.`), { status: 409, skipped: eligible.skip });
       }
 
+      await lockDeliveryAssignments(client, req.orgId, pendingOrders);
+      await rejectOtherDeliveryVisits(client, req.orgId, pendingOrders, route.id);
+      const expanded = await includeCustomerOrders(client, req.orgId, pendingOrders);
+      if (expanded.length > pendingOrders.length) {
+        const present = new Set(pendingOrders.map(orderKey));
+        const extra = expanded.filter(order => !present.has(orderKey(order)));
+        const allOrders = [...jsonList(route.orders), ...extra];
+        const stops = filterStops(routeStops(route), allOrders);
+        await reserveOrdersForRoute(client, req.orgId, extra, route.id, route.driver_user_id);
+        await client.query(`UPDATE delivery_routes SET orders = $3, optimized_route = $4, load_checklist = '{}'::jsonb
+          WHERE id = $1 AND organization_id = $2`, [route.id, req.orgId, JSON.stringify(allOrders), JSON.stringify(stops)]);
+        await client.query('COMMIT');
+        return res.status(409).json({ success: false, refreshRoute: true, error: 'Se agregaron pedidos nuevos a paradas existentes. Actualiza la ruta y revisa la carga antes de salir.' });
+      }
       const checklist = route.load_checklist && typeof route.load_checklist === 'object' ? route.load_checklist : {};
       const missingItems = buildLoadManifest(route).filter(item => checklist[item.name] !== true);
       if (missingItems.length) {
@@ -2340,7 +2450,8 @@ function filterStops(stops, keepOrders) {
         durationText: stop.durationText || fresh.durationText || '',
       };
     });
-  return prioritizeOrders(filtered).map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
+  const sorted = prioritizeOrders([...filtered, ...keepOrders.filter(order => !seen.has(orderKey(order)))]);
+  return groupDeliveryOrders(sorted).flatMap((visit, index) => visit.map(stop => ({ ...stop, stopNumber: index + 1 })));
 }
 
 /**
@@ -2381,6 +2492,7 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
   try {
     client = await pool.connect();
     await client.query('BEGIN');
+    if (send) await lockDeliveryAssignments(client, req.orgId, orders);
     const driver = await resolveDriver(client, req.orgId, { driverUserId, driverName, driverPhone });
 
     // Al ENVIAR, sacar los pedidos que ya no corresponde repartir (entregados,
@@ -2389,7 +2501,8 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
     let skipped = [];
     if (send) {
       const part = await partitionDispatchable(client, req.orgId, orders);
-      finalOrders = part.keep;
+      finalOrders = await includeCustomerOrders(client, req.orgId, part.keep);
+      await rejectOtherDeliveryVisits(client, req.orgId, finalOrders);
       skipped = part.skip;
       if (finalOrders.length === 0 && !cashCollectionIds.length)
         throw Object.assign(new Error('No hay pedidos para despachar hoy: ya fueron entregados, cancelados o están programados para otro día.'), { status: 400, skipped });
@@ -2423,7 +2536,7 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
     if (skipped.length) console.log(`[Delivery/routes POST] ⏭️ ${skipped.length} pedido(s) ya entregados omitidos al enviar`);
     if (send) notifyAssignedDriver(req.orgId, route, cashCollectionIds.length
       ? `${routeName} · ${finalOrders.length} entregas y ${cashCollectionIds.length} cobros` : null);
-    res.json({ success: true, route, skipped });
+    res.json({ success: true, route, skipped, visitCount: groupDeliveryOrders(finalOrders).length });
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     console.error('[Delivery/routes POST]', err.message);
@@ -2556,7 +2669,10 @@ router.patch('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordin
       );
       if (cur) {
         const curOrders = Array.isArray(cur.orders) ? cur.orders : JSON.parse(cur.orders || '[]');
+        await lockDeliveryAssignments(client, req.orgId, curOrders);
         const part = await partitionDispatchable(client, req.orgId, curOrders);
+        part.keep = await includeCustomerOrders(client, req.orgId, part.keep);
+        await rejectOtherDeliveryVisits(client, req.orgId, part.keep, Number(id));
         skipped = part.skip;
         if (part.keep.length === 0)
           throw Object.assign(new Error('No hay pedidos para despachar hoy: ya fueron entregados, cancelados o están programados para otro día.'), { status: 400, skipped });
@@ -2761,18 +2877,26 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
       return res.json({ success: true, added: 0, route });
     }
 
+    await lockDeliveryAssignments(client, req.orgId, toAdd);
     const eligible = await partitionDispatchable(client, req.orgId, toAdd);
     if (eligible.skip.length) {
       throw Object.assign(new Error('Hay pedidos que no se pueden despachar hoy. Actualiza la lista de pedidos.'), { status: 400, skipped: eligible.skip });
     }
 
-    const hydratedToAdd = eligible.keep;
+    const currentPending = cur.filter(order => !RESOLVED_STOP_STATUSES.includes(route.stop_statuses?.[orderKey(order)]));
+    const hydratedToAdd = await includeCustomerOrders(client, req.orgId, eligible.keep, currentPending);
+    await rejectOtherDeliveryVisits(client, req.orgId, hydratedToAdd, route.id);
+    const served = new Set(cur.filter(order => RESOLVED_STOP_STATUSES.includes(route.stop_statuses?.[orderKey(order)]))
+      .map(customerKey).filter(Boolean));
+    if (hydratedToAdd.some(order => served.has(customerKey(order)))) {
+      throw Object.assign(new Error('Ese cliente ya fue atendido en esta ruta. Coordina el siguiente despacho para otro día.'), { status: 409 });
+    }
     const routeStarted = route.status === 'in_progress';
     const newOrders = routeStarted ? [...cur, ...hydratedToAdd] : prioritizeOrders([...cur, ...hydratedToAdd]);
     const baseStops = curStops.length ? curStops : cur.map((o, i) => ({ ...o, stopNumber: i + 1 }));
     const orderedStops = routeStarted ? [...baseStops, ...hydratedToAdd] : prioritizeOrders([...baseStops, ...hydratedToAdd]);
-    const newStops = orderedStops
-      .map((order, index) => ({ ...order, stopNumber: index + 1 }));
+    const newStops = groupDeliveryOrders(orderedStops).flatMap((visit, index) =>
+      visit.map(order => ({ ...order, stopNumber: index + 1 })));
     const nextChecklist = routeStarted
       ? { __invalidated: true, __invalidatedAt: new Date().toISOString() }
       : {};
@@ -2797,7 +2921,7 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
       const suffix = routeStarted ? '. El checklist de carga quedó desactivado' : '';
       notifyAssignedDriver(req.orgId, updated, `${updated.name || 'Tu ruta'} fue actualizada con ${toAdd.length} parada${toAdd.length === 1 ? '' : 's'} nueva${toAdd.length === 1 ? '' : 's'}${suffix}`);
     }
-    res.json({ success: true, added: toAdd.length, checklistInvalidated: routeStarted, route: updated });
+    res.json({ success: true, added: hydratedToAdd.length, checklistInvalidated: routeStarted, route: updated });
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     console.error('[Delivery/routes ADD]', err.message);
@@ -3404,244 +3528,300 @@ async function applyStopUpdate(req, res, id, stopKey) {
         autoCharge: null,
       });
     }
-    if (!['bot', 'shopify'].includes(kind)) throw Object.assign(new Error('Pedido inválido'), { status: 400 });
-    const table = kind === 'bot' ? 'orders' : 'shopify_orders';
-    const column = kind === 'bot' ? 'id' : 'shopify_order_id';
-    const order = await pool.query('SELECT * FROM ' + table + ' WHERE ' + column + ' = $1 AND organization_id = $2 FOR UPDATE', [kind === 'bot' ? Number(orderKey) : orderKey, req.orgId]);
-    if (!order.rows.length) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
-    const orderRow = order.rows[0];
     const isDelivery = status === 'entregado' || status === 'partial';
-    if (isDelivery && ['entregado', 'partial'].includes(owned.stop_statuses?.[stopKey])) {
-      throw Object.assign(new Error('Esta entrega ya está registrada. Actualiza la ruta.'), { status: 409 });
+    const requestedKeys = req.body.visitOrderKeys;
+    let visitMembers = [currentStop];
+    if (requestedKeys !== undefined) {
+      if (!Array.isArray(requestedKeys) || !requestedKeys.length || requestedKeys.length > 500
+        || requestedKeys.some(key => typeof key !== 'string') || status === 'partial' || cleanExtras.length) {
+        throw Object.assign(new Error('La visita completa no admite edición de productos ni entrega parcial. Abre el pedido correspondiente.'), { status: 400 });
+      }
+      visitMembers = groupDeliveryOrders(members).find(group => group.some(order => stopKeyFor(order) === stopKey))
+        .filter(order => !RESOLVED_STOP_STATUSES.includes(owned.stop_statuses?.[stopKeyFor(order)]));
+      const expected = new Set(requestedKeys);
+      if (visitMembers.length !== expected.size || requestedKeys.length !== expected.size
+        || !visitMembers.every(order => expected.has(stopKeyFor(order)))) {
+        throw Object.assign(new Error('Los pedidos de esta parada cambiaron. Actualiza la ruta antes de confirmar.'), { status: 409 });
+      }
     }
-    const prepaid = isDelivery && orderIsPaid(kind, orderRow);
-    if (prepaid && cleanExtras.some(item => item.price > 0)) {
-      throw Object.assign(new Error('Este pedido ya fue pagado. Registra la venta adicional en otro pedido.'), { status: 409 });
+
+    const pending = [];
+    const grouped = requestedKeys !== undefined;
+    const visitKey = grouped ? stopKey : null;
+    for (const member of [...visitMembers].sort((a, b) => stopKeyFor(a).localeCompare(stopKeyFor(b)))) {
+      const key = stopKeyFor(member);
+      const [kind, orderId] = splitStopKey(key);
+      if (!['bot', 'shopify'].includes(kind)) throw Object.assign(new Error('Pedido inválido'), { status: 400 });
+      if (isDelivery && ['entregado', 'partial'].includes(owned.stop_statuses?.[key])) {
+        throw Object.assign(new Error('Esta entrega ya está registrada. Actualiza la ruta.'), { status: 409 });
+      }
+      const table = kind === 'bot' ? 'orders' : 'shopify_orders';
+      const column = kind === 'bot' ? 'id' : 'shopify_order_id';
+      const { rows: [orderRow] } = await pool.query('SELECT * FROM ' + table + ' WHERE ' + column + ' = $1 AND organization_id = $2 FOR UPDATE',
+        [kind === 'bot' ? Number(orderId) : orderId, req.orgId]);
+      if (!orderRow) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
+      const prepaid = isDelivery && orderIsPaid(kind, orderRow);
+      const priorInstallments = grouped && isDelivery && !prepaid
+        ? await installmentTotal(pool, req.orgId, kind, orderId) : 0;
+      const balance = deliveryBalance(orderRow.total_price, prepaid, priorInstallments);
+      pending.push({ key, member, kind, orderId, orderRow, prepaid, priorInstallments, balance });
     }
-    if (isDelivery && req.body.expectPrepaid === true && !prepaid) {
+    const due = pending.reduce((sum, order) => sum + order.balance, 0);
+    if (isDelivery && (grouped ? req.body.expectedDue !== due : req.body.expectPrepaid === true && !pending[0].prepaid)) {
       throw Object.assign(new Error('El estado del pago cambió. Actualiza la parada para ver el saldo.'), { status: 409 });
     }
-    const paymentMethod = prepaid ? null : requestedPayment;
-    let partial = null;
-    let remainderOrderId = null;
-    if (status === 'partial') {
-      partial = splitPartialItems(parseStoredItems(orderRow.items), deliveredQuantities, orderRow.total_price);
-      const deliveryFee = kind === 'bot' ? orderDeliveryFee(orderRow.shipping_address) : 0;
-      if (deliveryFee) {
-        const deliveredRatio = partial.deliveredTotal / Number(orderRow.total_price);
-        partial.deliveredDeliveryFee = Math.round(deliveryFee * deliveredRatio);
-        partial.pendingDeliveryFee = deliveryFee - partial.deliveredDeliveryFee;
+    const groupPayment = grouped && isDelivery && due > 0
+      ? paymentBreakdown(requestedPayment, due, paymentCashAmount, paymentTransferAmount) : null;
+    let cashRemaining = groupPayment?.cash || 0;
+    const outcomes = [];
+
+    async function applyOrder({ key: stopKey, member: currentStop, kind, orderId: orderKey, orderRow, prepaid, priorInstallments, balance }) {
+      if (prepaid && cleanExtras.some(item => item.price > 0)) {
+        throw Object.assign(new Error('Este pedido ya fue pagado. Registra la venta adicional en otro pedido.'), { status: 409 });
       }
-      remainderOrderId = await createPartialRemainder(pool, {
-        orgId: req.orgId, routeId: id, stopKey, source: kind, sourceId: orderKey,
-        order: orderRow, split: partial, deliverDate,
-      });
-      const deliveredJson = JSON.stringify(partial.deliveredItems);
-      if (kind === 'shopify') {
+      let paymentMethod = prepaid ? null : requestedPayment;
+      let allocatedPayment = null;
+      if (groupPayment) {
+        const cash = Math.min(balance, cashRemaining);
+        cashRemaining -= cash;
+        const transfer = groupPayment.transfer ? balance - cash : 0;
+        allocatedPayment = { cash, transfer };
+        paymentMethod = cash && transfer ? 'mixto' : cash ? 'efectivo' : transfer ? 'transferencia' : null;
+      } else if (grouped) {
+        paymentMethod = null;
+      }
+      let partial = null;
+      let remainderOrderId = null;
+      if (status === 'partial') {
+        partial = splitPartialItems(parseStoredItems(orderRow.items), deliveredQuantities, orderRow.total_price);
+        const deliveryFee = kind === 'bot' ? orderDeliveryFee(orderRow.shipping_address) : 0;
+        if (deliveryFee) {
+          const deliveredRatio = partial.deliveredTotal / Number(orderRow.total_price);
+          partial.deliveredDeliveryFee = Math.round(deliveryFee * deliveredRatio);
+          partial.pendingDeliveryFee = deliveryFee - partial.deliveredDeliveryFee;
+        }
+        remainderOrderId = await createPartialRemainder(pool, {
+          orgId: req.orgId, routeId: id, stopKey, source: kind, sourceId: orderKey,
+          order: orderRow, split: partial, deliverDate,
+        });
+        const deliveredJson = JSON.stringify(partial.deliveredItems);
+        if (kind === 'shopify') {
+          await pool.query(
+            `UPDATE shopify_orders
+                SET items = $1::jsonb, total_price = $2, delivery_modified = TRUE, updated_at = NOW()
+              WHERE shopify_order_id = $3 AND organization_id = $4`,
+            [deliveredJson, partial.deliveredTotal, String(orderKey), req.orgId]
+          );
+        } else {
+          await pool.query(
+            `UPDATE orders
+                SET items = $1, total_price = $2, delivery_modified = TRUE, updated_at = NOW(),
+                    shipping_address = COALESCE($5, shipping_address)
+              WHERE id = $3 AND organization_id = $4`,
+            [deliveredJson, String(partial.deliveredTotal), Number(orderKey), req.orgId,
+              deliveryFee ? JSON.stringify(withOrderDeliveryFee(orderRow.shipping_address, partial.deliveredDeliveryFee, partial.deliveredTotal)) : null]
+          );
+        }
+      }
+      const operationalStop = {
+        ...currentStop,
+        phone: currentStop.phone || orderRow.customer_phone || null,
+        customerName: currentStop.customerName || orderRow.customer_name || 'Cliente',
+        orderName: kind === 'bot'
+          ? crmOrderLabel(orderKey)
+          : (normalizeOrderLabel(currentStop.orderName, currentStop.source, currentStop.id) || String(orderKey)),
+      };
+      const deliveryTotal = Math.round((partial ? partial.deliveredTotal : (Number(orderRow.total_price) || 0)) + cleanExtras.reduce((sum, e) => sum + e.price * e.quantity, 0));
+      const breakdown = allocatedPayment || (isDelivery
+        ? paymentBreakdown(paymentMethod, deliveryTotal, paymentCashAmount, paymentTransferAmount)
+        : { cash: 0, transfer: 0 });
+      const cashAmount = breakdown.cash || 0;
+      const transferAmount = breakdown.transfer || 0;
+      // Actualizar stop_statuses (y el medio de pago, si se entregó) en la ruta
+      const paymentJson = isDelivery && (prepaid || paymentMethod)
+        ? JSON.stringify({ [stopKey]: prepaid ? 'prepaid' : paymentMethod })
+        : '{}';
+      const paymentAmountsJson = isDelivery && (prepaid || paymentMethod || visitKey)
+        ? JSON.stringify({ [stopKey]: { cash: cashAmount, transfer: transferAmount, ...(visitKey ? { visitKey } : {}) } })
+        : '{}';
+      // Nota del repartidor por parada (se guarda si viene; si va vacía no borra la anterior)
+      const noteJson = cleanNote ? JSON.stringify({ [stopKey]: cleanNote }) : '{}';
+      // Venta extra por parada (solo se escribe si viene alguna)
+      const extrasJson = cleanExtras.length ? JSON.stringify({ [stopKey]: cleanExtras }) : '{}';
+      const partialJson = partial ? JSON.stringify({
+        [stopKey]: {
+          orderedItems: partial.orderedItems,
+          deliveredItems: partial.deliveredItems,
+          pendingItems: partial.pendingItems,
+          deliveredTotal: partial.deliveredTotal,
+          pendingTotal: partial.pendingTotal,
+          deliveryDate: deliverDate,
+          remainder: { source: 'bot', id: remainderOrderId, orderName: crmOrderLabel(remainderOrderId) },
+        },
+      }) : '{}';
+      const { rows: [route] } = await pool.query(
+        `UPDATE delivery_routes
+            SET stop_statuses = stop_statuses || jsonb_build_object($1::text, $2::text),
+                stop_payments = COALESCE(stop_payments, '{}'::jsonb) || $6::jsonb,
+                stop_notes    = COALESCE(stop_notes, '{}'::jsonb) || $7::jsonb,
+                stop_extras   = COALESCE(stop_extras, '{}'::jsonb) || $8::jsonb,
+                stop_payment_amounts = COALESCE(stop_payment_amounts, '{}'::jsonb) || $9::jsonb,
+                stop_partial_deliveries = COALESCE(stop_partial_deliveries, '{}'::jsonb) || $10::jsonb,
+                stop_times    = COALESCE(stop_times, '{}'::jsonb) || jsonb_build_object($1::text, to_jsonb(NOW()))
+          WHERE id = $3 AND organization_id = $4
+            AND ($5::int IS NULL OR driver_user_id = $5 OR driver_user_id IS NULL)
+          RETURNING stop_statuses, stop_payments, stop_payment_amounts, stop_notes, stop_extras, stop_partial_deliveries, orders`,
+        [stopKey, status, parseInt(id), req.orgId, driverScope, paymentJson, noteJson, extrasJson, paymentAmountsJson, partialJson]
+      );
+      if (!route) throw new Error('Ruta no encontrada');
+
+      // Actualizar el estado real del pedido en la tabla correspondiente.
+      // cancelled es una cancelación definitiva. postponed vuelve a por despachar.
+      // not_delivered conserva el pedido, pero lo saca de "en camino" y deja una
+      // incidencia visible para que el equipo pueda avisar y reprogramar.
+      const [source, orderId] = splitStopKey(stopKey);
+      const newOrderStatus = ['entregado', 'partial'].includes(status) ? 'entregado'
+                           : status === 'cancelled'  ? 'cancelled'
+                           : status === 'postponed'  ? 'por_despachar'
+                           : status === 'not_delivered' ? 'no_entregado'
+                           : 'en_camino';
+      const attemptStatus = status === 'cancelled' ? 'cancelado_definitivo'
+                          : status === 'postponed' ? 'reprogramado'
+                          : status === 'not_delivered' ? 'no_entregado'
+                          : null;
+      const savePayment = isDelivery && !!paymentMethod;
+      const wasDelivered = isDelivery;   // señal de entrega, independiente del pago
+      // Pago en efectivo al entregar = el pedido queda pagado de inmediato.
+      // (Transferencia queda "por cobrar" hasta que llegue el comprobante.)
+      const paidByCash = isDelivery && paymentMethod === 'efectivo';
+      const orderDeliverDate = status === 'postponed' ? deliverDate : null;
+
+      if (source === 'shopify') {
+        // Shopify marca "pagado" con financial_status = 'paid'.
         await pool.query(
           `UPDATE shopify_orders
-              SET items = $1::jsonb, total_price = $2, delivery_modified = TRUE, updated_at = NOW()
-            WHERE shopify_order_id = $3 AND organization_id = $4`,
-          [deliveredJson, partial.deliveredTotal, String(orderKey), req.orgId]
+              SET crm_status = $1,
+                  payment_method    = CASE WHEN $4::boolean THEN $5 ELSE payment_method END,
+                  payment_cash_amount = CASE WHEN $4::boolean THEN $12 ELSE payment_cash_amount END,
+                  payment_transfer_amount = CASE WHEN $4::boolean THEN $13 ELSE payment_transfer_amount END,
+                  payment_marked_at = CASE WHEN $4::boolean THEN NOW() ELSE payment_marked_at END,
+                  financial_status  = CASE WHEN $6::boolean THEN 'paid' ELSE financial_status END,
+                  delivered_at      = CASE WHEN $9::boolean THEN COALESCE(delivered_at, NOW()) ELSE delivered_at END,
+                  last_attempt_at     = CASE WHEN $10::text IS NOT NULL THEN NOW() ELSE last_attempt_at END,
+                  last_attempt_status = CASE WHEN $10::text IS NOT NULL THEN $10 ELSE last_attempt_status END,
+                  delivery_date     = CASE WHEN $7::date IS NOT NULL THEN $7::date ELSE delivery_date END,
+                  delivery_note     = CASE WHEN $7::date IS NOT NULL THEN $8
+                                           WHEN $10::text IN ('cancelado_definitivo','no_entregado') AND $11::text <> '' THEN $11
+                                           ELSE delivery_note END
+            WHERE shopify_order_id = $2 AND organization_id = $3`,
+          [newOrderStatus, orderId, req.orgId, savePayment, paymentMethod || null, paidByCash, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, paymentMethod === 'mixto' ? transferAmount + priorInstallments : transferAmount]
         );
-      } else {
+      } else if (source === 'bot') {
+        // Pedidos del bot marcan "pagado" con status = 'paid' (igual que al
+        // verificar un comprobante de transferencia). El pago manda sobre la
+        // entrega: si ya estaba pagado (transferencia verificada antes), entregarlo
+        // NO lo baja a 'entregado'. Efectivo al entregar = queda 'paid'.
         await pool.query(
           `UPDATE orders
-              SET items = $1, total_price = $2, delivery_modified = TRUE, updated_at = NOW(),
-                  shipping_address = COALESCE($5, shipping_address)
-            WHERE id = $3 AND organization_id = $4`,
-          [deliveredJson, String(partial.deliveredTotal), Number(orderKey), req.orgId,
-            deliveryFee ? JSON.stringify(withOrderDeliveryFee(orderRow.shipping_address, partial.deliveredDeliveryFee, partial.deliveredTotal)) : null]
+              SET status = CASE
+                             WHEN status = 'paid' AND $1 = 'entregado' THEN 'paid'
+                             WHEN $6::boolean THEN 'paid'
+                             ELSE $1
+                           END,
+                  updated_at = NOW(),
+                  delivered_at      = CASE WHEN $9::boolean THEN COALESCE(delivered_at, NOW()) ELSE delivered_at END,
+                  last_attempt_at     = CASE WHEN $10::text IS NOT NULL THEN NOW() ELSE last_attempt_at END,
+                  last_attempt_status = CASE WHEN $10::text IS NOT NULL THEN $10 ELSE last_attempt_status END,
+                  payment_method    = CASE WHEN $4::boolean THEN $5 ELSE payment_method END,
+                  payment_cash_amount = CASE WHEN $4::boolean THEN $12 ELSE payment_cash_amount END,
+                  payment_transfer_amount = CASE WHEN $4::boolean THEN $13 ELSE payment_transfer_amount END,
+                  payment_marked_at = CASE WHEN $4::boolean THEN NOW() ELSE payment_marked_at END,
+                  delivery_date     = CASE WHEN $7::date IS NOT NULL THEN $7::date ELSE delivery_date END,
+                  delivery_note     = CASE WHEN $7::date IS NOT NULL THEN $8
+                                           WHEN $10::text IN ('cancelado_definitivo','no_entregado') AND $11::text <> '' THEN $11
+                                           ELSE delivery_note END
+            WHERE id = $2 AND organization_id = $3`,
+          [newOrderStatus, parseInt(orderId), req.orgId, savePayment, paymentMethod || null, paidByCash, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, paymentMethod === 'mixto' ? transferAmount + priorInstallments : transferAmount]
         );
       }
-    }
-    const operationalStop = {
-      ...currentStop,
-      phone: currentStop.phone || orderRow.customer_phone || null,
-      customerName: currentStop.customerName || orderRow.customer_name || 'Cliente',
-      orderName: kind === 'bot'
-        ? crmOrderLabel(orderKey)
-        : (normalizeOrderLabel(currentStop.orderName, currentStop.source, currentStop.id) || String(orderKey)),
-    };
-    const deliveryTotal = Math.round((partial ? partial.deliveredTotal : (Number(orderRow.total_price) || 0)) + cleanExtras.reduce((sum, e) => sum + e.price * e.quantity, 0));
-    const breakdown = isDelivery
-      ? paymentBreakdown(paymentMethod, deliveryTotal, paymentCashAmount, paymentTransferAmount)
-      : { cash: 0, transfer: 0 };
-    const cashAmount = breakdown.cash || 0;
-    const transferAmount = breakdown.transfer || 0;
-    // Actualizar stop_statuses (y el medio de pago, si se entregó) en la ruta
-    const paymentJson = isDelivery && (prepaid || paymentMethod)
-      ? JSON.stringify({ [stopKey]: prepaid ? 'prepaid' : paymentMethod })
-      : '{}';
-    const paymentAmountsJson = isDelivery && (prepaid || paymentMethod)
-      ? JSON.stringify({ [stopKey]: { cash: cashAmount, transfer: transferAmount } })
-      : '{}';
-    // Nota del repartidor por parada (se guarda si viene; si va vacía no borra la anterior)
-    const noteJson = cleanNote ? JSON.stringify({ [stopKey]: cleanNote }) : '{}';
-    // Venta extra por parada (solo se escribe si viene alguna)
-    const extrasJson = cleanExtras.length ? JSON.stringify({ [stopKey]: cleanExtras }) : '{}';
-    const partialJson = partial ? JSON.stringify({
-      [stopKey]: {
-        orderedItems: partial.orderedItems,
-        deliveredItems: partial.deliveredItems,
-        pendingItems: partial.pendingItems,
-        deliveredTotal: partial.deliveredTotal,
-        pendingTotal: partial.pendingTotal,
-        deliveryDate: deliverDate,
-        remainder: { source: 'bot', id: remainderOrderId, orderName: crmOrderLabel(remainderOrderId) },
-      },
-    }) : '{}';
-    const { rows: [route] } = await pool.query(
-      `UPDATE delivery_routes
-          SET stop_statuses = stop_statuses || jsonb_build_object($1::text, $2::text),
-              stop_payments = COALESCE(stop_payments, '{}'::jsonb) || $6::jsonb,
-              stop_notes    = COALESCE(stop_notes, '{}'::jsonb) || $7::jsonb,
-              stop_extras   = COALESCE(stop_extras, '{}'::jsonb) || $8::jsonb,
-              stop_payment_amounts = COALESCE(stop_payment_amounts, '{}'::jsonb) || $9::jsonb,
-              stop_partial_deliveries = COALESCE(stop_partial_deliveries, '{}'::jsonb) || $10::jsonb,
-              stop_times    = COALESCE(stop_times, '{}'::jsonb) || jsonb_build_object($1::text, to_jsonb(NOW()))
-        WHERE id = $3 AND organization_id = $4
-          AND ($5::int IS NULL OR driver_user_id = $5 OR driver_user_id IS NULL)
-        RETURNING stop_statuses, stop_payments, stop_payment_amounts, stop_notes, stop_extras, stop_partial_deliveries, orders`,
-      [stopKey, status, parseInt(id), req.orgId, driverScope, paymentJson, noteJson, extrasJson, paymentAmountsJson, partialJson]
-    );
-    if (!route) throw new Error('Ruta no encontrada');
 
-    // Actualizar el estado real del pedido en la tabla correspondiente.
-    // cancelled es una cancelación definitiva. postponed vuelve a por despachar.
-    // not_delivered conserva el pedido, pero lo saca de "en camino" y deja una
-    // incidencia visible para que el equipo pueda avisar y reprogramar.
-    const [source, orderId] = splitStopKey(stopKey);
-    const newOrderStatus = ['entregado', 'partial'].includes(status) ? 'entregado'
-                         : status === 'cancelled'  ? 'cancelled'
-                         : status === 'postponed'  ? 'por_despachar'
-                         : status === 'not_delivered' ? 'no_entregado'
-                         : 'en_camino';
-    const attemptStatus = status === 'cancelled' ? 'cancelado_definitivo'
-                        : status === 'postponed' ? 'reprogramado'
-                        : status === 'not_delivered' ? 'no_entregado'
-                        : null;
-    const savePayment = isDelivery && !!paymentMethod;
-    const wasDelivered = isDelivery;   // señal de entrega, independiente del pago
-    // Pago en efectivo al entregar = el pedido queda pagado de inmediato.
-    // (Transferencia queda "por cobrar" hasta que llegue el comprobante.)
-    const paidByCash = isDelivery && paymentMethod === 'efectivo';
-    const orderDeliverDate = status === 'postponed' ? deliverDate : null;
+      if (wasDelivered) await saveMissingCustomerLocation(pool, req.orgId, source, orderRow);
 
-    if (source === 'shopify') {
-      // Shopify marca "pagado" con financial_status = 'paid'.
-      await pool.query(
-        `UPDATE shopify_orders
-            SET crm_status = $1,
-                payment_method    = CASE WHEN $4::boolean THEN $5 ELSE payment_method END,
-                payment_cash_amount = CASE WHEN $4::boolean THEN $12 ELSE payment_cash_amount END,
-                payment_transfer_amount = CASE WHEN $4::boolean THEN $13 ELSE payment_transfer_amount END,
-                payment_marked_at = CASE WHEN $4::boolean THEN NOW() ELSE payment_marked_at END,
-                financial_status  = CASE WHEN $6::boolean THEN 'paid' ELSE financial_status END,
-                delivered_at      = CASE WHEN $9::boolean THEN COALESCE(delivered_at, NOW()) ELSE delivered_at END,
-                last_attempt_at     = CASE WHEN $10::text IS NOT NULL THEN NOW() ELSE last_attempt_at END,
-                last_attempt_status = CASE WHEN $10::text IS NOT NULL THEN $10 ELSE last_attempt_status END,
-                delivery_date     = CASE WHEN $7::date IS NOT NULL THEN $7::date ELSE delivery_date END,
-                delivery_note     = CASE WHEN $7::date IS NOT NULL THEN $8
-                                         WHEN $10::text IN ('cancelado_definitivo','no_entregado') AND $11::text <> '' THEN $11
-                                         ELSE delivery_note END
-          WHERE shopify_order_id = $2 AND organization_id = $3`,
-        [newOrderStatus, orderId, req.orgId, savePayment, paymentMethod || null, paidByCash, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, transferAmount]
-      );
-    } else if (source === 'bot') {
-      // Pedidos del bot marcan "pagado" con status = 'paid' (igual que al
-      // verificar un comprobante de transferencia). El pago manda sobre la
-      // entrega: si ya estaba pagado (transferencia verificada antes), entregarlo
-      // NO lo baja a 'entregado'. Efectivo al entregar = queda 'paid'.
-      await pool.query(
-        `UPDATE orders
-            SET status = CASE
-                           WHEN status = 'paid' AND $1 = 'entregado' THEN 'paid'
-                           WHEN $6::boolean THEN 'paid'
-                           ELSE $1
-                         END,
-                updated_at = NOW(),
-                delivered_at      = CASE WHEN $9::boolean THEN COALESCE(delivered_at, NOW()) ELSE delivered_at END,
-                last_attempt_at     = CASE WHEN $10::text IS NOT NULL THEN NOW() ELSE last_attempt_at END,
-                last_attempt_status = CASE WHEN $10::text IS NOT NULL THEN $10 ELSE last_attempt_status END,
-                payment_method    = CASE WHEN $4::boolean THEN $5 ELSE payment_method END,
-                payment_cash_amount = CASE WHEN $4::boolean THEN $12 ELSE payment_cash_amount END,
-                payment_transfer_amount = CASE WHEN $4::boolean THEN $13 ELSE payment_transfer_amount END,
-                payment_marked_at = CASE WHEN $4::boolean THEN NOW() ELSE payment_marked_at END,
-                delivery_date     = CASE WHEN $7::date IS NOT NULL THEN $7::date ELSE delivery_date END,
-                delivery_note     = CASE WHEN $7::date IS NOT NULL THEN $8
-                                         WHEN $10::text IN ('cancelado_definitivo','no_entregado') AND $11::text <> '' THEN $11
-                                         ELSE delivery_note END
-          WHERE id = $2 AND organization_id = $3`,
-        [newOrderStatus, parseInt(orderId), req.orgId, savePayment, paymentMethod || null, paidByCash, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, transferAmount]
-      );
-    }
+      const deliveryState = status === 'entregado' ? 'completed'
+        : ['partial', 'postponed'].includes(status) ? 'rescheduled'
+        : ['cancelled', 'not_delivered'].includes(status) ? 'resolution_needed'
+        : 'in_transit';
+      await setConversationDeliveryState(pool, req.orgId, operationalStop, id, deliveryState);
 
-    if (wasDelivered) await saveMissingCustomerLocation(pool, req.orgId, source, orderRow);
-
-    const deliveryState = status === 'entregado' ? 'completed'
-      : ['partial', 'postponed'].includes(status) ? 'rescheduled'
-      : ['cancelled', 'not_delivered'].includes(status) ? 'resolution_needed'
-      : 'in_transit';
-    await setConversationDeliveryState(pool, req.orgId, operationalStop, id, deliveryState);
-
-    // ── Venta extra: sumar a la orden y marcarla como modificada en reparto ──
-    if (isDelivery && cleanExtras.length) {
-      await applyExtraToOrder(pool, source, orderId, req.orgId, cleanExtras);
-    }
-
-    // ── Cerrar el pedido agendado al entregar ─────────────────────────────
-    // Si la conversación quedó en estado 'scheduled', el bot le sigue diciendo
-    // al cliente que su pedido "está apartado" para una fecha que ya pasó.
-    // La entrega o cancelación definitiva son el momento en que eso deja de ser cierto.
-    if (status === 'entregado' || status === 'cancelled') {
-      try {
-        let convId = null;
-        if (source === 'bot') {
-          const { rows } = await pool.query(
-            `SELECT conversation_id FROM orders WHERE id = $1 AND organization_id = $2`,
-            [parseInt(orderId), req.orgId]
-          );
-          convId = rows[0]?.conversation_id || null;
-        } else {
-          // Shopify no guarda conversation_id: se cruza por teléfono normalizado
-          // (conversations.phone_number ya viene sin '+' ni separadores).
-          const { rows } = await pool.query(
-            `SELECT c.id
-               FROM shopify_orders s
-               JOIN conversations c
-                 ON c.organization_id = s.organization_id
-                AND c.phone_number = regexp_replace(COALESCE(s.customer_phone, ''), '[^0-9]', '', 'g')
-              WHERE s.shopify_order_id = $1 AND s.organization_id = $2
-              LIMIT 1`,
-            [orderId, req.orgId]
-          );
-          convId = rows[0]?.id || null;
-        }
-
-        if (convId) {
-          const scheduledStatus = status === 'cancelled' ? 'cancelled' : 'sent';
-          const { rowCount } = await pool.query(
-            `UPDATE scheduled_orders
-                SET status = $2,
-                    sent_at = CASE WHEN $2 = 'sent' THEN COALESCE(sent_at, NOW()) ELSE sent_at END
-              WHERE conversation_id = $1 AND status = 'pending'`,
-            [convId, scheduledStatus]
-          );
-          const { rowCount: stateReset } = await pool.query(
-            `UPDATE conversations
-                SET pipeline_state = 'exploring', updated_at = NOW()
-              WHERE id = $1 AND pipeline_state = 'scheduled'`,
-            [convId]
-          );
-          if (rowCount || stateReset) {
-            console.log(`[Delivery/stop] 📅 ${status === 'cancelled' ? 'Cancelación' : 'Entrega'} cierra agendado en conv ${convId} (${rowCount} agendado${rowCount === 1 ? '' : 's'}, estado ${stateReset ? 'reseteado' : 'sin cambio'})`);
-          }
-        }
-      } catch (err) {
-        throw err;
+      // ── Venta extra: sumar a la orden y marcarla como modificada en reparto ──
+      if (isDelivery && cleanExtras.length) {
+        await applyExtraToOrder(pool, source, orderId, req.orgId, cleanExtras);
       }
+
+      // ── Cerrar el pedido agendado al entregar ─────────────────────────────
+      // Si la conversación quedó en estado 'scheduled', el bot le sigue diciendo
+      // al cliente que su pedido "está apartado" para una fecha que ya pasó.
+      // La entrega o cancelación definitiva son el momento en que eso deja de ser cierto.
+      if (status === 'entregado' || status === 'cancelled') {
+        try {
+          let convId = null;
+          if (source === 'bot') {
+            const { rows } = await pool.query(
+              `SELECT conversation_id FROM orders WHERE id = $1 AND organization_id = $2`,
+              [parseInt(orderId), req.orgId]
+            );
+            convId = rows[0]?.conversation_id || null;
+          } else {
+            // Shopify no guarda conversation_id: se cruza por teléfono normalizado
+            // (conversations.phone_number ya viene sin '+' ni separadores).
+            const { rows } = await pool.query(
+              `SELECT c.id
+                 FROM shopify_orders s
+                 JOIN conversations c
+                   ON c.organization_id = s.organization_id
+                  AND c.phone_number = regexp_replace(COALESCE(s.customer_phone, ''), '[^0-9]', '', 'g')
+                WHERE s.shopify_order_id = $1 AND s.organization_id = $2
+                LIMIT 1`,
+              [orderId, req.orgId]
+            );
+            convId = rows[0]?.id || null;
+          }
+
+          if (convId) {
+            const scheduledStatus = status === 'cancelled' ? 'cancelled' : 'sent';
+            const { rowCount } = await pool.query(
+              `UPDATE scheduled_orders
+                  SET status = $2,
+                      sent_at = CASE WHEN $2 = 'sent' THEN COALESCE(sent_at, NOW()) ELSE sent_at END
+                WHERE conversation_id = $1 AND status = 'pending'`,
+              [convId, scheduledStatus]
+            );
+            const { rowCount: stateReset } = await pool.query(
+              `UPDATE conversations
+                  SET pipeline_state = 'exploring', updated_at = NOW()
+                WHERE id = $1 AND pipeline_state = 'scheduled'`,
+              [convId]
+            );
+            if (rowCount || stateReset) {
+              console.log(`[Delivery/stop] 📅 ${status === 'cancelled' ? 'Cancelación' : 'Entrega'} cierra agendado en conv ${convId} (${rowCount} agendado${rowCount === 1 ? '' : 's'}, estado ${stateReset ? 'reseteado' : 'sin cambio'})`);
+            }
+          }
+        } catch (err) {
+          throw err;
+        }
+      }
+      return { route, operationalStop, source, orderId, prepaid, paymentMethod, orderRow, savePayment, partial, remainderOrderId };
     }
+
+    for (const order of pending) outcomes.push(await applyOrder(order));
+    const last = outcomes.at(-1);
+    const { route, partial, remainderOrderId } = last;
+    const lead = outcomes.find(outcome => stopKeyFor(outcome.operationalStop) === stopKey) || last;
+    const operationalStop = grouped
+      ? { ...lead.operationalStop, orderName: outcomes.map(outcome => outcome.operationalStop.orderName).join(' · ') }
+      : lead.operationalStop;
+    const { source, orderId, orderRow, paymentMethod } = lead;
+    const prepaid = outcomes.every(outcome => outcome.prepaid);
 
     // Si todos los pedidos están procesados → completar la ruta
     const orders     = Array.isArray(route.orders) ? route.orders : JSON.parse(route.orders || '[]');
@@ -3671,7 +3851,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
           queueRef => recovery
             ? deliveryNotifications.sendDeliveryOutcomeRecovery(req.orgId, { ...operationalStop, queueRef }, { status, note: cleanNote, deliveryDate: deliverDate })
             : orderNotices.send(req.orgId, operationalStop, {
-                kind: status, queueRef, paymentMethod: prepaid ? null : paymentMethod || orderRow.payment_method,
+                kind: status, queueRef, paymentMethod: prepaid ? null : (grouped ? requestedPayment : paymentMethod || orderRow.payment_method),
                 fields: partial ? { FECHA: deliverDate.split('-').reverse().join('-') } : {},
               }),
           { status, note: cleanNote, deliveryDate: deliverDate }
@@ -3688,14 +3868,18 @@ async function applyStopUpdate(req, res, id, stopKey) {
     // tab "Por cobrar" del CRM. No bloquea la respuesta al repartidor — si el
     // envío falla, el pedido queda igual listado en el tab.
     let autoCharge = null;
-    if (savePayment && ['transferencia', 'mixto'].includes(paymentMethod)) {
+    const transferOrders = outcomes.filter(outcome => outcome.savePayment && ['transferencia', 'mixto'].includes(outcome.paymentMethod));
+    if (transferOrders.length) {
       try {
         const settings = await collection.getChargeSettings(req.orgId);
         if (settings.autoSendOnTransfer) {
-          const order = await collection.getOrderForCharge(req.orgId, source, orderId);
-          if (order) {
-            const r = await collection.sendChargeRequest(req.orgId, order, { io, automatic: true });
-            autoCharge = { attempted: true, ...r };
+          const accounts = (await Promise.all(transferOrders.map(outcome =>
+            collection.getOrderForCharge(req.orgId, outcome.source, outcome.orderId)))).filter(Boolean);
+          if (accounts.length) {
+            const result = accounts.length > 1
+              ? await collection.sendChargeGroupRequest(req.orgId, accounts, { io, automatic: true })
+              : await collection.sendChargeRequest(req.orgId, accounts[0], { io, automatic: true });
+            autoCharge = { attempted: true, ...result };
           } else {
             autoCharge = { attempted: false, reason: 'pedido_no_por_cobrar' };
           }
@@ -3989,7 +4173,7 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
           ? String(ord?.financial_status || '').toLowerCase() === 'paid'
           : ord?.status === 'paid';
         const savedAmounts = payAmounts[key] || {};
-        const paymentMethod = savedAmounts.cashPending ? null : pays[key] || ord?.payment_method || null;
+        const paymentMethod = savedAmounts.cashPending ? null : pays[key] || (savedAmounts.visitKey ? null : ord?.payment_method) || null;
         const extraList = Array.isArray(extras[key]) ? extras[key] : [];
         const partial = partials[key] && typeof partials[key] === 'object' ? partials[key] : null;
         const extraTotal = extraList.reduce((s, e) => s + (Number(e.price) || 0) * (Number(e.quantity) || 0), 0);

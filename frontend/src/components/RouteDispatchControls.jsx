@@ -11,15 +11,23 @@ export default function RouteDispatchControls({ route, loadReady, colors, onUpda
   const [payment, setPayment] = useState('');
   const [note, setNote] = useState('');
   const [notified, setNotified] = useState({});
-  const stops = Array.isArray(route.optimized_route) && route.optimized_route.length
-    ? route.optimized_route : (route.orders || []);
+  const stops = route.delivery_stops || (Array.isArray(route.optimized_route) && route.optimized_route.length
+    ? route.optimized_route : (route.orders || []));
   const finished = new Set(['entregado', 'partial', 'cancelled', 'postponed', 'not_delivered']);
 
   async function run(action) {
     if (running.current) return;
     running.current = true; setBusy(true); setError(''); setMessage('');
     try { await action(); }
-    catch (e) { setError(e.response?.data?.message || e.response?.data?.error || 'No se pudo guardar. Revisa el estado antes de reintentar.'); }
+    catch (e) {
+      if (e.response?.status === 409) {
+        try {
+          const { data } = await api.get(`/delivery/routes/${route.id}`);
+          if (data.route) onUpdated(data.route);
+          setSelected(null);
+        } catch {}
+      }
+      setError(e.response?.data?.message || e.response?.data?.error || 'No se pudo guardar. Revisa el estado antes de reintentar.'); }
     finally { running.current = false; setBusy(false); }
   }
 
@@ -41,14 +49,22 @@ export default function RouteDispatchControls({ route, loadReady, colors, onUpda
   const deliver = event => {
     event.preventDefault();
     return run(async () => {
+      const visit = stops.find(stop => `${stop.source}_${stop.id}` === selected);
       const { data } = await api.patch(`/delivery/routes/${route.id}/stops`, {
+        ...(visit?.visitOrderKeys?.length ? { visitOrderKeys: visit.visitOrderKeys, expectedDue: visit.amountDue } : {}),
         stopKey: selected, status: 'entregado', note,
         ...(stops.find(stop => `${stop.source}_${stop.id}` === selected)?.prepaid
           ? { expectPrepaid: true }
           : payment ? { paymentMethod: payment } : {}),
       });
-      onUpdated({ ...route, status: data.routeStatus, stop_statuses: data.stopStatuses,
-        stop_payments: data.stopPayments, stop_payment_amounts: data.stopPaymentAmounts });
+      const summarized = { ...route, status: data.routeStatus, stop_statuses: data.stopStatuses,
+        stop_payments: data.stopPayments, stop_payment_amounts: data.stopPaymentAmounts };
+      try {
+        const response = await api.get(`/delivery/routes/${route.id}`);
+        onUpdated(response.data.route || summarized);
+      } catch {
+        onUpdated(summarized);
+      }
       setSelected(null); setNote(''); setPayment('');
       setMessage(data.routeStatus === 'completed' ? 'Entrega registrada. Ruta completada.' : 'Entrega registrada.');
       if (data.customerFollowup?.status === 'failed') setError('La entrega quedó registrada, pero falló el mensaje de seguimiento al cliente. Revisa su chat.');
@@ -69,11 +85,16 @@ export default function RouteDispatchControls({ route, loadReady, colors, onUpda
       return <div key={key} style={{ padding: '10px 0', borderBottom: `1px solid ${colors.border}` }}>
         <div style={{ color: colors.textPrimary, fontWeight: 600 }}>{index + 1}. {stop.orderName || `#${stop.id}`} · {stop.customerName}</div>
         <p style={{ color: colors.textSecondary, fontSize: 12 }}>{[stop.fullAddress || stop.address, stop.address2, stop.addressDescription].filter(Boolean).join(' · ')}</p>
+        {stop.visitOrders && <p style={{ color: colors.textSecondary, fontSize: 12 }}>
+          {stop.visitOrderKeys.length} pedidos pendientes · Saldo ${Number(stop.amountDue || 0).toLocaleString('es-CL')}
+        </p>}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <button disabled={busy || notified[key]} onClick={() => notify(key)} style={ui.btn(colors, 'secondary')}>
             {notified[key] || 'Avisar que va en camino'}
           </button>
-          <button disabled={busy} onClick={() => { setSelected(key); setPayment(''); setNote(''); }} style={ui.btn(colors, 'primary')}>Registrar entrega</button>
+          <button disabled={busy} onClick={() => { setSelected(key); setPayment(''); setNote(''); }} style={ui.btn(colors, 'primary')}>
+            {stop.visitOrderKeys?.length > 1 ? 'Registrar entrega de todos los pedidos' : 'Registrar entrega'}
+          </button>
         </div>
         {selected === key && <form onSubmit={deliver} style={{ display: 'grid', gap: 10, marginTop: 12 }}>
           {stop.prepaid ? <strong>Ya pagado · Saldo $0</strong> : <label style={{ color: colors.textSecondary }}>Pago de esta entrega
