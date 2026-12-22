@@ -187,17 +187,44 @@ test('cancel endpoint checks organization and only cancels unclaimed messages',a
   assert.equal((await f.messages())[0].outbound_queue.state,'cancelled');
 });
 
-test('manual chat endpoint returns queued record without invoking transport',async t=>{
-  const f=await fixture(t);
-  const config={provider:'kapso'};
-  const router=load('src/routes/conversations.js',{
-    '../db/database':{...f.db,getWhatsappConfig:async()=>config,setAgentMode:async()=>{}},
-    '../middleware/auth':{requireAuth:noop,requireRole:()=>noop},
-    '../services/outbound-message-queue':{deferOutsideHours:input=>f.enqueue({...input,now:NIGHT})},
-    '../services/whatsapp-provider':{sendTextMessage:()=>{throw new Error('Must not send overnight')}}
+test('manual chat texts reach WhatsApp without consulting the overnight queue', async t => {
+  const conversation = { id: 11, phone_number: '56911111111' };
+  const config = { provider: 'kapso' };
+  const defer = t.mock.fn(async () => ({ id: 99, status: 'pending' }));
+  const sendTextMessage = t.mock.fn(async () => ({ messageId: 'wa-11' }));
+  const setAgentMode = t.mock.fn(async () => {});
+  const router = load('src/routes/conversations.js', {
+    '../db/database': {
+      getConversationById: async () => conversation,
+      getWhatsappConfig: async () => config,
+      getDefaultWhatsappChannel: async () => null,
+      normalizePhone: phone => phone,
+      upsertConversation: async () => conversation,
+      saveMessage: async message => ({ id: 1, ...message }),
+      attachConversationTrackingLinksToMessage: async () => {},
+      updateConversationLastMessage: async () => {},
+      setAgentMode,
+    },
+    '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    '../services/lead-journey': { extractTrackingTokens: () => [] },
+    '../services/outbound-message-queue': { deferOutsideHours: defer },
+    '../services/whatsapp-provider': { sendTextMessage, messageId: result => result.messageId },
   });
-  const res=response();await handler(router,'post','/11/messages')({orgId:1,userId:1,params:{id:'11'},body:{text:'Pedido registrado'}},res);
-  assert.equal(res.code,202);assert.equal(res.body.queued,true);assert.equal(res.body.data.outbound_queue.state,'queued');
+
+  const body = { phone: conversation.phone_number, text: 'Pedido registrado' };
+  for (const endpoint of ['/11/messages', '/start']) {
+    const res = response();
+    await handler(router, 'post', endpoint)({ orgId: 1, userId: 1, params: { id: '11' }, body }, res);
+    assert.equal(res.code, 200, `${endpoint}: ${JSON.stringify(res.body)}`);
+    assert.equal(res.body.queued, undefined);
+  }
+  assert.equal(defer.mock.callCount(), 0);
+  assert.deepEqual(sendTextMessage.mock.calls.map(call => Array.from(call.arguments)), [
+    [body.phone, body.text, config, undefined],
+    [body.phone, body.text, config],
+  ]);
+  assert.equal(setAgentMode.mock.callCount(), 1);
+  assert.deepEqual(Array.from(setAgentMode.mock.calls[0].arguments), [conversation.id, 'human']);
 });
 
 test('relative dates crossing midnight and deactivated AI require review',async t=>{
