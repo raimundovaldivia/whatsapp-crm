@@ -13,6 +13,24 @@ function detectPaymentPromise(message, today = todayISOChile()) {
   return { date: resolved.date, label: formatDateEs(resolved.date) };
 }
 
+function isUndatedTransferPromise(message) {
+  const text = String(message || '').toLowerCase().replace(/\s+/gu, ' ').trim();
+  if (!text || text.length > 300 || /[¿?]/u.test(text)) return false;
+  if (/\b(?:si|no|quiz[aá]s?|tal vez|puedo|podr[ií]a)\s+(?:(?:te|le|les)\s+)?(?:voy a\s+)?(?:transfiero|transferir|pago|pagar|deposito|depositar)/u.test(text)) return false;
+  if (/\b(?:quiero|quisiera|puedes?|podr[ií]as?)\s+(?:pedir|comprar|agregar|a[nñ]adir|encargar)\b|\b(?:agrega(?:me)?|an[oó]tame|dame|m[aá]ndame|env[ií]ame|otro pedido|otra (?:bandeja|caja))\b/u.test(text)) return false;
+
+  const transfer = /\b(?:te|le|les)\s+(?:transfiero|transferir[eé])(?!\p{L})|\b(?:voy a transferir|transferir[eé])(?!\p{L})/u;
+  const timing = /\b(?:en (?:un|unos|una|unas) (?:momento|rato|minutos?|horas?)|al (?:llegar|volver)|cuando (?:llegue|vuelva|pueda|est[eé]|salga|tenga)|ahora|luego|m[aá]s rato|m[aá]s tarde|despu[eé]s|enseguida|dentro de)\b/u;
+  return transfer.test(text) || (timing.test(text) && PAYMENT_VERB.test(text));
+}
+
+function isAwaitingCustomerTransfer(history, today = todayISOChile()) {
+  const latest = history.findLast(message => message.direction === 'inbound'
+    && !/^(?:ok(?:ay)?|s[ií]|dale|bueno|perfecto|(?:muchas )?gracias)[\p{P}\s]*$/iu.test(String(message.content || '').trim()));
+  return !!latest && (isUndatedTransferPromise(latest.content)
+    || !!detectPaymentPromise(latest.content, today));
+}
+
 function isTemporaryPaymentAccessIssue(message) {
   const text = String(message || '').trim();
   return text.length > 0 && text.length <= 300 && TEMPORARY_ACCESS_ISSUE.test(text);
@@ -110,6 +128,8 @@ function startPaymentPromiseFollowUpJob(io = null) {
 
 module.exports = {
   detectPaymentPromise,
+  isUndatedTransferPromise,
+  isAwaitingCustomerTransfer,
   isTemporaryPaymentAccessIssue,
   recordPaymentPromise,
   runPaymentPromiseFollowUps,

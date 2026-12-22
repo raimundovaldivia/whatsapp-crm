@@ -4,11 +4,13 @@ const { load } = require('./helpers.cjs');
 
 const atChile = value => new Date(`${value}-03:00`);
 
-function harness({ candidate, optedOut = false, openOrder = false, windowOpen = true, channelProvider = 'kapso' }) {
+function harness({ candidate, optedOut = false, openOrder = false, windowOpen = true, channelProvider = 'kapso', history }) {
   const calls = { sent: [], claimed: [], saved: [] };
   const db = {
     getHotClosingCandidates: async () => candidate ? [candidate] : [],
-    getLastMessages: async () => [
+    getStalledConversations: async () => candidate ? [candidate] : [],
+    getSetting: async () => '',
+    getLastMessages: async () => history || [
       { direction: 'inbound', content: 'Quiero dos bandejas XL' },
       { direction: 'outbound', content: 'Perfecto, ¿cuál es tu dirección?' },
     ],
@@ -34,6 +36,7 @@ function harness({ candidate, optedOut = false, openOrder = false, windowOpen = 
   };
   const service = load('src/services/follow-up.js', {
     '../db/database': db,
+    './payment-promises': load('src/services/payment-promises.js'),
     './whatsapp-provider': whatsapp,
     './commercial': { permitted: async () => true },
     './delivery-notifications': {
@@ -43,6 +46,27 @@ function harness({ candidate, optedOut = false, openOrder = false, windowOpen = 
   }, { console });
   return { service, calls };
 }
+
+test('el seguimiento comercial general y corto se omite cuando la clienta quedó de transferir', async () => {
+  const candidate = {
+    id: 10, organization_id: 1, whatsapp_channel_id: 42, phone_number: '56911111111',
+    pipeline_state: 'interested', agent_mode: 'ai', order_draft: '{}',
+    sales_started_at: atChile('2026-10-14T12:49:00'),
+    same_day_hold_until: atChile('2026-10-14T13:00:00'),
+  };
+  const { service, calls } = harness({
+    candidate,
+    channelProvider: 'evolution',
+    history: [{ direction: 'inbound', content: 'Ok le transfiero cuando llegue a casa, ando en el centro' }],
+  });
+  for (const run of [service.runFollowUp, service.runHotClosingFollowUp]) {
+    const result = await run(null, atChile('2026-10-14T12:55:00'));
+    assert.equal(result.sent, 0);
+    assert.equal(result.skipped, 1);
+  }
+  assert.deepEqual(calls.claimed, []);
+  assert.deepEqual(calls.sent, []);
+});
 
 test('envía el recordatorio de cinco minutos y pide solo el dato pendiente', async () => {
   const candidate = {

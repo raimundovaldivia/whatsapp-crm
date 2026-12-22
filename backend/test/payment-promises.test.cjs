@@ -1,5 +1,39 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+
+test('reconoce una transferencia pendiente sin inventar una fecha', () => {
+  const promises = service();
+  for (const message of [
+    'Sí... recién llegué a la casa, en un momento le transfiero',
+    'Ok le transfiero cuando llegue a casa, ando en el centro',
+    'En un rato pago',
+  ]) {
+    assert.equal(promises.detectPaymentPromise(message, '2026-12-22'), null);
+    assert.equal(promises.isUndatedTransferPromise(message), true);
+  }
+  for (const message of [
+    'Si le transfiero ahora me llega hoy',
+    '¿Le transfiero ahora?',
+    'No le transfiero por ahora',
+    'No voy a transferir en un rato',
+    'Ya le transferí, te mandé el comprobante',
+    'Le transfiero en un rato y quiero agregar otra bandeja',
+  ]) {
+    assert.equal(promises.isUndatedTransferPromise(message), false, message);
+  }
+});
+
+test('el pago sigue pendiente después de un agradecimiento y un nuevo pedido retoma la venta', () => {
+  const promises = service();
+  const history = [
+    { direction: 'inbound', content: 'Ok le transfiero cuando llegue a casa' },
+    { direction: 'outbound', content: 'Te comparto los datos de transferencia' },
+    { direction: 'inbound', content: 'Gracias.' },
+  ];
+  assert.equal(promises.isAwaitingCustomerTransfer(history), true);
+  history.push({ direction: 'inbound', content: 'Quiero pedir otra bandeja XL' });
+  assert.equal(promises.isAwaitingCustomerTransfer(history), false);
+});
 const { load } = require('./helpers.cjs');
 
 function service(overrides = {}) {
