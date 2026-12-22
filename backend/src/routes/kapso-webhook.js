@@ -26,7 +26,7 @@ const mediaCache                = require('../services/media-cache');
 const { handleAgentCommand, hasActiveCampaign } = require('../services/agent-commands');
 const pipelineOutbound          = require('../services/pipeline-outbound');
 const { notifyAdmin, markAdminWindowOpen } = require('../services/admin-notify');
-const { resumeDivaOnInbound, keepHumanAfterReply } = require('../services/conversation-mode');
+const { resumeDivaOnInbound, resumeDivaAfterTerminalReply, keepHumanAfterReply } = require('../services/conversation-mode');
 const { isDeliveredOrder, buildPaymentProofReply } = require('../services/payment-proof-reply');
 const campaignGuard = require('../services/broadcast-campaign-guard');
 const { isTerminalConversationReply } = require('../services/inbound-message-policy');
@@ -293,10 +293,11 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
     if (updatedConv.agent_mode !== 'ai') {
       const recentHistory = await db.getLastMessages(conversation.id, 20).catch(() => []);
       if (!(updatedConv.agent_mode === 'coordinating' && updatedConv.last_escalation_at) && isTerminalConversationReply(parsed.text, recentHistory)) {
-        await db.setAgentMode(conversation.id, 'ai');
-        if (typeof db.clearLastEscalation === 'function') await db.clearLastEscalation(conversation.id).catch(() => {});
-        io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
-        return execution.record('skipped', { reason: 'TERMINAL_REPLY' });
+        const resumed = await resumeDivaAfterTerminalReply(conversation, updatedConv, db);
+        if (resumed) {
+          io?.to(`org_${org.id}`).emit(`agent_mode_changed_${org.id}`, { conversationId: conversation.id, mode: 'ai' });
+        }
+        return execution.record('skipped', { reason: resumed ? 'TERMINAL_REPLY' : 'TERMINAL_REPLY_HUMAN' });
       }
       const resumed = await resumeDivaOnInbound(conversation, db);
       if (!resumed) {

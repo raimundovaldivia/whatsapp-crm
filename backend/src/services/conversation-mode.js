@@ -42,6 +42,15 @@ async function resumeDivaOnInbound(conversation, database, now = Date.now()) {
   return true;
 }
 
+async function resumeDivaAfterTerminalReply(conversation, currentConversation, database) {
+  if (currentConversation.campaign_manual_hold) return false;
+  if (currentConversation.agent_mode === 'human') {
+    return resumeDivaOnInbound(conversation, database);
+  }
+  await activateDivaForAutomatedMessage(currentConversation.id, database);
+  return true;
+}
+
 async function activateDivaForAutomatedMessage(conversationId, database) {
   await database.setAgentMode(conversationId, 'ai');
   if (typeof database.clearLastEscalation === 'function') {
@@ -93,6 +102,7 @@ module.exports = {
   minutesSince,
   shouldResumeDivaOnInbound,
   resumeDivaOnInbound,
+  resumeDivaAfterTerminalReply,
   activateDivaForAutomatedMessage,
   keepHumanAfterReply,
   keepHumanAfterEvolutionText,
