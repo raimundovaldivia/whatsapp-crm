@@ -255,11 +255,7 @@ export default function App() {
     applyDeletedMessage(await conversationsAPI.deleteMessage(conversationId, messageId, scope));
   }, [applyDeletedMessage]);
 
-  const handleNewMessage = useCallback(({ message, conversation, deletedMessage }) => {
-    if (deletedMessage) {
-      applyDeletedMessage(deletedMessage);
-      return;
-    }
+  const handleNewMessage = useCallback(({ message, conversation }) => {
     setConversations(prev => {
       const exists = prev.find(c => c.id === conversation.id);
       const updated = exists
@@ -287,7 +283,7 @@ export default function App() {
         return { ...prev, [conversation.id]: [...existing, message] };
       });
     }
-  }, [applyDeletedMessage]);
+  }, []);
 
   const handleAgentModeChanged = useCallback(({ conversationId, mode }) => {
     setConversations(prev => prev.map(c => {
@@ -343,7 +339,7 @@ export default function App() {
     handleMessageReaction(await conversationsAPI.setReaction(conversationId, messageId, emoji));
   }, [handleMessageReaction]);
 
-  const { connected } = useSocket(realtimeOrgId, handleNewMessage, handleAgentModeChanged, handleMessageStatus, handleOrderCreated, handleBotTyping, handlePaymentProof, syncConversations, handleMessageReaction);
+  const { connected } = useSocket(realtimeOrgId, handleNewMessage, handleAgentModeChanged, handleMessageStatus, handleOrderCreated, handleBotTyping, handlePaymentProof, syncConversations, handleMessageReaction, applyDeletedMessage);
 
   // Socket entrega los cambios al instante. Este ciclo liviano es una red de
   // seguridad para navegadores móviles y pestañas suspendidas que pierden eventos.
