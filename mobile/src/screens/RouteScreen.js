@@ -229,6 +229,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const failedCount = stops.filter(st => stateOf(st) === 'cancelled').length;
   const postponedCount = stops.filter(st => stateOf(st) === 'postponed').length;
   const notDeliveredCount = stops.filter(st => stateOf(st) === 'not_delivered').length;
+  const cashCollections = route?.cash_collections || [];
   const allDone     = stops.length > 0 && doneCount + partialCount + failedCount + postponedCount + notDeliveredCount === stops.length;
 
   // Próxima parada pendiente: se resalta para que el chofer no tenga que buscar
@@ -446,8 +447,29 @@ export default function RouteScreen({ route: navRoute, navigation }) {
           contentContainerStyle={{ paddingBottom: insets.bottom + 48 }}
           refreshing={loading && !savingOrder}
           onRefresh={savingOrder ? undefined : load}
-          ListHeaderComponent={query ? null : (
-            <>
+          ListHeaderComponent={<>
+            {cashCollections.length > 0 && <>
+              <Text style={s.cashHeading}>Cobros en efectivo</Text>
+              {cashCollections.map(visit => (
+                <View key={visit.id} style={s.moneyCard}>
+                  <Text style={s.moneyTitle}>Cobro en efectivo · {visit.customer_name}</Text>
+                  <Text style={s.mutedVisit}>{visit.order_label} · {visit.status === 'collected'
+                    ? `${CLP(visit.collected_amount)} recibido`
+                    : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`}</Text>
+                  <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
+                    `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
+                  ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
+                    <Text style={{ color:C.blue }}>{visit.destination} · Cómo llegar</Text>
+                  </TouchableOpacity>
+                  {visit.status === 'pending' && route.status !== 'cancelled' &&
+                    <TouchableOpacity style={s.mapsBtn} accessibilityRole="button"
+                      onPress={() => { setVisitAmount(String(visit.scheduled_balance)); setCashVisit(visit); }}>
+                      <Text style={s.mapsBtnText}>Registrar visita</Text>
+                    </TouchableOpacity>}
+                </View>
+              ))}
+            </>}
+            {!query && <>
               <View style={s.reorderHint}>
                 <Text style={s.reorderHintIcon}>↕</Text>
                 <Text style={s.reorderHintText}>Mantén presionada una parada y arrástrala para cambiar el orden.</Text>
@@ -499,8 +521,8 @@ export default function RouteScreen({ route: navRoute, navigation }) {
                   })}
                 </View>
               )}
-            </>
-          )}
+            </>}
+          </>}
           renderItem={({ item: stop, drag, isActive }) => {
             const state  = stateOf(stop);
             const color  = colorOf(stop);
@@ -560,25 +582,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             );
           }}
           ListFooterComponent={query ? null : <>
-            {(route.cash_collections || []).map(visit => (
-              <View key={visit.id} style={s.moneyCard}>
-                <Text style={s.moneyTitle}>Cobro en efectivo · {visit.customer_name}</Text>
-                <Text style={s.mutedVisit}>{visit.order_label} · {visit.status === 'collected'
-                  ? `${CLP(visit.collected_amount)} recibido`
-                  : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`}</Text>
-                <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
-                  `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
-                ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
-                  <Text style={{ color:C.blue }}>{visit.destination} · Cómo llegar</Text>
-                </TouchableOpacity>
-                {visit.status === 'pending' && route.status !== 'cancelled' &&
-                  <TouchableOpacity style={s.mapsBtn} accessibilityRole="button"
-                    onPress={() => { setVisitAmount(String(visit.scheduled_balance)); setCashVisit(visit); }}>
-                    <Text style={s.mapsBtnText}>Registrar visita</Text>
-                  </TouchableOpacity>}
-              </View>
-            ))}
-            {allDone && !route.cash_collections?.some(visit => visit.status === 'pending') && (
+            {allDone && !cashCollections.some(visit => visit.status === 'pending') && (
             <View style={s.summary}>
               <Text style={s.summaryText}>
                 🎉 Ruta completada: {doneCount} entregados{partialCount ? ` · ${partialCount} parciales` : ''}{failedCount ? ` · ${failedCount} cancelados` : ''}{postponedCount ? ` · ${postponedCount} reprogramados` : ''}{notDeliveredCount ? ` · ${notDeliveredCount} sin entrega` : ''}
@@ -714,6 +718,7 @@ const s = StyleSheet.create({
 
   moneyCard:    { backgroundColor: C.card, borderRadius: R.lg, borderWidth: 1, borderColor: C.green + '55', marginHorizontal: 12, marginTop: 10, padding: 15, gap: 11, ...shadowSoft },
   moneyHead:    { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cashHeading: { color: C.text, fontSize: 16, fontWeight: '800', marginHorizontal: 14, marginTop: 10 },
   mutedVisit:   { color: C.muted, fontSize: 13 },
   moneyTitle:   { color: C.text, fontSize: 14, fontWeight: '800' },
   moneyValue:   { color: C.text, fontSize: 16, fontWeight: '900' },
