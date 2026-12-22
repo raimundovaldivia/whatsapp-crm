@@ -1928,7 +1928,7 @@ router.get('/chats', requireRole('owner', 'admin', 'supervisor', 'coordinador', 
     const driverScope = deliveryChatDriverScope(req);
     const pool = getPool();
     const { rows: routes } = await pool.query(`
-      SELECT id, name, status, orders, stop_statuses, driver_user_id, completed_at
+      SELECT id, status, orders, stop_statuses, driver_user_id, completed_at
         FROM delivery_routes
        WHERE organization_id = $1
          AND ($2::int IS NULL OR driver_user_id = $2 OR driver_user_id IS NULL)
