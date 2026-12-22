@@ -1969,19 +1969,27 @@ REGLAS ABSOLUTAS:
   const isStockRemaining = !['scheduled','future_interest','opted_out'].includes(currentState)
     && STOCK_REMAINING_PATTERNS.some(p => p.test(userMessage));
 
-  // Registrar una fecha futura en cuanto aparece. Esto debe ocurrir ANTES de
-  // preguntar cuánto stock le queda: "para el miércoles, aún me quedan unos"
-  // ya contiene toda la decisión necesaria y no es un pedido para hoy.
+  const futureRequest = orderInputPolicy.classifyFutureRequest(userMessage, history);
+  const futureDate = resolveExplicitDeliveryDate(userMessage, todayISOChile(nowCl));
+  const hasFutureSignal = isFutureOrderIntent(userMessage)
+    || (['reminder', 'order'].includes(futureRequest) && futureDate.explicit);
+
   const scheduleExplicitFutureOrder = async () => {
-    // Instagram y Facebook no entregan teléfono. En esos canales una fecha
-    // futura sigue el pedido completo para recopilar contacto y despacho; no
-    // se crea un agendamiento incompleto con identidad ficticia.
-    if (['facebook', 'instagram'].includes(conversation.source_channel)) {
-      return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft || {}, productosTexto, orderCtx);
+    if (futureRequest === 'order' || ['facebook', 'instagram'].includes(conversation.source_channel)) {
+      const draft = futureDate.date ? { ...orderDraft, delivery_date: futureDate.date } : orderDraft;
+      return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, draft, productosTexto, orderCtx);
     }
-    const todayISO = new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Santiago' });
+    if (futureRequest === 'clarify') {
+      return {
+        response: '¿Quieres que te entreguemos el pedido ese día o que te escribamos entonces para retomarlo?',
+        agentType: 'orchestrator', newState: currentState,
+      };
+    }
+    const todayISO = todayISOChile(nowCl);
     const recentTexts = history.slice(-8).map(m => `${m.direction === 'inbound' ? 'Cliente' : 'Bot'}: ${m.content}`);
-    const extracted = await extractScheduledOrderData(userMessage, recentTexts, todayISO);
+    const extracted = futureRequest === 'reminder'
+      ? { desiredDate: futureDate.date, dateConflict: futureDate.conflict, productNotes: 'retomar tu pedido' }
+      : await extractScheduledOrderData(userMessage, recentTexts, todayISO);
     if (extracted.dateConflict) {
       return {
         response: 'Quiero confirmar bien la fecha: el día de la semana y la fecha indicada no coinciden. ¿Para qué fecha exacta necesitas el pedido?',
@@ -1992,7 +2000,7 @@ REGLAS ABSOLUTAS:
     if (!extracted.desiredDate || !extracted.productNotes || /su pedido habitual/i.test(extracted.productNotes)) {
       return { response: !extracted.productNotes ? '¿Qué producto y cantidad quieres pedir?' : '¿Para qué día necesitas el pedido?', agentType: 'orchestrator', newState: currentState };
     }
-    if (weekdaysOnly && isWeekendDeliveryDate(extracted.desiredDate)) {
+    if (futureRequest !== 'reminder' && weekdaysOnly && isWeekendDeliveryDate(extracted.desiredDate)) {
       return { response: WEEKDAY_DELIVERY_REPLY, agentType: 'orchestrator', newState: currentState };
     }
     const contact = await db.getContact(orgId, conversation.phone_number).catch(() => null);
@@ -2032,7 +2040,7 @@ REGLAS ABSOLUTAS:
   // (por ejemplo: "¿cuánto tiempo más te duran?"), resolverla antes de pedir
   // al modelo que clasifique o escale. Así "para el viernes 16 de octubre"
   // crea el despacho futuro y no termina derivado a una persona.
-  if (currentState === 'future_interest' && isFutureOrderIntent(userMessage)) {
+  if ((currentState === 'future_interest' || futureRequest === 'reminder') && hasFutureSignal) {
     try {
       return await scheduleExplicitFutureOrder();
     } catch (err) {
@@ -2041,7 +2049,7 @@ REGLAS ABSOLUTAS:
   }
 
   if (isStockRemaining) {
-    if (isFutureOrderIntent(userMessage)) {
+    if (hasFutureSignal) {
       try {
         return await scheduleExplicitFutureOrder();
       } catch (err) {
@@ -2794,8 +2802,8 @@ REGLAS ABSOLUTAS:
   }
 
   // ── Intención futura EXPLÍCITA: "para el viernes", "la próxima semana" ──
-  if ((BUY_INTENTS.includes(intent) || isTemplateReply || currentState === 'future_interest') &&
-      isFutureOrderIntent(userMessage)) {
+  if ((BUY_INTENTS.includes(intent) || isTemplateReply || currentState === 'future_interest' || futureRequest === 'order') &&
+      hasFutureSignal) {
     try {
       return await scheduleExplicitFutureOrder();
     } catch (err) {

@@ -191,7 +191,36 @@ function isWholesaleInquiry(value = '') {
   return Boolean(boxes && Number(boxes[1]) >= 3);
 }
 
+const PURCHASE = /\b(?:(?:quiero|quisiera|podre|puedo|podria|podemos|necesito|me gustaria|voy a|vamos a)\s+(?:encargar|pedir|comprar|reservar|hacer un pedido)|(?:me|nos)\s+(?:anotas|agendas|preparas|mandas|envias|traes|despachas|entregas|puedes enviar|pueden entregar)|(?:entrega|despacho)\s+para)\b/;
+const POSTPONED_PURCHASE = /\b(?:todavia no|aun no|por ahora no|no quiero|no puedo|te (?:pido|encargo|confirmo|aviso|escribo))\b/;
+const REMINDER = /\b(?:escribeme|escribanme|avisame|avisenme|recuerdame|recuerdenme|llamame|llamenme|me (?:escribes|avisas|recuerdas|llamas)|(?:me|nos) (?:puedes|pueden) (?:escribir|avisar|recordar|llamar))\b/;
+const STOCK = /\b(?:me queda[n]?|me dura[n]?|todavia tengo|aun tengo|los tengo calculados|cuanto tiempo mas te duran|cuando se te (?:acaban|terminan)|cuando te (?:escribo|aviso))\b/;
+const DATE_FRAGMENT = /^(?:(?:si|ok|ya|mejor|perfecto)\s*,?\s+)?(?:(?:para|el|la|este|esta|en|dentro de)\s+|(?:proximo|proxima)\s+)*(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|manana|pasado manana|fin de semana|semana|[0-9])/;
+
+function classifyFutureRequest(message, history = []) {
+  const current = normalize(message);
+  if (REMINDER.test(current)) return PURCHASE.test(current) ? 'clarify' : 'reminder';
+  if (PURCHASE.test(current) && !POSTPONED_PURCHASE.test(current)) return 'order';
+  if (STOCK.test(current) || POSTPONED_PURCHASE.test(current)) return 'follow_up';
+  if (!DATE_FRAGMENT.test(current)) return null;
+
+  // A date by itself can complete the immediately preceding message in a burst.
+  const recent = history.slice(-5).reverse();
+  for (const entry of recent) {
+    const previous = normalize(entry.content);
+    if (!previous || previous === current) continue;
+    if (entry.direction !== 'inbound') {
+      return STOCK.test(previous) && !PURCHASE.test(previous) ? 'follow_up' : 'clarify';
+    }
+    if (REMINDER.test(previous)) return PURCHASE.test(previous) ? 'clarify' : 'reminder';
+    if (PURCHASE.test(previous) && !POSTPONED_PURCHASE.test(previous)) return 'order';
+    if (STOCK.test(previous) || POSTPONED_PURCHASE.test(previous)) return 'follow_up';
+  }
+  return 'clarify';
+}
+
 module.exports = {
+  classifyFutureRequest,
   explicitCustomerName,
   resolveCustomerName,
   ambiguousQuantityToken,
