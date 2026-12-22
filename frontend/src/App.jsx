@@ -238,7 +238,28 @@ export default function App() {
   }, [appState]);
 
   // ── Socket.io ───────────────────────────────────────────────────
-  const handleNewMessage = useCallback(({ message, conversation }) => {
+  const applyDeletedMessage = useCallback(({ conversationId, message, previousPreview }) => {
+    setMessages(prev => {
+      const messages = prev[conversationId];
+      if (!messages?.some(item => item.id === message.id)) return prev;
+      return { ...prev, [conversationId]: messages.map(item => item.id === message.id ? { ...item, ...message } : item) };
+    });
+    if (previousPreview !== null) {
+      setConversations(prev => prev.map(item => item.id === conversationId && item.last_message === previousPreview
+        ? { ...item, last_message: message.content }
+        : item));
+    }
+  }, []);
+
+  const handleDeleteMessage = useCallback(async (conversationId, messageId, scope) => {
+    applyDeletedMessage(await conversationsAPI.deleteMessage(conversationId, messageId, scope));
+  }, [applyDeletedMessage]);
+
+  const handleNewMessage = useCallback(({ message, conversation, deletedMessage }) => {
+    if (deletedMessage) {
+      applyDeletedMessage(deletedMessage);
+      return;
+    }
     setConversations(prev => {
       const exists = prev.find(c => c.id === conversation.id);
       const updated = exists
@@ -266,7 +287,7 @@ export default function App() {
         return { ...prev, [conversation.id]: [...existing, message] };
       });
     }
-  }, []);
+  }, [applyDeletedMessage]);
 
   const handleAgentModeChanged = useCallback(({ conversationId, mode }) => {
     setConversations(prev => prev.map(c => {
@@ -618,6 +639,7 @@ export default function App() {
                 availableConversations={conversations}
                 onSendMessage={handleSendMessage}
                 onReact={handleReact}
+                onDeleteMessage={realtimeOrgId ? handleDeleteMessage : undefined}
                 onToggleAgentMode={handleToggleAgentMode}
                 onRefresh={loadConversations}
                 botTyping={botTypingConvs.has(selectedId)}
