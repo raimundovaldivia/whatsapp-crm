@@ -406,7 +406,16 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   // Order modal state
   const [showBillingProfiles, setShowBillingProfiles] = useState(false);
   const [showContactPrices, setShowContactPrices] = useState(false);
-  const [showOrderModal, setShowOrderModal]   = useState(false);
+  const [orderModal, setOrderModal] = useState('closed');
+  const showOrderModal = orderModal !== 'closed';
+  const orderMinimized = orderModal === 'minimized';
+  const orderLauncherRef = useRef(null);
+  const minimizeOrderRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (orderMinimized) orderLauncherRef.current?.focus();
+    else if (showOrderModal) minimizeOrderRef.current?.focus();
+  }, [orderMinimized, showOrderModal]);
   const [editingOrderProduct, setEditingOrderProduct] = useState(null);
   const [products, setProducts]               = useState([]);
   const [productsLoading, setProductsLoading] = useState(false);
@@ -1047,7 +1056,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   // ── Order modal handlers ────────────────────────────────────────
   const openOrderModal = async () => {
     const session = ++orderSession.current;
-    setShowOrderModal(true);
+    setOrderModal('open');
     setSendSummary(true);
     setOrderDeliveryDate('');
     setPreparingOrder(false);
@@ -1165,7 +1174,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const changeChatMode = async (mode) => {
     try {
       await onToggleAgentMode(conversation.id, conversation.agent_mode, mode);
-      if (mode === 'human' && canPrepareOrders) await prepareOrderFromChat(await openOrderModal());
+      if (mode === 'human' && canPrepareOrders && !showOrderModal) await prepareOrderFromChat(await openOrderModal());
     } catch (err) {
       setError(err.response?.data?.error || 'No se pudo cambiar el modo de atención.');
     }
@@ -1196,7 +1205,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         note: orderNote.trim(),
       });
       setError(data.summaryWarning ? `Pedido #DR-${data.order.id} creado. ${data.summaryWarning}` : null);
-      setShowOrderModal(false);
+      setOrderModal('closed');
       setOrderItems({});
       setOrderAddress('');
       setOrderCity('');
@@ -1447,20 +1456,24 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
           whiteSpace: isMobile ? undefined : 'nowrap',
         }}>
           <button
-            onClick={openOrderModal}
-            title="Crear orden"
+            type="button"
+            ref={orderLauncherRef}
+            onClick={orderMinimized ? () => setOrderModal('open') : openOrderModal}
+            title={orderMinimized ? 'Retomar orden' : 'Crear orden'}
+            aria-label={orderMinimized ? 'Retomar orden' : 'Nueva orden'}
             style={{
-              backgroundColor: 'transparent',
-              border: `1px solid ${colors.borderStrong}`,
+              backgroundColor: orderMinimized ? colors.bgAccent : 'transparent',
+              border: `1px solid ${orderMinimized ? colors.green : colors.borderStrong}`,
               borderRadius: '6px', padding: isMobile ? '5px' : '5px 8px',
-              color: colors.green,
-              cursor: 'pointer',
-              display: isMobile ? 'none' : 'flex', alignItems: 'center', gap: '4px',
+              width: isMobile ? '34px' : undefined, height: isMobile ? '34px' : undefined,
+              color: colors.green, cursor: 'pointer',
+              display: isMobile && !orderMinimized ? 'none' : 'flex',
+              alignItems: 'center', justifyContent: 'center', gap: '4px',
               fontSize: '11px', transition: 'all 0.15s',
             }}
           >
-            <ShoppingCart size={13} />
-            {!isMobile && 'Nueva orden'}
+            <ShoppingCart size={isMobile ? 17 : 13} aria-hidden="true" />
+            {!isMobile && (orderMinimized ? 'Retomar orden' : 'Nueva orden')}
           </button>
           {conversation.phone_number && !isMobile && (
             <button
@@ -1684,8 +1697,12 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                   padding: '7px', borderRadius: '14px', backgroundColor: colors.bgPanel,
                   border: `1px solid ${colors.border}`, boxShadow: '0 14px 38px rgba(0,0,0,.38)',
                 }}>
-                  <MobileHeaderAction icon={<ShoppingCart size={17} />} label="Crear pedido" colors={colors}
-                    onClick={() => { setMobileActionsOpen(false); openOrderModal(); }} />
+                  <MobileHeaderAction icon={<ShoppingCart size={17} />} label={orderMinimized ? 'Retomar orden' : 'Crear pedido'} colors={colors}
+                    onClick={() => {
+                      setMobileActionsOpen(false);
+                      if (orderMinimized) setOrderModal('open');
+                      else openOrderModal();
+                    }} />
                   {conversation.phone_number && canPrepareOrders && isEmpresa && (
                     <MobileHeaderAction icon={<FileText size={17} />} label="Facturación" colors={colors}
                       onClick={() => { setMobileActionsOpen(false); setShowBillingProfiles(true); }} />
@@ -2422,7 +2439,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         />
       )}
 
-      {showOrderModal && editingOrderProduct && <OrderProductEditor
+      {showOrderModal && !orderMinimized && editingOrderProduct && <OrderProductEditor
         key={editingOrderProduct.id}
         product={editingOrderProduct} customerPhone={conversation.phone_number} customerName={displayContactName} colors={colors}
         onClose={() => setEditingOrderProduct(null)}
@@ -2443,7 +2460,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       />}
       {/* ── Modal Nueva Orden ── */}
       {showOrderModal && (
-        <div className="new-order-overlay">
+        <div className="new-order-overlay" style={orderMinimized ? { display: 'none' } : undefined}>
           <div className="new-order-dialog" role="dialog" aria-modal="true" aria-labelledby="new-order-title"
             style={{ colorScheme: isDark ? 'dark' : 'light', '--order-panel': colors.bgPanel, '--order-surface': colors.bgSub,
               '--order-line': colors.border, '--order-strong': colors.borderStrong, '--order-hover': colors.bgHover,
@@ -2457,8 +2474,14 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
                 <h2 id="new-order-title">Nueva orden</h2>
                 <p>{conversation.contact_name || conversation.phone_number}{isEmpresa && ' · Empresa'}</p>
               </div>
-              <button type="button" className="new-order-dismiss" aria-label="Cerrar nueva orden" onClick={() => { ++orderSession.current; setShowOrderModal(false); }}>
-                <X size={18} />
+              <button type="button" ref={minimizeOrderRef} className="new-order-dismiss"
+                title="Minimizar orden" aria-label="Minimizar orden" disabled={creatingOrder}
+                onClick={() => setOrderModal('minimized')}>
+                <Minus size={18} aria-hidden="true" />
+              </button>
+              <button type="button" className="new-order-dismiss" aria-label="Cerrar nueva orden"
+                onClick={() => { ++orderSession.current; setOrderModal('closed'); }}>
+                <X size={18} aria-hidden="true" />
               </button>
             </div>
 
