@@ -103,6 +103,9 @@ test('normaliza la conexión de Evolution y recupera el número vinculado', () =
     event: 'connection.update',
     data: { instance: { state: 'close' } },
   }), { status: 'disconnected', phoneNumber: null });
+  assert.equal(evolution.parseConnectionUpdate({
+    event: 'CONNECTION_UPDATE', data: { instance: 'ventas-principal' },
+  }), null);
   assert.equal(evolution.parseConnectionUpdate({ event: 'MESSAGES_UPSERT', data: {} }), null);
 });
 
@@ -123,7 +126,7 @@ test('el webhook de conexión actualiza el canal sin iniciar el pipeline de mens
   const res = response();
   await handler(router, 'post', '/1/9/token')({
     params: { orgId: '1', channelId: '9', token: 'token' },
-    body: { event: 'CONNECTION_UPDATE', data: { state: 'open', wuid: '56954565558@s.whatsapp.net' } },
+    body: { event: 'CONNECTION_UPDATE', data: { instance: 'ventas-principal', state: 'open', wuid: '56954565558@s.whatsapp.net' } },
   }, res);
   assert.equal(res.code, 200);
   assert.deepEqual(updates, [[1, 9, 'connected', '56954565558']]);

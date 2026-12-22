@@ -1,6 +1,9 @@
 const db = require('../db/database');
 const evolution = require('./evolution-whatsapp');
 const policy = require('./outbound-policy');
+const { todayISOChile } = require('./business-date');
+
+const ORDER_NOTICE_PHONE = '56942876413';
 
 const GAP_SECONDS = 120;
 const LEASE_MINUTES = 10;
@@ -119,12 +122,17 @@ async function staleReason(pool, orgId, message, now) {
   const { rows: [opt] } = await pool.query(`SELECT 1 FROM contacts WHERE organization_id=$1 AND opt_out
     AND regexp_replace(phone,'[^0-9]','','g')=$2 LIMIT 1`, [orgId, phone]);
   if (opt || message.pipeline_state === 'opted_out') return 'El contacto solicitó dejar de recibir mensajes';
-  if (ref.routeId && ['delivery_consolidated','delivery'].includes(kind)) {
-    const { rows: [route] } = await pool.query(`SELECT status, orders, stop_statuses FROM delivery_routes WHERE organization_id=$1 AND id=$2`, [orgId, ref.routeId]);
+  if (['delivery_consolidated', 'delivery'].includes(kind)) {
+    if (!ref.routeId || !ref.stopKey) return 'El aviso no tiene una parada verificable';
+    const { rows: [route] } = await pool.query(`SELECT status, orders, stop_statuses, started_at FROM delivery_routes WHERE organization_id=$1 AND id=$2`, [orgId, ref.routeId]);
     const stops = typeof route?.orders === 'string' ? JSON.parse(route.orders) : route?.orders;
     const statuses = typeof route?.stop_statuses === 'string' ? JSON.parse(route.stop_statuses) : route?.stop_statuses;
     if (route?.status !== 'in_progress' || !stops?.some(stop => stop.source + '_' + stop.id === ref.stopKey)
         || terminalStops.has(statuses?.[ref.stopKey])) return 'La parada ya no está en reparto';
+    const departure = new Date(route.started_at || message.outbound_queue.queuedAt);
+    if (!Number.isFinite(departure.getTime()) || todayISOChile(departure) !== todayISOChile(now)) {
+      return 'El aviso de reparto corresponde a otro día';
+    }
   }
   if (ref.summaryOrderId) {
     const queuedAt = message.outbound_queue.queuedAt;
@@ -225,7 +233,8 @@ async function finish(pool, orgId, message, state, reason, messageId, now, attem
   });
 }
 
-async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), send = evolution.sendTextMessage } = {}) {
+async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), send = evolution.sendTextMessage,
+  refreshChannel = require('./evolution-connection').refreshChannel } = {}) {
   const message = await claim(pool, orgId, clock());
   if (!message) return;
   let state = 'queued', reason = null, receipt = null, attempted = false;
@@ -234,9 +243,15 @@ async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), 
     reason = await staleReason(pool, orgId, message, clock());
     if (reason) state = 'cancelled';
     else {
-      const config = await db.getWhatsappChannel(orgId, notice.channelId);
-      if (!config || config.id !== notice.channelId || config.provider !== 'evolution' || config.assigned_user_id) {
-        state = 'review'; reason = 'Revisar el canal Evolution del pedido';
+      let config = await db.getWhatsappChannel(orgId, notice.channelId);
+      if (config?.status !== 'connected' && config?.provider === 'evolution' && !config.assigned_user_id
+        && db.normalizePhone(config.phone_number || '') === ORDER_NOTICE_PHONE) {
+        const checked = await refreshChannel(orgId, config.id).catch(() => null);
+        if (checked?.channel) config = checked.channel;
+      }
+      if (!config || config.id !== notice.channelId || config.provider !== 'evolution' || config.assigned_user_id
+        || db.normalizePhone(config.phone_number || '') !== ORDER_NOTICE_PHONE) {
+        state = 'review'; reason = 'El canal del aviso no corresponde al WhatsApp terminado en 6413';
       } else if (config.status !== 'connected') reason = 'Esperando conexión de Evolution';
       else if ((notice.respectSendingHours && !policy.isChatMessagingHour(clock())) ||
         (['scheduled_order','customer_feedback'].includes(notice.kind) && !policy.isCustomerMessagingHour(clock()))) reason = 'Esperando horario de atención';
@@ -258,6 +273,10 @@ async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), 
     console.warn('[OrderNoticeQueue]', message.id, reason, error.code || error.name);
   }
   const updated = await finish(pool, orgId, message, state, reason, receipt, clock(), attempted);
+  if (updated && (state !== 'queued' || reason !== message.outbound_queue.reason)) {
+    console.log('[OrderNoticeQueue]', JSON.stringify({ messageId: message.id, channelId: notice.channelId,
+      kind: notice.kind, stopKey: notice.ref.stopKey, state, reason, acknowledged: Boolean(receipt) }));
+  }
   await notifyChat(io, orgId, updated);
   if (updated && state === 'sent') {
     await db.updateConversationLastMessage(message.conversation_id, message.content);
@@ -272,7 +291,16 @@ async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), 
 let timer, running;
 function start(io) {
   if (timer) return;
+  let inventoryLogged = false;
   const poll = async () => {
+    if (!inventoryLogged) {
+      const { rows: backlog } = await db.getPool().query(`SELECT outbound_queue->'orderNotice'->>'channelId' AS channel_id,
+        outbound_queue->>'state' AS state, COUNT(*)::int AS count
+        FROM messages WHERE outbound_queue ? 'orderNotice' AND outbound_queue->>'state' IN ('queued','processing')
+        GROUP BY 1, 2 ORDER BY 1, 2`);
+      console.log('[OrderNoticeQueue] Pendientes al iniciar', JSON.stringify(backlog));
+      inventoryLogged = true;
+    }
     const { rows } = await db.getPool().query(`SELECT organization_id FROM order_notice_lanes l WHERE available_at<=NOW()
       AND (active_message_id IS NOT NULL OR EXISTS(SELECT 1 FROM conversations c JOIN messages m ON m.conversation_id=c.id
         WHERE c.organization_id=l.organization_id AND m.outbound_queue ? 'orderNotice' AND m.outbound_queue->>'state'='queued'))`);
@@ -285,4 +313,4 @@ function start(io) {
 }
 async function stop() { clearInterval(timer); timer = null; await running; }
 
-module.exports = { enqueue, tick, start, stop, existing, resultFor };
+module.exports = { ORDER_NOTICE_PHONE, enqueue, tick, start, stop, existing, resultFor };

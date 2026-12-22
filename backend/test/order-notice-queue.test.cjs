@@ -14,9 +14,9 @@ async function fixture(t, collection) {
     CREATE TABLE messages(id SERIAL PRIMARY KEY, conversation_id INT, direction TEXT, content TEXT, type TEXT, status TEXT,
       sent_by TEXT, agent_type TEXT, outbound_queue JSONB, whatsapp_message_id TEXT UNIQUE, created_at TIMESTAMP DEFAULT NOW());
     CREATE TABLE contacts(organization_id INT, phone TEXT, opt_out BOOLEAN);
-    CREATE TABLE delivery_routes(id INT PRIMARY KEY, organization_id INT, status TEXT, stop_statuses JSONB, orders JSONB);
+    CREATE TABLE delivery_routes(id INT PRIMARY KEY, organization_id INT, status TEXT, stop_statuses JSONB, orders JSONB, started_at TIMESTAMPTZ);
     CREATE TABLE delivery_customer_events(id INT PRIMARY KEY,organization_id INT,status TEXT,sent_at TIMESTAMPTZ,last_error TEXT,updated_at TIMESTAMPTZ);
-    INSERT INTO delivery_routes VALUES(7,1,'in_progress','{}','[{"source":"bot","id":836}]');
+    INSERT INTO delivery_routes VALUES(7,1,'in_progress','{}','[{"source":"bot","id":836}]','2099-02-04T14:30:00Z');
     INSERT INTO delivery_customer_events VALUES(18,1,'pending',NULL,NULL,NOW());`);
   let available = Promise.resolve();
   const pool = { connect: async () => {
@@ -30,7 +30,7 @@ async function fixture(t, collection) {
     try { return await client.query(sql,args); } finally { client.release(); }
   } };
   await load('src/db/setup.js', { pg: {} }).ensureOrderNoticeLanes(pool);
-  const config = { id: 5, provider: 'evolution', status: 'connected' };
+  const config = { id: 5, provider: 'evolution', status: 'connected', phone_number: '56942876413' };
   const db = { getPool: () => pool, normalizePhone: value => value, getWhatsappChannel: async () => config, updateConversationLastMessage: async () => {} };
   db.lockCollectionCustomer = (client, orgId, phone) =>
     client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`collection:${orgId}:${phone}`]);
@@ -43,7 +43,8 @@ async function fixture(t, collection) {
     kind, text: 'Texto transaccional ' + kind, agentType: kind, ref });
   const sent = [];
   let ms = new Date('2099-02-04T15:00:00Z').getTime();
-  const options = { pool, clock: () => new Date(ms), send: async (...args) => { sent.push(args); return { messageId: 'evo-' + sent.length }; } };
+  const options = { pool, clock: () => new Date(ms), refreshChannel: async () => ({ channel: config }),
+    send: async (...args) => { sent.push(args); return { messageId: 'evo-' + sent.length }; } };
   const advance = n => { ms += n * 1000; };
   return { pool, enqueue, service, createService, options, advance, sent, config };
 }
@@ -184,3 +185,31 @@ test('una parada entregada sale de la cola sin enviar el aviso de reparto; un en
   assert.equal(f.sent.length, 0);
 });
 
+
+test('recupera el estado incorrecto del 6413 sin enviar un aviso de reparto del día anterior ni duplicar la confirmación', async t => {
+  const f = await fixture(t);
+  await f.enqueue(0, 'delivery_consolidated', { routeId: 7, stopKey: 'bot_836', key: 'route-7' });
+  const confirmation = await f.enqueue(0, 'entregado', { key: 'delivered-7' });
+  f.advance(86400);
+  f.config.status = 'ventas-principal';
+  const options = { ...f.options, refreshChannel: async () => ({ channel: { ...f.config, status: 'connected' } }) };
+  const obsolete = await f.service.tick(1, options);
+  assert.equal(obsolete.outbound_queue.state, 'cancelled');
+  assert.equal(obsolete.outbound_queue.reason, 'El aviso de reparto corresponde a otro día');
+  const sent = await f.service.tick(1, options);
+  assert.equal(sent.id, confirmation.message.id);
+  assert.equal(sent.outbound_queue.state, 'sent');
+  assert.equal(f.sent[0][2].phone_number, '56942876413');
+  assert.equal((await f.enqueue(0, 'entregado', { key: 'delivered-7' })).sent, true);
+  f.advance(120);
+  await f.createService().tick(1, options);
+  assert.equal(f.sent.length, 1);
+});
+
+test('un aviso vinculado al 2949 queda para revisión sin llamar a Evolution', async t => {
+  const f = await fixture(t);
+  f.config.phone_number = '56955552949';
+  await f.enqueue(0, 'entregado', { key: 'channel-review' });
+  assert.equal((await f.service.tick(1, f.options)).outbound_queue.state, 'review');
+  assert.equal(f.sent.length, 0);
+});

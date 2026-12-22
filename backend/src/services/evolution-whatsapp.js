@@ -423,7 +423,10 @@ function normalizeConnectionState(value) {
 function parseConnectionUpdate(body) {
   if (eventName(body) !== 'connection.update') return null;
   const data = unwrapData(body) || body?.data || {};
-  const status = normalizeConnectionState(data?.instance || data?.state || data?.status);
+  const state = data.state || data.status || data.instance?.state || data.instance?.status;
+  if (typeof state !== 'string' || !state.trim()) return null;
+  const status = normalizeConnectionState(state.trim());
+  if (!['connected', 'disconnected', 'connecting', 'pending'].includes(status)) return null;
   const identity = data?.wuid || data?.me?.id || data?.user?.id || body?.sender || '';
   const phoneNumber = String(identity).split('@')[0].split(':')[0].replace(/\D/g, '') || null;
   return { status, phoneNumber };

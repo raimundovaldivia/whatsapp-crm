@@ -40,12 +40,13 @@ async function enabled(orgId) {
 }
 
 async function channel(orgId, includeDisconnected = false) {
-  const preferred = await db.getEvolutionWhatsappChannel(orgId);
+  const preferred = await db.getEvolutionWhatsappChannel(orgId, noticeQueue.ORDER_NOTICE_PHONE);
   if (preferred?.provider === 'evolution' && preferred.status === 'connected' && !preferred.assigned_user_id) return preferred;
 
   const { refreshChannel } = require('./evolution-connection');
-  const candidates = (await db.listWhatsappChannels(orgId)).filter(item => item.provider === 'evolution');
-  let disconnected = preferred?.status === 'disconnected' ? preferred : null;
+  const candidates = (await db.listWhatsappChannels(orgId)).filter(item => item.provider === 'evolution'
+    && db.normalizePhone(item.phone_number || '') === noticeQueue.ORDER_NOTICE_PHONE);
+  let disconnected = preferred;
   for (const candidate of candidates) {
     const checked = await refreshChannel(orgId, candidate.id).catch(() => null);
     if (checked?.state === 'connected') return checked.channel;
