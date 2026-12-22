@@ -44,6 +44,36 @@ const PAY_LABEL = { efectivo: '💵 Efectivo', transferencia: '🏦 Transferenci
 
 const stopKeyOf = stop => `${stop.source}_${stop.id}`;
 
+function cashCollectionsByOrder(stops, visits) {
+  const stopKeysByOrder = new Map();
+  for (const stop of stops) {
+    for (const order of stop.visitOrders || [stop]) {
+      stopKeysByOrder.set(stopKeyOf(order), stopKeyOf(stop));
+    }
+  }
+
+  const visitsByStop = new Map();
+  const ordersWithoutDelivery = new Map();
+  for (const visit of visits) {
+    const order = { source: visit.source, id: visit.order_id };
+    const orderKey = stopKeyOf(order);
+    const stopKey = stopKeysByOrder.get(orderKey);
+    if (stopKey) {
+      const stopVisits = visitsByStop.get(stopKey) || [];
+      stopVisits.push(visit);
+      visitsByStop.set(stopKey, stopVisits);
+    } else {
+      if (!ordersWithoutDelivery.has(orderKey)) {
+        ordersWithoutDelivery.set(orderKey, {
+          ...order, customerName: visit.customer_name, orderName: visit.order_label, cashVisits: [],
+        });
+      }
+      ordersWithoutDelivery.get(orderKey).cashVisits.push(visit);
+    }
+  }
+  return { visitsByStop, ordersWithoutDelivery: [...ordersWithoutDelivery.values()] };
+}
+
 function routeWithStopOrder(route, orderedStops) {
   const optimizedRoute = orderedStops.flatMap((stop, index) =>
     (stop.visitOrders || [stop]).map(order => ({ ...order, stopNumber: index + 1 })));
@@ -208,6 +238,9 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const stops      = stopsOf(route);
   const query = phoneDigits(phoneSearch);
   const visibleStops = query ? stops.filter(stop => matchesPhone(stop.phone, query)) : stops;
+  const cashVisits = route?.cash_collections || [];
+  const { visitsByStop, ordersWithoutDelivery } = cashCollectionsByOrder(stops, cashVisits);
+  const routeRows = query ? visibleStops : [...visibleStops, ...ordersWithoutDelivery];
   const noMatches = <Text style={s.noMatches}>No hay despachos con ese teléfono</Text>;
   const priorityCount = stops.filter(isPriorityRetry).length;
   const coverageReviewStops = stops.filter(stop => ['outside', 'unlocated'].includes(stop?.coverage?.status));
@@ -229,7 +262,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const failedCount = stops.filter(st => stateOf(st) === 'cancelled').length;
   const postponedCount = stops.filter(st => stateOf(st) === 'postponed').length;
   const notDeliveredCount = stops.filter(st => stateOf(st) === 'not_delivered').length;
-  const allDone     = stops.length > 0 && doneCount + partialCount + failedCount + postponedCount + notDeliveredCount === stops.length;
+  const allDone     = (stops.length > 0 || cashVisits.length > 0) && doneCount + partialCount + failedCount + postponedCount + notDeliveredCount === stops.length;
 
   // Próxima parada pendiente: se resalta para que el chofer no tenga que buscar
   const nextPending = stops.find(st => stateOf(st) === 'pending');
@@ -255,14 +288,42 @@ export default function RouteScreen({ route: navRoute, navigation }) {
     });
   }
 
+  function renderCashVisit(visit, showOrderLabel) {
+    const status = visit.status === 'collected'
+      ? `${CLP(visit.collected_amount)} recibido`
+      : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`;
+    return (
+      <View key={visit.id} style={s.cashVisit}>
+        <Text style={s.moneyTitle}>Cobro en efectivo{showOrderLabel ? ` · ${visit.order_label}` : ''}</Text>
+        <Text style={s.mutedVisit}>{status}</Text>
+        <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
+          `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
+        ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
+          <Text style={s.cashDirections}>Cómo llegar</Text>
+        </TouchableOpacity>
+        {visit.status === 'pending' && route.status !== 'cancelled' && (
+          <TouchableOpacity style={s.mapsBtn} accessibilityRole="button" onPress={() => {
+            setVisitAmount(String(visit.scheduled_balance));
+            setCashVisit(visit);
+          }}>
+            <Text style={s.mapsBtnText}>Registrar visita</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  }
+
   function openRouteMap() {
     navigation.navigate('RouteMap', { routeId, routeName: route?.name || 'Mapa de la ruta', labelMode });
   }
 
   async function handleDragEnd({ data, from, to }) {
-    if (from === to || savingOrder || query || data.length !== stops.length) return;
+    if (from === to || savingOrder || query) return;
+    const deliveryStops = data.filter(stop => !stop.cashVisits);
+    if (deliveryStops.length !== stops.length ||
+        deliveryStops.every((stop, index) => stopKeyOf(stop) === stopKeyOf(stops[index]))) return;
     const previousRoute = route;
-    const orderedStops = data.map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
+    const orderedStops = deliveryStops.map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
     setRoute(current => routeWithStopOrder(current, orderedStops));
     setSavingOrder(true);
     try {
@@ -434,7 +495,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
           <PhoneSearch value={phoneSearch} onChangeText={setPhoneSearch} disabled={savingOrder} />
         </View>
         <DraggableFlatList
-          data={visibleStops}
+          data={routeRows}
           keyboardShouldPersistTaps="handled"
           ListEmptyComponent={query ? noMatches : null}
           keyExtractor={stopKeyOf}
@@ -502,6 +563,18 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             </>
           )}
           renderItem={({ item: stop, drag, isActive }) => {
+            if (stop.cashVisits) {
+              return (
+                <View style={s.stopCard}>
+                  <View style={s.stopBody}>
+                    <Text style={s.stopName}>{stop.customerName}</Text>
+                    <Text style={s.stopAddr}>{stop.orderName}</Text>
+                    {stop.cashVisits.map(visit => renderCashVisit(visit, false))}
+                  </View>
+                </View>
+              );
+            }
+            const visits = visitsByStop.get(stopKeyOf(stop)) || [];
             const state  = stateOf(stop);
             const color  = colorOf(stop);
             const isDone = state !== 'pending';
@@ -509,76 +582,65 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             const pay    = payments[stopKeyOf(stop)];
             return (
               <ScaleDecorator>
-                <TouchableOpacity
-                  style={[s.stopCard, stop?.coverage?.status === 'outside' && s.stopOutside, isDone && s.stopDone, isNext && s.stopNext, isActive && s.stopDragging]}
-                  onPress={() => !isActive && openStopDetail(stop)}
-                  onLongPress={!query && !savingOrder ? drag : undefined}
-                  delayLongPress={220}
-                  disabled={savingOrder}
-                  accessibilityHint={query ? undefined : 'Mantén presionado para mover esta parada'}
-                  activeOpacity={0.75}>
-                  {!query && <View style={s.dragHandle}>
-                    <Text style={s.dragHandleText}>☰</Text>
-                  </View>}
-                  <View style={[s.stopNum, { backgroundColor: color }]}>
-                    <Text style={[s.stopNumText, labelMode === 'letters' && String(stopLabel(stop.stopNumber, labelMode)).length > 1 && { fontSize: 12 }]}>{stopLabel(stop.stopNumber, labelMode)}</Text>
-                  </View>
-                  <View style={s.stopBody}>
-                    <Text style={[s.stopName, isDone && s.textDone]} numberOfLines={1}>
-                      {stop.customerName}
-                    </Text>
-                    {!!query && <Text style={s.stopAddr}>{stop.phone}</Text>}
-                    <Text style={s.stopAddr} numberOfLines={2}>{[stop.fullAddress || navigationDestination(stop) || 'Sin dirección', stop.address2].filter(Boolean).join(' · ')}</Text>
-                    {stop?.coverage?.status === 'outside' ? <Text style={s.coverageChip}>⚠ Fuera de cobertura · {stop.coverage.distanceKm} km</Text> : null}
-                    {stop?.coverage?.status === 'unlocated' ? <Text style={s.coverageChip}>⚠ Dirección sin ubicar</Text> : null}
-                    {stop.visitOrders && <Text style={s.stopHistory}>{stop.visitOrders.length} pedidos · {stop.orderName}</Text>}
-                    {stop.isReturn ? <Text style={s.stopHistory}>↩️ Cambio/devolución · abre para confirmar retiro y reemplazo</Text> : null}
-                    {!isDone && stop.prepaid && <Text style={s.stopPay}>Ya pagado · Saldo $0</Text>}
-                    {isPriorityRetry(stop) && (
-                      <View style={s.retryChip}>
-                        <Text style={s.retryChipTitle}>⚠ PRIORIDAD · REINTENTO</Text>
-                        <Text style={s.retryChipText} numberOfLines={2}>{retryDetail(stop)}</Text>
-                      </View>
-                    )}
-                    {Array.isArray(stop.attemptHistory) && stop.attemptHistory.length > 0 ? (
-                      <Text style={s.stopHistory} numberOfLines={1}>↩️ {stop.attemptHistory.length} intento{stop.attemptHistory.length === 1 ? '' : 's'} anterior{stop.attemptHistory.length === 1 ? '' : 'es'} · revisar motivo</Text>
-                    ) : null}
-                    {stop.durationText ? (
-                      <Text style={s.stopTime}>{stop.distanceText} · {stop.durationText}</Text>
-                    ) : null}
-                    {isDone && pay ? (
-                      <Text style={s.stopPay}>{pay === 'prepaid' ? 'Pagado antes de la entrega' : PAY_LABEL[pay] || pay}</Text>
-                    ) : null}
-                  </View>
-                  <View style={[s.badge, { backgroundColor: color + '22', borderColor: color + '44' }]}>
-                    <Text style={[s.badgeText, { color }]}>
-                      {state === 'entregado' ? 'Entregado' : state === 'partial' ? 'Entrega parcial' : state === 'cancelled' ? 'Cancelado' : state === 'postponed' ? 'Reprogramado' : state === 'not_delivered' ? 'Sin entrega' : isNext ? 'Siguiente' : 'Pendiente'}
-                    </Text>
-                  </View>
-                </TouchableOpacity>
+                <View style={visits.length ? s.stopCardWithCash : undefined}>
+                  <TouchableOpacity
+                    style={[s.stopCard, stop?.coverage?.status === 'outside' && s.stopOutside, isDone && s.stopDone, visits.length > 0 && s.stopCardCashHeader, isNext && s.stopNext, isActive && s.stopDragging]}
+                    onPress={() => !isActive && openStopDetail(stop)}
+                    onLongPress={!query && !savingOrder ? drag : undefined}
+                    delayLongPress={220}
+                    disabled={savingOrder}
+                    accessibilityHint={query ? undefined : 'Mantén presionado para mover esta parada'}
+                    activeOpacity={0.75}>
+                    {!query && <View style={s.dragHandle}>
+                      <Text style={s.dragHandleText}>☰</Text>
+                    </View>}
+                    <View style={[s.stopNum, { backgroundColor: color }]}>
+                      <Text style={[s.stopNumText, labelMode === 'letters' && String(stopLabel(stop.stopNumber, labelMode)).length > 1 && { fontSize: 12 }]}>{stopLabel(stop.stopNumber, labelMode)}</Text>
+                    </View>
+                    <View style={s.stopBody}>
+                      <Text style={[s.stopName, isDone && s.textDone]} numberOfLines={1}>
+                        {stop.customerName}
+                      </Text>
+                      {!!query && <Text style={s.stopAddr}>{stop.phone}</Text>}
+                      <Text style={s.stopAddr} numberOfLines={2}>{[stop.fullAddress || navigationDestination(stop) || 'Sin dirección', stop.address2].filter(Boolean).join(' · ')}</Text>
+                      {stop?.coverage?.status === 'outside' ? <Text style={s.coverageChip}>⚠ Fuera de cobertura · {stop.coverage.distanceKm} km</Text> : null}
+                      {stop?.coverage?.status === 'unlocated' ? <Text style={s.coverageChip}>⚠ Dirección sin ubicar</Text> : null}
+                      {stop.visitOrders && <Text style={s.stopHistory}>{stop.visitOrders.length} pedidos · {stop.orderName}</Text>}
+                      {stop.isReturn ? <Text style={s.stopHistory}>↩️ Cambio/devolución · abre para confirmar retiro y reemplazo</Text> : null}
+                      {!isDone && stop.prepaid && <Text style={s.stopPay}>Ya pagado · Saldo $0</Text>}
+                      {isPriorityRetry(stop) && (
+                        <View style={s.retryChip}>
+                          <Text style={s.retryChipTitle}>⚠ PRIORIDAD · REINTENTO</Text>
+                          <Text style={s.retryChipText} numberOfLines={2}>{retryDetail(stop)}</Text>
+                        </View>
+                      )}
+                      {Array.isArray(stop.attemptHistory) && stop.attemptHistory.length > 0 ? (
+                        <Text style={s.stopHistory} numberOfLines={1}>↩️ {stop.attemptHistory.length} intento{stop.attemptHistory.length === 1 ? '' : 's'} anterior{stop.attemptHistory.length === 1 ? '' : 'es'} · revisar motivo</Text>
+                      ) : null}
+                      {stop.durationText ? (
+                        <Text style={s.stopTime}>{stop.distanceText} · {stop.durationText}</Text>
+                      ) : null}
+                      {isDone && pay ? (
+                        <Text style={s.stopPay}>{pay === 'prepaid' ? 'Pagado antes de la entrega' : PAY_LABEL[pay] || pay}</Text>
+                      ) : null}
+                    </View>
+                    <View style={[s.badge, { backgroundColor: color + '22', borderColor: color + '44' }]}>
+                      <Text style={[s.badgeText, { color }]}>
+                        {state === 'entregado' ? 'Entregado' : state === 'partial' ? 'Entrega parcial' : state === 'cancelled' ? 'Cancelado' : state === 'postponed' ? 'Reprogramado' : state === 'not_delivered' ? 'Sin entrega' : isNext ? 'Siguiente' : 'Pendiente'}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                  {visits.length > 0 && (
+                    <View style={s.stopCashBody}>
+                      {visits.map(visit => renderCashVisit(visit, true))}
+                    </View>
+                  )}
+                </View>
               </ScaleDecorator>
             );
           }}
           ListFooterComponent={query ? null : <>
-            {(route.cash_collections || []).map(visit => (
-              <View key={visit.id} style={s.moneyCard}>
-                <Text style={s.moneyTitle}>Cobro en efectivo · {visit.customer_name}</Text>
-                <Text style={s.mutedVisit}>{visit.order_label} · {visit.status === 'collected'
-                  ? `${CLP(visit.collected_amount)} recibido`
-                  : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`}</Text>
-                <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
-                  `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
-                ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
-                  <Text style={{ color:C.blue }}>{visit.destination} · Cómo llegar</Text>
-                </TouchableOpacity>
-                {visit.status === 'pending' && route.status !== 'cancelled' &&
-                  <TouchableOpacity style={s.mapsBtn} accessibilityRole="button"
-                    onPress={() => { setVisitAmount(String(visit.scheduled_balance)); setCashVisit(visit); }}>
-                    <Text style={s.mapsBtnText}>Registrar visita</Text>
-                  </TouchableOpacity>}
-              </View>
-            ))}
-            {allDone && !route.cash_collections?.some(visit => visit.status === 'pending') && (
+            {allDone && !cashVisits.some(visit => visit.status === 'pending') && (
             <View style={s.summary}>
               <Text style={s.summaryText}>
                 🎉 Ruta completada: {doneCount} entregados{partialCount ? ` · ${partialCount} parciales` : ''}{failedCount ? ` · ${failedCount} cancelados` : ''}{postponedCount ? ` · ${postponedCount} reprogramados` : ''}{notDeliveredCount ? ` · ${notDeliveredCount} sin entrega` : ''}
@@ -714,6 +776,11 @@ const s = StyleSheet.create({
 
   moneyCard:    { backgroundColor: C.card, borderRadius: R.lg, borderWidth: 1, borderColor: C.green + '55', marginHorizontal: 12, marginTop: 10, padding: 15, gap: 11, ...shadowSoft },
   moneyHead:    { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cashVisit:    { gap: 6, marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: C.borderSoft },
+  cashDirections: { color: C.blue, fontSize: 13, paddingVertical: 4 },
+  stopCardWithCash: { marginHorizontal: 12, marginTop: 9, backgroundColor: C.card, borderWidth: 1, borderColor: C.borderSoft, borderRadius: R.md, ...shadowSoft },
+  stopCardCashHeader: { marginHorizontal: 0, marginTop: 0, borderWidth: 0, ...shadowSoft, elevation: 0, shadowOpacity: 0 },
+  stopCashBody: { paddingHorizontal: 14, paddingBottom: 14 },
   mutedVisit:   { color: C.muted, fontSize: 13 },
   moneyTitle:   { color: C.text, fontSize: 14, fontWeight: '800' },
   moneyValue:   { color: C.text, fontSize: 16, fontWeight: '900' },
