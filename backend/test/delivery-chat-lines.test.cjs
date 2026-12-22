@@ -91,7 +91,8 @@ test('solo se leen las líneas de la parada autorizada y 6413 nunca envía desde
 
   const otherOrg = response();
   await handler(router, 'get', '/chats')({ orgId: 11, userId: 7, role: 'repartidor' }, otherOrg);
-  assert.deepEqual(otherOrg.body.chats, []);
+  assert.equal(otherOrg.code, 200);
+  assert.equal(otherOrg.body.chats.length, 0);
 
   assert.equal((await chat('get', 'primary', 8)).code, 404);
   assert.equal((await chat('get', 'primary', 7, '/routes/:id/stops/chat', 11)).code, 404);
