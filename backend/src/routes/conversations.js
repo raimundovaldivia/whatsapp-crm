@@ -485,7 +485,8 @@ router.put('/:id/messages/:messageId/reaction', requireRole('owner', 'admin', 's
       return res.status(409).json({ success: false, error: 'Las reacciones están disponibles en los chats de Evolution.' });
     }
     const { rows: [message] } = await getPool().query(
-      'SELECT whatsapp_message_id, direction FROM messages WHERE id = $1 AND conversation_id = $2 AND status IS DISTINCT FROM $3',
+      `SELECT whatsapp_message_id, direction FROM messages WHERE id = $1 AND conversation_id = $2
+        AND status IS DISTINCT FROM $3 AND type IS DISTINCT FROM 'deleted'`,
       [messageId, conversationId, 'failed']
     );
     if (!message?.whatsapp_message_id) {
@@ -516,6 +517,87 @@ router.delete('/:id/messages/:messageId/queue', requireRole('owner', 'admin', 's
     io?.to(`org_${req.orgId}`).emit(`new_message_${req.orgId}`, { message, conversation });
     res.json({ success: true, data: message });
   } catch { res.status(500).json({ error: 'No se pudo cancelar el mensaje' }); }
+});
+
+router.delete('/:id/messages/:messageId', requireRole('owner', 'admin', 'supervisor', 'agent'), async (req, res) => {
+  const conversationId = Number(req.params.id);
+  const messageId = Number(req.params.messageId);
+  const scope = req.query.scope;
+  if (![conversationId, messageId].every(id => Number.isSafeInteger(id) && id > 0)
+      || !['resel', 'everyone'].includes(scope)) {
+    return res.status(400).json({ error: 'Mensaje u opción de borrado inválida.' });
+  }
+
+  let connection;
+  let requestedRevocation = false;
+  try {
+    const conversation = await db.getConversationById(conversationId, req.orgId);
+    if (!conversation) return res.status(404).json({ error: 'Conversación no encontrada.' });
+    const channel = scope === 'everyone' && conversation.whatsapp_channel_id
+      ? await db.getWhatsappChannel(req.orgId, conversation.whatsapp_channel_id)
+      : null;
+    connection = await getPool().connect();
+    await connection.query('BEGIN');
+    const { rows: [original] } = await connection.query(
+      `SELECT m.* FROM messages m
+        JOIN conversations c ON c.id = m.conversation_id
+        WHERE c.organization_id = $1 AND c.id = $2 AND m.id = $3
+        FOR UPDATE OF m`,
+      [req.orgId, conversationId, messageId],
+    );
+    if (!original) return res.status(404).json({ error: 'Mensaje no encontrado.' });
+    if (original.type === 'deleted') {
+      return res.status(409).json({ error: 'Este mensaje ya fue borrado de Resel.' });
+    }
+    if (['queued', 'processing'].includes(original.outbound_queue?.state)) {
+      return res.status(409).json({ error: 'Cancela el envío pendiente antes de borrar el mensaje.' });
+    }
+    if (scope === 'everyone') {
+      const sentRecently = Date.now() - new Date(original.created_at).getTime() < 48 * 60 * 60 * 1000;
+      if (channel?.provider !== 'evolution' || original.direction !== 'outbound' ||
+          !original.whatsapp_message_id || original.status === 'failed' || !sentRecently) {
+        return res.status(409).json({ error: 'WhatsApp permite solicitar el borrado para todos durante dos días para mensajes enviados por Evolution.' });
+      }
+      try {
+        const evolution = require('../services/evolution-whatsapp');
+        await evolution.deleteMessageForEveryone(original, conversation.phone_number, channel);
+        requestedRevocation = true;
+      } catch (error) {
+        console.warn('[Conv] Error solicitando borrado por Evolution:', error.response?.status || error.code || error.name);
+        return res.status(502).json({ error: 'Evolution no confirmó la solicitud de borrado. Revisa el mensaje en WhatsApp antes de volver a intentar.' });
+      }
+    }
+
+    const { rows: [message] } = await connection.query(
+      `UPDATE messages SET type = 'deleted', content = 'Mensaje eliminado', media_id = NULL,
+         reactions = '{}'::jsonb, reply_quote = NULL, delivery_error = NULL
+         WHERE id = $1 RETURNING *`,
+      [messageId],
+    );
+    await connection.query('DELETE FROM message_media_blobs WHERE organization_id = $1 AND message_id = $2', [req.orgId, messageId]);
+    const { rowCount } = await connection.query(
+      `UPDATE conversations SET last_message = $3
+        WHERE id = $1 AND organization_id = $2 AND last_message = $4
+          AND $5 = (SELECT id FROM messages WHERE conversation_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1)`,
+      [conversationId, req.orgId, message.content, original.content, messageId],
+    );
+    await connection.query('COMMIT');
+    connection.release();
+    connection = null;
+    const update = { conversationId, message, previousPreview: rowCount ? original.content : null };
+    io?.to(`org_${req.orgId}`).emit(`new_message_${req.orgId}`, { deletedMessage: update });
+    return res.json({ success: true, data: update });
+  } catch (error) {
+    console.error('[Conv] Error borrando mensaje:', error.code || error.name);
+    return res.status(500).json({ error: requestedRevocation
+      ? 'Evolution aceptó la solicitud, pero Resel no pudo actualizar el chat. Revisa el mensaje en WhatsApp.'
+      : 'No se pudo borrar el mensaje de Resel.' });
+  } finally {
+    if (connection) {
+      const rollbackError = await connection.query('ROLLBACK').then(() => undefined, error => error);
+      connection.release(rollbackError);
+    }
+  }
 });
 
 router.get('/stickers', async (req, res) => {
