@@ -1,0 +1,26 @@
+name: Publish Central login fix to Expo
+on:
+  push:
+    branches: [release/central-login-expo]
+    paths: [.github/workflows/publish-central-login.yml]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile-admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Publish Android update to Central preview
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_API_URL: https://whatsapp-crm-api-production-f804.up.railway.app
+        run: |
+          test -n "$EXPO_TOKEN" || { echo "EXPO_TOKEN is required"; exit 1; }
+          npx --yes eas-cli update --channel preview --platform android --environment preview --message "Central: acceso con selección de empresa" --non-interactive
