@@ -1,0 +1,12 @@
+name: Publicar cobros en pedidos y mapa de Despachos
+jobs:
+  publish_preview:
+    name: Actualizar Despachos para Android interno
+    type: update
+    environment: production
+    env:
+      EXPO_PUBLIC_API_URL: https://whatsapp-crm-api-production-f804.up.railway.app
+    params:
+      platform: android
+      channel: preview
+      message: Cobros dentro de los pedidos y pines con $ en el mapa
