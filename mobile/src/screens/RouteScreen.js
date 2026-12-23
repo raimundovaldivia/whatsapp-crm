@@ -279,6 +279,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
       routeId,
       stopKey,
       recordedStatus: stateOf(stop),
+      routeStatus: route.status,
       orderStatuses: statuses,
       recordedPayment: payments[stopKey],
       isFirstPurchase: route?.firstPurchaseStopKeys?.includes(stopKey) === true,
