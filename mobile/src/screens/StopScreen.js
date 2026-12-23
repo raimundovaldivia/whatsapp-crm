@@ -24,7 +24,7 @@ const ATTEMPT_LABEL = {
 export default function StopScreen({ route: navRoute, navigation }) {
   // onComplete es opcional y legacy: RouteScreen se refresca sola al volver.
   const { stop, routeId, stopKey, stopNumber, stopLabel, totalStops, onComplete, isFirstPurchase } = navRoute.params;
-  const { recordedStatus, recordedPayment, orderStatuses = {} } = navRoute.params;
+  const { recordedStatus, recordedPayment, routeStatus, orderStatuses = {} } = navRoute.params;
   const isGroup = Array.isArray(stop.visitOrders);
   const [amountDue, setAmountDue] = useState(Number(stop.amountDue) || 0);
   const alreadyDelivered = ['entregado', 'partial'].includes(recordedStatus);
@@ -44,6 +44,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
   const [outcomeMode, setOutcomeMode] = useState(null); // choose | cancel | postpone | other
   const [outcomeReason, setOutcomeReason] = useState('');
   const [postponeDate,   setPostponeDate]   = useState(null); // YYYY-MM-DD
+  const [expectedPaymentMethods, setExpectedPaymentMethods] = useState({});
   const [paidWith,      setPaidWith]      = useState(recordedPayment);
   const [splitPayment,  setSplitPayment]  = useState(false);
   const [splitCash,     setSplitCash]     = useState('');
@@ -444,6 +445,18 @@ export default function StopScreen({ route: navRoute, navigation }) {
     }
   }
 
+  async function saveExpectedPayment(orderKey, previousMethod, method) {
+    setLoading(true);
+    try {
+      const result = await correctStopPayment(routeId, orderKey, previousMethod, method, { pendingDelivery: true });
+      setExpectedPaymentMethods(current => ({ ...current, [orderKey]: result.paymentMethod }));
+    } catch (err) {
+      Alert.alert('No se pudo cambiar el método de pago', err.response?.data?.error || err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   function confirmPaymentCorrection() {
     const method = paidWith === 'efectivo' ? 'transferencia' : 'efectivo';
     const label = method === 'efectivo' ? 'Efectivo' : 'Transferencia';
@@ -653,6 +666,29 @@ export default function StopScreen({ route: navRoute, navigation }) {
           ))}
           <Text style={s.historyHint}>Este pedido ya salió antes. Revisa el motivo antes de visitar al cliente.</Text>
         </View>
+      )}
+
+      {routeStatus === 'in_progress' && !done && !askingPayment && !partialMode && !outcomeMode && (
+        (stop.visitOrders || [stop]).map(order => {
+          const key = `${order.source}_${order.id}`;
+          const method = expectedPaymentMethods[key] ?? order.expectedPaymentMethod ?? null;
+          if (!['bot', 'shopify'].includes(order.source) || (orderStatuses[key] || 'pending') !== 'pending' ||
+              order.prepaid || (method && !['efectivo', 'transferencia'].includes(method))) return null;
+          return (
+            <View key={key} style={s.infoCard}>
+              <Text style={s.infoLabel}>Medio de pago previsto{isGroup ? ` · ${order.orderName || order.id}` : ''}</Text>
+              {['efectivo', 'transferencia'].map(option => (
+                <TouchableOpacity key={option} style={s.partialActionBtn}
+                  accessibilityRole="button" accessibilityState={{ selected: method === option }}
+                  disabled={loading || method === option} onPress={() => saveExpectedPayment(key, method, option)}>
+                  <Text style={s.partialActionTitle}>
+                    {method === option ? '✓ ' : ''}{option === 'efectivo' ? 'Efectivo' : 'Transferencia'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          );
+        })
       )}
 
       {/* ─── Acciones ─── */}
