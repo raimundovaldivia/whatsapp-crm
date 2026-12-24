@@ -242,10 +242,24 @@ async function getAccountProofDetails(pool, orgId, proofId) {
   const phones = [proof.customer_phone, proof.conversation_phone].map(phone).filter(Boolean)
     .flatMap(number => /^569\d{8}$/.test(number) ? [number, number.slice(2)] : [number]);
   const can_link = canLink(proof);
-  const orders = can_link ? await getOrders(pool, orgId, { conversation_id: proof.conversation_id }, null, phones) : [];
+  const [orders, { rows: history }] = await Promise.all([
+    can_link ? getOrders(pool, orgId, { conversation_id: proof.conversation_id }, null, phones) : [],
+    pool.query(
+      `SELECT p.id, p.order_id, p.status, p.created_at, p.extracted_amount
+         FROM payment_proofs p
+         LEFT JOIN conversations c ON c.id=p.conversation_id AND c.organization_id=p.organization_id
+        WHERE p.organization_id=$1 AND (p.id=$2 OR p.conversation_id=$3 OR EXISTS (
+          SELECT 1 FROM unnest(ARRAY[p.customer_phone,c.phone_number]) AS numbers(phone)
+           WHERE regexp_replace(split_part(split_part(numbers.phone,'@',1),':',1),'[^0-9]','','g')=ANY($4::text[])
+        ))
+        ORDER BY p.created_at DESC NULLS LAST, p.id DESC`,
+      [orgId, proofId, proof.conversation_id, phones]
+    ),
+  ]);
   return {
     order_id: proof.order_id, status: proof.status, can_link,
     extracted_amount: proof.extracted_amount, extracted_reference: proof.extracted_reference,
+    history,
     orders: orders.map(order => ({
       id: order.id, label: `#DR-${order.id}`, charge_date: order.delivered_at || order.created_at,
       amount: Number(order.total_price), balance: balance(order), paid: paid(order),

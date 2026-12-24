@@ -15,6 +15,7 @@ const fmtDate = value => value ? new Date(value).toLocaleDateString('es-CL', { d
 const orderKey = order => `${order.source}:${order.id}`;
 const isCashOrder = order => order.payment_method === 'efectivo';
 const reminderCount = order => Number(order.charge_request_count) || 0;
+const voucherStatusLabels = { pending:'Pendiente', pre_verified:'Por revisar', verified:'Verificado', rejected:'Rechazado' };
 const collectionLabels = { in_collection: 'En cobranza', proof_under_review: 'Comprobante en revisión' };
 const reminderStages = ['Pedir el comprobante', 'Preguntar si vio el mensaje anterior', 'Volver a pedir el comprobante por favor'];
 const dailyCollectionErrors = {
@@ -126,6 +127,10 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [voucherReference, setVoucherReference] = useState('');
   const [voucherSaveError, setVoucherSaveError] = useState('');
   const [voucherNotice, setVoucherNotice] = useState('');
+  const [voucherHistoryOpen, setVoucherHistoryOpen] = useState(false);
+  const [voucherHistoryFilter, setVoucherHistoryFilter] = useState('all');
+  const voucherHistory = (voucher?.proof?.history || []).filter(item => voucherHistoryFilter === 'all'
+    || (voucherHistoryFilter === 'linked' ? item.order_id != null : item.order_id == null));
   const voucherOrder = voucher?.proof?.orders?.find(order => order.id === voucher.selectedOrderId);
   const canVerifyVoucher = voucher?.proof?.can_link && voucherOrder?.id === voucher.proof.order_id;
   const [sendingReminders, setSendingReminders] = useState(false);
@@ -147,6 +152,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     setVoucherImageUrl(null);
     setVoucherLoading(false);
     setVoucherError('');
+    setVoucherHistoryOpen(false);
+    setVoucherHistoryFilter('all');
   }, []);
 
   const openVoucher = useCallback(async details => {
@@ -275,7 +282,10 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       });
       if (authSession.isCurrent(sessionToken)) {
         if (action === 'link') {
-          setVoucher(previous => ({ ...previous, proof: { ...previous.proof, ...proof } }));
+          setVoucher(previous => ({ ...previous, proof: {
+            ...previous.proof, ...proof,
+            history: previous.proof.history?.map(item => item.id === Number(id) ? { ...item, ...proof } : item),
+          } }));
           setVoucherNotice(`Comprobante vinculado a ${order.label}.`);
           setPaymentNotice(`Comprobante vinculado a ${order.label}.`);
           await load({ preserveList:true });
@@ -1076,6 +1086,42 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             </div>
             <button type="button" aria-label="Cerrar comprobante" disabled={voucherSaveRef.current} onClick={closeVoucher} style={{ border:'none', background:'none', color:colors.textSecondary, cursor:'pointer', display:'flex', padding:5 }}><X size={18} /></button>
           </div>
+          {!voucherLoading && !voucherError && !!voucher.proof?.history?.length && (
+            <details open={voucherHistoryOpen} onToggle={event => setVoucherHistoryOpen(event.currentTarget.open)}
+              style={{ borderBottom:`1px solid ${colors.border}`, padding:'10px 16px' }}>
+              <summary style={{ cursor:'pointer', color:colors.textPrimary }}>
+                Historial de comprobantes ({voucher.proof.history.length})
+              </summary>
+              <label style={{ display:'flex', flexWrap:'wrap', gap:8, alignItems:'center', marginTop:10 }}>
+                Asociación
+                <select style={inputStyle} value={voucherHistoryFilter} disabled={busy}
+                  onChange={event => setVoucherHistoryFilter(event.target.value)}>
+                  <option value="all">Todos</option>
+                  <option value="linked">Con pedido</option>
+                  <option value="unlinked">Sin pedido</option>
+                </select>
+              </label>
+              {voucherHistory.length ? (
+                <ul style={{ listStyle:'none', margin:'8px 0 0', padding:0, maxHeight:'min(190px, 30vh)', overflowY:'auto' }}>
+                  {voucherHistory.map(item => (
+                    <li key={item.id} style={{ display:'flex', flexWrap:'wrap', gap:8, alignItems:'center',
+                      justifyContent:'space-between', padding:'6px 0', borderBottom:`1px solid ${colors.border}` }}>
+                      <span>
+                        {fmtDate(item.created_at)} · {item.extracted_amount == null ? 'Monto sin registrar' : CLP(item.extracted_amount)}
+                        {' · '}{item.order_id == null ? 'Sin pedido' : `Pedido #DR-${item.order_id}`}
+                        {voucherStatusLabels[item.status] && ` · ${voucherStatusLabels[item.status]}`}
+                      </span>
+                      {item.id === Number(voucher.id) ? <strong>En pantalla</strong> : (
+                        <button type="button" style={inputStyle} disabled={busy} onClick={() => openVoucher({
+                          id:item.id, orderId:item.order_id, customerMatch:true,
+                        })}>Abrir comprobante</button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : <div style={{ marginTop:8, color:colors.textSecondary }}>No hay comprobantes con este filtro.</div>}
+            </details>
+          )}
           <div style={{ minHeight:260, padding:16, display:'flex', alignItems:'center', justifyContent:'center' }}>
             {voucherLoading ? <div style={{ color:colors.textMuted }}>Cargando comprobante…</div>
               : voucherError ? <div style={{ color:colors.dangerSoft, textAlign:'center' }}>{voucherError}<br /><button onClick={() => openVoucher(voucher)} style={{ ...inputStyle, marginTop:12, cursor:'pointer' }}>Reintentar</button></div>

@@ -19,7 +19,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
     "payment_transfer_amount numeric, payment_marked_at timestamptz, payment_marked_by int, " +
     "payment_record_source text, delivered_at timestamptz, delivery_date date, created_at timestamptz DEFAULT NOW(), updated_at timestamptz);" +
     "CREATE TABLE payment_proofs (id serial PRIMARY KEY, organization_id int, conversation_id int, order_id int, " +
-    "media_id text, customer_phone text, customer_name text, status text DEFAULT 'pending', " +
+    "media_id text, customer_phone text, customer_name text, status text DEFAULT 'pending', created_at timestamptz DEFAULT NOW(), " +
     "extracted_amount numeric, extracted_reference text, verification_method text, amount_matches bool, bank_movement_id int);" +
     "CREATE TABLE organizations (id int PRIMARY KEY); INSERT INTO organizations VALUES (1), (2);" +
     "CREATE TABLE payment_account_credits (proof_id int PRIMARY KEY, organization_id int, order_id int," +
@@ -130,6 +130,10 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   const beforeLink = (await db.query('SELECT * FROM orders ORDER BY id')).rows;
   const options = await getAccountProofDetails(pool, 1, 102);
   assert.equal(options.order_id, 6);
+  assert.equal(options.history.find(item => item.id === 102).order_id, 6);
+  assert.equal(options.history.find(item => item.id === 105).order_id, null);
+  assert.ok(options.history.some(item => item.status === 'verified'));
+  assert.ok(!options.history.some(item => item.id === 103));
   assert.ok(options.orders.some(order => order.id === 7 && order.label === '#DR-7' && order.balance === 14900));
   assert.ok(!options.orders.some(order => [2, 3, 4, 8].includes(order.id)));
   await assert.rejects(linkAccount(102, 3, 6), { status: 404 });
@@ -145,6 +149,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   assert.deepEqual(await linkAccount(102, 7, 6), { order_id: 7, status: 'pending' });
   await assert.rejects(linkAccount(102, 5, 6), { status: 409 });
   assert.equal((await getAccountProofDetails(pool, 1, 102)).order_id, 7);
+  assert.equal((await getAccountProofDetails(pool, 1, 105)).history.find(item => item.id === 102).order_id, 7);
   assert.deepEqual((await db.query('SELECT * FROM orders ORDER BY id')).rows, beforeLink);
   assert.equal((await verifyAccount(102, 7, 14900, 'OP-8877')).verification_method, 'chat_payment');
   assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM order_installments WHERE order_id='5'")).rows[0].count, 1);
