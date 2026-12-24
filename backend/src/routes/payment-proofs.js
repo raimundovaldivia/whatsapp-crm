@@ -32,7 +32,10 @@ router.get('/', async (req, res) => {
 router.get('/accounts', async (req, res) => {
   try {
     const includeDeliveryRoutes = ['owner', 'admin', 'supervisor', 'coordinador'].includes(req.role);
-    res.json({ success: true, ...(await paymentAccounts.getAccounts(req.orgId, req.query.month, { includeDeliveryRoutes, canEditPayments: req.role !== 'coordinador' && includeDeliveryRoutes })) });
+    const canEditPayments = req.role !== 'coordinador' && includeDeliveryRoutes;
+    res.json({ success: true, ...(await paymentAccounts.getAccounts(req.orgId, req.query.month, {
+      includeDeliveryRoutes, canEditPayments, paymentHistoryViewer: canEditPayments ? req.userId : null,
+    })) });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, error: err.message });
   }

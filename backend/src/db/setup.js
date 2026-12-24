@@ -83,6 +83,10 @@ async function ensureOrderInstallments(client) {
   `);
 }
 
+async function ensureOrderPaymentHistory(client) {
+  await client.query(require('../services/order-payment-history').PAYMENT_HISTORY_SCHEMA);
+}
+
 // El crédito se conserva si se elimina el chat o el pedido de origen.
 async function ensurePaymentAccountCredits(client) {
   await client.query(`
@@ -2210,6 +2214,7 @@ async function setupDatabase() {
     await ensureOrderInstallments(client);
     await ensureDeliveryCashCollections(client);
     await ensurePaymentAccountCredits(client);
+    await ensureOrderPaymentHistory(client);
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);
     await ensureCustomerStatisticsSchema(client);
@@ -2221,4 +2226,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };
+module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureOrderPaymentHistory, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };

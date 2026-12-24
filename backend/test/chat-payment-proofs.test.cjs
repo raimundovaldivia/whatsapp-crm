@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
-const { ensureOrderInstallments } = require('../src/db/setup');
+const { ensureOrderInstallments, ensureOrderPaymentHistory } = require('../src/db/setup');
 const { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
 
 test('chat vouchers apply once, support installments and keep existing paid orders intact', async t => {
@@ -35,6 +35,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
     "(4,2,3,'paid',27500,'transferencia',NOW(),NULL,NULL);"
   );
   await ensureOrderInstallments({ query: db.exec.bind(db) });
+  await ensureOrderPaymentHistory({ query: db.exec.bind(db) });
   const apply = (id, orderId, action, amount, reference) =>
     updateFromChat(pool, 1, 7, id, { action, orderId, amount, reference });
   assert.deepEqual((await getContext(pool, 1, 1)).orders.map(row => row.id).sort(), [1,2]);
@@ -73,6 +74,8 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   assert.equal(full.verification_method, 'chat_payment');
   assert.equal(full.credit_amount, 500);
   assert.equal((await apply(3, 1, 'verify', 18000, 'OP-5678')).credit_amount, 500);
+  const audit = await db.query('SELECT action, amount::int, actor_id, proof_id FROM order_payment_history WHERE order_id=$1', ['1']);
+  assert.deepEqual(audit.rows, [{ action: 'verified', amount: 17500, actor_id: 7, proof_id: full.id }]);
   assert.equal((await getContext(pool, 1, 3)).orders.find(row => row.id === 1).paid, true);
   await assert.rejects(apply(3, 2, 'link'), { status: 409 });
   const orderBefore = (await db.query('SELECT * FROM orders WHERE id=2')).rows[0];

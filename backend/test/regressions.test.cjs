@@ -478,6 +478,18 @@ test('purchase history records manual bot and Shopify payments with method and a
     const paidShopify=(await f.query("SELECT financial_status,payment_method,payment_cash_amount,payment_record_source FROM shopify_orders WHERE shopify_order_id='gid://shopify/Order/42'")).rows[0];
     assert.equal(paidShopify.financial_status,'paid');assert.equal(paidShopify.payment_method,'efectivo');
     assert.equal(Number(paidShopify.payment_cash_amount),200);assert.equal(paidShopify.payment_record_source,'manual_history');
+
+    const retry=response();
+    await handler(router,'patch','/history-payment')({orgId:1,userId:10,body:{source:'bot',id:1,paymentMethod:'transferencia'}},retry);
+    assert.equal(retry.code,200);
+    assert.equal(retry.body.alreadyPaid,true);
+    const audit=(await f.query(
+      'SELECT source, order_id, action, amount::int, actor_id FROM order_payment_history WHERE organization_id=1 ORDER BY id'
+    )).rows;
+    assert.deepEqual(audit, [
+      {source:'bot',order_id:'1',action:'marked',amount:100,actor_id:10},
+      {source:'shopify',order_id:'gid://shopify/Order/42',action:'marked',amount:200,actor_id:10},
+    ]);
   } finally {await f.engine.close();}
 });
 test('stale in-transit routes become auditable delivery incidents the next day',async()=>{

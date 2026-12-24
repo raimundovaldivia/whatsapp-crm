@@ -5,10 +5,15 @@ const { test } = require('node:test');
 const vm = require('node:vm');
 const { PGlite } = require(process.env.RESEL_TEST_PGLITE || '@electric-sql/pglite');
 
+const paymentHistory = require('../src/services/order-payment-history');
+
 test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos', async t => {
   const db = await PGlite.create();
   t.after(() => db.close());
   await db.exec(`
+    CREATE TABLE organizations (id integer PRIMARY KEY);
+    INSERT INTO organizations VALUES (1), (2);
+    CREATE TABLE conversations (id integer, organization_id integer, contact_name text, phone_number text);
     CREATE TABLE orders (
       id integer PRIMARY KEY, organization_id integer, status text, shopify_order_id text,
       created_at timestamp DEFAULT NOW(), updated_at timestamp DEFAULT NOW(), delivered_at timestamp,
@@ -44,6 +49,7 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
     INSERT INTO delivery_routes VALUES
       (20, 1, 'completed', '{"bot_4":"entregado"}', '{"bot_4":"efectivo"}', '[]');
   `);
+  await db.exec(paymentHistory.PAYMENT_HISTORY_SCHEMA);
   const handlers = new Map();
   const router = {
     use() {}, get() {}, post() {}, delete() {},
@@ -55,6 +61,7 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
       query: db.query.bind(db), release() {},
     }) }) },
     '../middleware/auth': { requireRole: () => () => {} },
+    '../services/order-payment-history': paymentHistory,
     '../services/delivery-follow-up': { deliveryFollowUp: () => null },
     '../services/order-installments': { installmentTotal: async () => 7000, transferAmount: () => 18063 },
     '../utils/payment-breakdown': require('../src/utils/payment-breakdown'),
@@ -87,6 +94,9 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
   assert.equal(restored.body.data.payment_method, 'transferencia');
   assert.equal(Number(restored.body.data.payment_transfer_amount), 18063);
   assert.equal((await reset(1, token)).statusCode, 200);
+  assert.deepEqual((await db.query(
+    "SELECT action FROM order_payment_history WHERE organization_id=1 AND source='bot' AND order_id='1' ORDER BY id"
+  )).rows.map(row => row.action), ['marked', 'reset']);
   assert.equal((await db.query('SELECT * FROM payment_proofs WHERE order_id=1')).rows.length, 2);
   assert.equal((await reset(2, token)).statusCode, 404);
 

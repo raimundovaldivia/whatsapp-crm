@@ -15,6 +15,7 @@ const router      = express.Router();
 const db          = require('../db/database');
 const { getPool } = require('../db/database');
 const { installmentTotal, transferAmount } = require('../services/order-installments');
+const { recordPaymentHistory } = require('../services/order-payment-history');
 const shopifyApi  = require('../services/shopify-api');
 const collection  = require('../services/payment-collection');
 const { paymentBreakdown, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver } = require('../utils/payment-breakdown');
@@ -1535,6 +1536,10 @@ router.patch('/history-payment', async (req, res) => {
             WHERE id=$5 AND organization_id=$6 RETURNING *`,
           [paymentMethod, amounts.cash, amounts.transfer, req.userId, key, req.orgId, displayedBotStatus(order)]
         );
+    await recordPaymentHistory(client, {
+      orgId: req.orgId, source, order: result.rows[0], action: 'marked',
+      amount: Math.max(0, total - installments), actorId: req.userId,
+    });
     if (cashWasReset) {
       await saveRoutePayment(client, req.orgId, stopKey, routeIds, paymentMethod, {
         ...amounts, ...(amounts.cash > 0 && { cashPaidOn: todayISOChile() }),
@@ -1966,6 +1971,15 @@ async function unmarkPaid(req, res, source) {
       [status, id, req.orgId, manualHistory || cashReset, cashReset]
     );
     if (cashReset) await saveRoutePayment(client, req.orgId, stopKey, routeIds, null, { cash: 0, transfer: 0, cashPending: true });
+    const installments = cashReset ? 0 : await installmentTotal(client, req.orgId, source, id);
+    const amount = Math.max(0, Math.round(Number(order.total_price) || 0) - installments);
+    if (manualHistory && order.payment_mark) {
+      await recordPaymentHistory(client, {
+        orgId: req.orgId, source, order, action: 'marked', amount,
+        actorId: order.payment_marked_by, previousMark: order.payment_mark,
+      });
+    }
+    await recordPaymentHistory(client, { orgId: req.orgId, source, order, action: 'reset', amount, actorId: req.userId });
     await client.query('COMMIT');
     return res.json({ success: true, data: dispatchSummary(updated) });
   } catch (err) {

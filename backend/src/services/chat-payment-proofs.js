@@ -1,4 +1,5 @@
 const { installmentTotal, recordInstallmentInTransaction, transferAmount } = require('./order-installments');
+const { recordPaymentHistory } = require('./order-payment-history');
 const { randomUUID } = require('node:crypto');
 const { normalizePhone } = require('./customer-identity');
 
@@ -136,6 +137,9 @@ async function verify(client, orgId, userId, order, proof, input, { allowUnlinke
         "WHERE organization_id=$1 AND id=$2",
         [orgId, order.id, userId ?? null]
       );
+      await recordPaymentHistory(client, {
+        orgId, source: 'bot', order, action: 'verified', amount: remaining, actorId: userId, proofId: proof.id,
+      });
       method = 'chat_payment';
       credit = amount - remaining;
       if (credit > 0) {

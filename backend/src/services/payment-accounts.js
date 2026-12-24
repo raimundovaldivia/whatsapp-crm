@@ -2,6 +2,8 @@ const { getPool, normalizePhone } = require('../db/database');
 const { canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod } = require('../utils/payment-breakdown');
 const { getCustomerReviewableProofs, getPendingCharges } = require('./payment-collection');
 
+const { getPaymentHistory } = require('./order-payment-history');
+
 const OPENING_DATE = '2026-09-01';
 
 function digits(value) { return String(value || '').replace(/\D/g, '').slice(-8); }
@@ -40,11 +42,11 @@ async function getDeliveredRoutes(pool, orgId) {
   return routes;
 }
 
-async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEditPayments = false } = {}) {
+async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEditPayments = false, paymentHistoryViewer = null } = {}) {
   const pool = getPool();
   const bounds = monthBounds(month);
   const baseline = new Date(`${OPENING_DATE}T00:00:00.000Z`);
-  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes, installmentsResult, creditsResult] = await Promise.all([
+  const [ordersResult, proofsResult, movementsResult, monthlyOrdersResult, reviewableProofs, collectionOrders, reportResult, routes, installmentsResult, creditsResult, paymentHistory] = await Promise.all([
     pool.query(
       `WITH account_orders AS (
        SELECT 'bot' AS source, o.id::text AS id, CONCAT('#DR-', o.id) AS label,
@@ -174,6 +176,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
          FROM payment_account_credits WHERE organization_id=$1 AND created_at < $2 ORDER BY created_at DESC, proof_id DESC`,
       [orgId, bounds.end.toISOString()]
     ),
+    paymentHistoryViewer == null ? null : getPaymentHistory(pool, orgId, bounds.key),
   ]);
   const collectionStates = new Map(collectionOrders.map(order => [
     `${order.source}:${order.id}`,
@@ -340,6 +343,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
   return {
     month: bounds.key, openingDate: OPENING_DATE, accounts: result, dailyCollection,
     delivery_routes_available: includeDeliveryRoutes,
+    ...(paymentHistory && { payment_history: paymentHistory, payment_history_viewer: paymentHistoryViewer }),
     summary: {
       customers: result.length,
       debtors: result.filter(a => a.closing_balance > 0).length,
