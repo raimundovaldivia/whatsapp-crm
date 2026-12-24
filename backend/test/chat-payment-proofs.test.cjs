@@ -98,7 +98,12 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   await assert.rejects(verifyAccount(103, 5, 14900, 'OP-1122'), { status: 404 });
   assert.equal((await db.query('SELECT order_id FROM payment_proofs WHERE id=101')).rows[0].order_id, null);
   await db.query("UPDATE payment_proofs SET extracted_amount=5000, extracted_reference='OP-1122' WHERE id=101");
-  assert.deepEqual(await getAccountProofDetails(pool, 1, 101), { extracted_amount: '5000', extracted_reference: 'OP-1122' });
+  const accountProof = await getAccountProofDetails(pool, 1, 101);
+  assert.equal(accountProof.extracted_amount, '5000');
+  assert.equal(accountProof.extracted_reference, 'OP-1122');
+  assert.equal(accountProof.order_id, null);
+  assert.equal(accountProof.can_link, true);
+  assert.deepEqual(accountProof.orders.map(order => order.id).sort(), [1, 5, 6]);
   await assert.rejects(getAccountProofDetails(pool, 2, 101), { status: 404 });
   assert.equal((await verifyAccount(101, 5, 5000, 'OP-1122')).verification_method, 'chat_installment');
   await verifyAccount(101, 5, 5000, 'OP-1122');
@@ -110,6 +115,38 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   const credits = (await db.query('SELECT order_id, amount FROM payment_account_credits ORDER BY order_id')).rows;
   assert.deepEqual(credits, [{ order_id: 1, amount: 500 }, { order_id: 5, amount: 100 }]);
   assert.equal((await db.query('SELECT status FROM orders WHERE id=5')).rows[0].status, 'paid');
+
+  const linkAccount = (proofId, orderId, expectedOrderId) =>
+    verifyFromAccounts(pool, 1, 7, proofId, { action: 'link', orderId, expectedOrderId });
+  await db.exec(`
+    INSERT INTO conversations VALUES (7,1,'911111111','Mismo cliente');
+    INSERT INTO orders (id,organization_id,conversation_id,status,total_price,payment_method,customer_phone) VALUES
+      (7,1,7,'entregado',14900,'transferencia','+56 9 1111 1111'),
+      (8,1,1,'cancelado',14900,'transferencia','911111111');
+    INSERT INTO payment_proofs (id,organization_id,conversation_id,order_id,customer_phone,status,bank_movement_id) VALUES
+      (105,1,1,NULL,'56911111111','pending',NULL),
+      (106,1,1,6,'56911111111','pre_verified',123);
+  `);
+  const beforeLink = (await db.query('SELECT * FROM orders ORDER BY id')).rows;
+  const options = await getAccountProofDetails(pool, 1, 102);
+  assert.equal(options.order_id, 6);
+  assert.ok(options.orders.some(order => order.id === 7 && order.label === '#DR-7' && order.balance === 14900));
+  assert.ok(!options.orders.some(order => [2, 3, 4, 8].includes(order.id)));
+  await assert.rejects(linkAccount(102, 3, 6), { status: 404 });
+  await assert.rejects(linkAccount(102, 4, 6), { status: 404 });
+  await assert.rejects(linkAccount(102, 8, 6), { status: 404 });
+  await assert.rejects(linkAccount(103, 7, null), { status: 404 });
+  await assert.rejects(linkAccount(104, 7, 5), { status: 409 });
+  await assert.rejects(linkAccount(106, 7, 6), { status: 409 });
+  assert.equal((await getAccountProofDetails(pool, 1, 106)).can_link, false);
+  await assert.rejects(linkAccount(105, 7, undefined), { status: 400 });
+  assert.deepEqual(await linkAccount(105, 7, null), { order_id: 7, status: 'pending' });
+  assert.deepEqual(await linkAccount(102, 7, 6), { order_id: 7, status: 'pending' });
+  assert.deepEqual(await linkAccount(102, 7, 6), { order_id: 7, status: 'pending' });
+  await assert.rejects(linkAccount(102, 5, 6), { status: 409 });
+  assert.equal((await getAccountProofDetails(pool, 1, 102)).order_id, 7);
+  assert.deepEqual((await db.query('SELECT * FROM orders ORDER BY id')).rows, beforeLink);
+  assert.equal((await verifyAccount(102, 7, 14900, 'OP-8877')).verification_method, 'chat_payment');
   assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM order_installments WHERE order_id='5'")).rows[0].count, 1);
 
   async function rejectDuplicate() {
