@@ -6,10 +6,15 @@ const vm = require('node:vm');
 const { PGlite } = require(process.env.RESEL_TEST_PGLITE || '@electric-sql/pglite');
 const { summarize } = require('../src/services/cash-register');
 
+const paymentHistory = require('../src/services/order-payment-history');
+
 test('corregir el medio de pago actualiza Cobranza y la rendición en la misma transacción', async t => {
   const db = await PGlite.create();
   t.after(() => db.close());
   await db.exec(`
+    CREATE TABLE organizations (id integer PRIMARY KEY);
+    INSERT INTO organizations VALUES (1), (2);
+    CREATE TABLE conversations (id integer, organization_id integer, contact_name text, phone_number text);
     CREATE TABLE orders (
       id integer PRIMARY KEY, organization_id integer, status text, shopify_order_id text,
       delivered_at timestamp, created_at timestamp DEFAULT NOW(), updated_at timestamp DEFAULT NOW(),
@@ -41,6 +46,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
     INSERT INTO bank_movements VALUES (1,'matched','[{"source":"bot","id":1207}]');
     INSERT INTO order_installments VALUES (1,'bot','1208',5000);
   `);
+  await db.exec(paymentHistory.PAYMENT_HISTORY_SCHEMA);
   const handlers = new Map();
   const router = { use() {}, get() {}, post() {}, delete() {}, patch(route, handler) { handlers.set(route, handler); } };
   const stubs = {
@@ -54,6 +60,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
       return Number(result.amount);
     } },
     '../middleware/auth': { requireRole: () => () => {} },
+    '../services/order-payment-history': paymentHistory,
     '../services/delivery-follow-up': { deliveryFollowUp: () => null },
     '../services/business-date': require('../src/services/business-date'),
     '../utils/payment-breakdown': require('../src/utils/payment-breakdown'),
@@ -204,6 +211,7 @@ test('Cobranza muestra el efectivo restablecido como pendiente, aunque el estado
       normalizePhone: value => value,
     },
     '../utils/payment-breakdown': require('../src/utils/payment-breakdown'),
+    './order-payment-history': paymentHistory,
     './payment-collection': {
       getCustomerReviewableProofs: async () => new Map(),
       getPendingCharges: async () => [],
