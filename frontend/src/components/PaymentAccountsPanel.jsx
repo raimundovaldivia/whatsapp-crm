@@ -12,6 +12,11 @@ const CLP = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}
 const todayMonth = () => new Date().toLocaleDateString('en-CA', { year:'numeric', month:'2-digit', timeZone:'America/Santiago' }).slice(0, 7);
 const monthLabel = new Intl.DateTimeFormat('es-CL', { month: 'long', timeZone: 'UTC' });
 const fmtDate = value => value ? new Date(value).toLocaleDateString('es-CL', { day:'2-digit', month:'short', year:'numeric', timeZone:'America/Santiago' }) : '—';
+const paymentHistoryTime = new Intl.DateTimeFormat('es-CL', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Santiago',
+});
+const historyActions = { marked: 'Marcado como pagado', verified: 'Pago verificado con comprobante', reset: 'Pago restablecido' };
+const historyMethods = { efectivo: 'Efectivo', transferencia: 'Transferencia', mixto: 'Mixto' };
 const orderKey = order => `${order.source}:${order.id}`;
 const isCashOrder = order => order.payment_method === 'efectivo';
 const reminderCount = order => Number(order.charge_request_count) || 0;
@@ -108,6 +113,9 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [clientTypeFilter, setClientTypeFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [view, setView] = useState('accounts');
+  const [onlyMyPayments, setOnlyMyPayments] = useState(true);
+  const [historyQuery, setHistoryQuery] = useState('');
+  const viewingHistory = view === 'payment-history';
   const [orderSort, setOrderSort] = useState('newest');
   const [chargeFrom, setChargeFrom] = useState('');
   const [chargeTo, setChargeTo] = useState('');
@@ -521,6 +529,19 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   });
   const views = [['accounts','Por cuentas'],['orders','Por pedidos'],['dates','Por fechas']];
   if (data?.delivery_routes_available) views.push(['routes','Por rutas']);
+  if (data?.payment_history || viewingHistory) views.push(['payment-history', 'Historial de pagos']);
+  const historyRows = useMemo(() => {
+    if (!viewingHistory) return [];
+    const search = historyQuery.trim().toLowerCase();
+    return (data?.payment_history || []).filter(entry =>
+      (!onlyMyPayments || String(entry.actor_id) === String(data.payment_history_viewer)) &&
+      (!search || [entry.order_label, entry.customer_name, entry.customer_phone, entry.actor_name]
+        .some(value => String(value || '').toLowerCase().includes(search)))
+    );
+  }, [data, historyQuery, onlyMyPayments, viewingHistory]);
+  const historyOrders = useMemo(() => new Map(viewingHistory
+    ? (data?.accounts || []).flatMap(account => account.orders.map(order => [orderKey(order), order]))
+    : []), [data, viewingHistory]);
   const selectChargeable = rows => setSelectedKeys(new Set(rows.slice(0, MAX_REMINDER_ORDERS).map(orderKey)));
   const inputStyle = { background: colors.bgPanel, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '7px 10px' };
 
@@ -754,7 +775,20 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           <p>Total pedidos usa la fecha de creación. La cuenta corriente registra el cargo completo de cada entrega y separa el efectivo de las transferencias.</p>
         </details>
 
-        <div className="payment-accounts__filters" role="group" aria-label="Filtros de cuenta corriente">
+        {viewingHistory ? (
+          <div className="payment-accounts__filters" role="group" aria-label="Filtros del historial de pagos">
+            <label className="payment-accounts__field payment-accounts__search">
+              <span>Buscar en el historial</span>
+              <span className="payment-accounts__search-input">
+                <Search size={16} aria-hidden="true" />
+                <input type="search" value={historyQuery} onChange={e => setHistoryQuery(e.target.value)} placeholder="Pedido, cliente, teléfono o usuario…" />
+              </span>
+            </label>
+            <label className="payment-accounts__debt-filter">
+              <input type="checkbox" checked={onlyMyPayments} onChange={e => setOnlyMyPayments(e.target.checked)} /> Solo mis registros
+            </label>
+          </div>
+        ) : <div className="payment-accounts__filters" role="group" aria-label="Filtros de cuenta corriente">
           <label className="payment-accounts__field payment-accounts__search">
             <span>Buscar</span>
             <span className="payment-accounts__search-input">
@@ -799,29 +833,29 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           <label className="payment-accounts__debt-filter">
             <input type="checkbox" checked={onlyDebtors} onChange={e => setOnlyDebtors(e.target.checked)} /> Solo con deuda
           </label>
-        </div>
+        </div>}
       </div>
 
       <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center', marginBottom:14 }}>
         {views.map(([key,label]) =>
           <button key={key} aria-pressed={view === key} disabled={busy} onClick={() => {
-            if (key !== view && (key === 'routes' || byDelivery)) setSelectedKeys(new Set());
+            if (key !== view && (key === 'routes' || byDelivery || key === 'payment-history' || viewingHistory)) setSelectedKeys(new Set());
             setView(key);
           }} style={{ ...inputStyle, cursor:'pointer', color:view === key ? colors.green : colors.textSecondary, borderColor:view === key ? colors.green : colors.border }}>{label}</button>)}
-        <label style={{ color:colors.textSecondary }}>
+        {!viewingHistory && <label style={{ color:colors.textSecondary }}>
           Orden de pedidos{' '}
           <select value={orderSort} onChange={e => setOrderSort(e.target.value)} style={inputStyle}>
             <option value="newest">Más recientes</option>
             <option value="oldest">Más antiguos</option>
             <option value="pending">Pendientes de pago primero</option>
           </select>
-        </label>
-        {view !== 'accounts' && <>
+        </label>}
+        {!viewingHistory && view !== 'accounts' && <>
           <label style={{ color:colors.textSecondary }}>{byDelivery ? 'Reparto desde' : 'Cargo desde'} <input aria-label={byDelivery ? 'Reparto desde' : 'Cargo desde'} type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={inputStyle} /></label>
           <label style={{ color:colors.textSecondary }}>Hasta <input aria-label={byDelivery ? 'Reparto hasta' : 'Cargo hasta'} type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={inputStyle} /></label>
           {(from || to) && <button style={inputStyle} onClick={() => { setFrom(''); setTo(''); }}>Limpiar fechas</button>}
         </>}
-        {!loading && chargeableOrders.length > 0 && (
+        {!viewingHistory && !loading && chargeableOrders.length > 0 && (
           <button type="button" style={inputStyle} disabled={busy}
             onClick={() => selectChargeable(chargeableOrders)}>
             Seleccionar {chargeableOrders.length > MAX_REMINDER_ORDERS ? `primeros ${MAX_REMINDER_ORDERS} cobrables` : `${chargeableOrders.length} cobrables`}
@@ -833,13 +867,13 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           Los saldos corresponden al total de cada cuenta. El filtro de transferencia se aplica al detalle de pedidos.
         </div>
       )}
-      {view !== 'accounts' && !loading && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
+      {!viewingHistory && view !== 'accounts' && !loading && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
         {orders.length} pedidos · Pendiente al cierre: <strong style={{ color:colors.amber }}>{CLP(orders.reduce((sum,o) => sum + o.closing_due,0))}</strong>
         <div style={{ marginTop:5 }}>{byDelivery
           ? 'Incluye pedidos de meses anteriores. Las rutas se ordenan por fecha de reparto. Los indicadores superiores corresponden al mes completo.'
           : 'Incluye pedidos de meses anteriores. Fechas según el cargo. Los indicadores superiores corresponden al mes completo.'}</div>
       </div>}
-      {selectedOrders.length > 0 && <div className="payment-accounts__selection" style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
+      {!viewingHistory && selectedOrders.length > 0 && <div className="payment-accounts__selection" style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
         <strong>{selectedOrders.length} {selectedOrders.length === 1 ? 'pedido seleccionado' : 'pedidos seleccionados'} · {CLP(selectionTotal)}</strong>
         <button type="button" style={inputStyle} disabled={loading || busy} onClick={() => setSelectedKeys(new Set())}>Limpiar selección</button>
         <button type="button" style={{ ...inputStyle, color:colors.green, borderColor:colors.green }} disabled={loading || busy} onClick={() => batchDialogRef.current.showModal()}>
@@ -851,7 +885,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         </button>
         {reminders.length > MAX_REMINDER_ORDERS && <small>Selecciona hasta {MAX_REMINDER_ORDERS} pedidos para enviar recordatorios.</small>}
       </div>}
-      {reminderResults && <div role="status" style={{ color:colors.textPrimary, marginBottom:12 }}>
+      {!viewingHistory && reminderResults && <div role="status" style={{ color:colors.textPrimary, marginBottom:12 }}>
         <strong>Recordatorios en cola: {reminderResults.queued}. Aceptados por WhatsApp: {reminderResults.sent}. Sin enviar: {reminderResults.failed}.</strong>
         {reminderResults.failures.length > 0 && <ul>{reminderResults.failures.map(({ label, reason }) =>
           <li key={label}>{label} · {reason}</li>
@@ -859,7 +893,45 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       </div>}
       {paymentNotice && <div role="status" style={{ color:colors.success, marginBottom:12 }}>{paymentNotice}</div>}
       {error && <div role="alert" style={{ color:colors.dangerSoft, padding:'10px', border:`1px solid ${colors.dangerSoft}55`, borderRadius:'8px', whiteSpace:'pre-line' }}>{error}</div>}
-      {loading && !savingPayment ? <div style={{ color:colors.textMuted, padding:'35px', textAlign:'center' }}>Calculando cuentas…</div> : view !== 'accounts' ? (orders.length === 0 ? <div style={{ color:colors.textMuted, padding:35 }}>No hay pedidos para estos filtros.</div> : groups.map(({ key, day, name, rows }) => {
+      {viewingHistory ? (
+        <section aria-label="Historial de pagos">
+          <p className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
+            Movimientos del mes, ordenados por fecha de registro. Las marcas anteriores aparecen si conservan fecha y usuario.
+          </p>
+          {loading ? <p role="status">Cargando historial…</p> : !data?.payment_history ? (
+            <p>El historial de pagos no está disponible.</p>
+          ) : historyRows.length === 0 ? (
+            <p>No hay movimientos para este mes y filtro.</p>
+          ) : (
+            <div style={{ overflowX:'auto', border:`1px solid ${colors.border}`, borderRadius:10 }}>
+              <table className="payment-accounts__orders" style={{ width:'100%', borderCollapse:'collapse', background:colors.bgPanel }}>
+                <thead><tr>{['Fecha y hora', 'Pedido', 'Cliente', 'Acción', 'Medio', 'Monto', 'Registrado por', 'Revisar'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+                <tbody>{historyRows.map(entry => {
+                  const order = historyOrders.get(`${entry.source}:${entry.order_id}`);
+                  return <tr key={entry.event_id} style={{ borderTop:`1px solid ${colors.border}` }}>
+                    <td><time dateTime={entry.recorded_at}>{paymentHistoryTime.format(new Date(entry.recorded_at))}</time></td>
+                    <td><strong>{entry.order_label}</strong></td>
+                    <td>{entry.customer_name || 'Cliente'}{entry.customer_phone && <div className="payment-accounts__detail">{entry.customer_phone}</div>}</td>
+                    <td style={{ color:entry.action === 'reset' ? colors.amber : colors.success }}>{historyActions[entry.action]}</td>
+                    <td>{historyMethods[entry.method] || 'Sin medio registrado'}</td>
+                    <td>{CLP(entry.amount)}</td>
+                    <td>{String(entry.actor_id) === String(data.payment_history_viewer) ? 'Tú' : entry.actor_name || 'Sin nombre registrado'}</td>
+                    <td>
+                      {entry.proof_id && <button type="button" style={inputStyle} onClick={() => openVoucher({ id:entry.proof_id })}>Ver comprobante</button>}
+                      {order && <details>
+                        <summary style={{ cursor:'pointer' }}>Ver estado actual</summary>
+                        <p>Saldo actual <strong>{CLP(order.balance)}</strong></p>
+                        {paymentStatus(order) === 'paid' ? orderPaymentAction(order)
+                          : <p>{paymentStatus(order) === 'closed' ? 'Pedido anulado o reembolsado' : 'Pendiente de marcar'}</p>}
+                      </details>}
+                    </td>
+                  </tr>;
+                })}</tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : loading && !savingPayment ? <div style={{ color:colors.textMuted, padding:'35px', textAlign:'center' }}>Calculando cuentas…</div> : view !== 'accounts' ? (orders.length === 0 ? <div style={{ color:colors.textMuted, padding:35 }}>No hay pedidos para estos filtros.</div> : groups.map(({ key, day, name, rows }) => {
         const routeChargeable = byDelivery && day ? rows.filter(canSendReminder) : [];
         const title = day ? fmtDate(day + 'T12:00:00Z') : 'Sin ruta registrada';
         return <section key={key} style={{ marginBottom:16 }}>
