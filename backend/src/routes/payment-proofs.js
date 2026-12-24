@@ -128,7 +128,7 @@ router.patch('/:id/account-verification', canReviewProofs, async (req, res) => {
     res.json({ proof });
   } catch (err) {
     if (!err.status) console.error('[Payments/account-proof]', err.message);
-    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo verificar el comprobante.' });
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo guardar el comprobante.' });
   }
 });
 

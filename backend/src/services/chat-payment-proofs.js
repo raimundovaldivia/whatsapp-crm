@@ -8,6 +8,9 @@ function failure(status, message) {
 }
 
 const validId = id => Number.isInteger(id) && id > 0 && id <= 2147483647;
+const phone = value => normalizePhone(String(value || '').split(/[@:]/)[0]);
+const canLink = proof => ['pending', 'pre_verified'].includes(proof.status)
+  && !proof.bank_movement_id && Number(proof.credit_amount) === 0;
 const creditForProof = "COALESCE((SELECT amount FROM payment_account_credits c " +
   "WHERE c.organization_id=p.organization_id AND c.proof_id=p.id), 0) AS credit_amount";
 
@@ -33,7 +36,9 @@ async function getProof(client, orgId, image, lock = false) {
   return rows[0] || null;
 }
 
-async function getOrders(client, orgId, image, orderId = null) {
+const accountTransfer = "COALESCE(o.payment_method,'transferencia') IN ('transferencia','mixto') AND o.status <> 'voided'";
+
+async function getOrders(client, orgId, image, orderId = null, accountPhones = null) {
   const sql = [
     "SELECT o.*, oc.phone_number AS conversation_phone, EXISTS (SELECT 1 FROM bank_movements b WHERE b.organization_id=o.organization_id",
     "AND b.status='matched' AND (",
@@ -45,14 +50,16 @@ async function getOrders(client, orgId, image, orderId = null) {
     "AND i.source='bot' AND i.order_id=o.id::text) AS installments",
     "FROM orders o LEFT JOIN conversations oc ON oc.id=o.conversation_id AND oc.organization_id=o.organization_id",
     "WHERE o.organization_id=$1 AND ($5::boolean OR o.conversation_id=$2 OR (length($3::text)>=8",
-    "AND regexp_replace(COALESCE(NULLIF(o.customer_phone,''),oc.phone_number,''),'[^0-9]','','g')=$3))",
+    "AND regexp_replace(COALESCE(NULLIF(o.customer_phone,''),oc.phone_number,''),'[^0-9]','','g')=$3)",
+    "OR regexp_replace(split_part(split_part(COALESCE(NULLIF(o.customer_phone,''),oc.phone_number,''), '@', 1), ':', 1), '[^0-9]', '', 'g') = ANY($6::text[]))",
     "AND ($4::integer IS NULL OR o.id=$4) AND o.status NOT IN ('draft','cancelado','cancelled','refunded')",
     "AND (o.status='paid' OR COALESCE(o.payment_method,'transferencia') IN ('transferencia','mixto'))",
-    "ORDER BY o.created_at DESC",
+    accountPhones ? "AND " + accountTransfer : "",
+    "ORDER BY o.created_at DESC, o.id DESC",
   ].join(' ');
   return (await client.query(sql + (orderId ? ' FOR UPDATE OF o' : ''), [
     orgId, image?.conversation_id, String(image?.phone_number || '').split(/[@:]/)[0].replace(/\D/g, ''), orderId,
-    !image && orderId != null,
+    !image && orderId != null, accountPhones || [],
   ])).rows;
 }
 
@@ -218,40 +225,84 @@ async function withProofTransaction(pool, orgId, update) {
   }
 }
 
-async function getAccountProofDetails(pool, orgId, proofId) {
-  if (!validId(proofId)) throw failure(400, 'Comprobante inválido.');
-  const { rows: [proof] } = await pool.query(
-    "SELECT extracted_amount, extracted_reference FROM payment_proofs WHERE organization_id=$1 AND id=$2",
-    [orgId, proofId]
+async function getAccountProof(client, orgId, proofId, lock = false) {
+  const { rows: [proof] } = await client.query(
+      `SELECT p.id, p.order_id, p.status, p.bank_movement_id, p.verification_method,
+              p.extracted_amount, p.extracted_reference, p.conversation_id,
+              p.customer_phone, c.phone_number AS conversation_phone, ${creditForProof}
+         FROM payment_proofs p
+         LEFT JOIN conversations c ON c.id=p.conversation_id AND c.organization_id=p.organization_id
+        WHERE p.organization_id=$1 AND p.id=$2
+        ${lock ? 'FOR UPDATE OF p' : ''}`,
+      [orgId, proofId]
   );
   if (!proof) throw failure(404, 'Comprobante no encontrado.');
   return proof;
 }
 
-async function verifyFromAccounts(pool, orgId, userId, proofId, input) {
-  const orderId = input?.orderId;
-  if (!validId(proofId) || !validId(orderId)) throw failure(400, 'El comprobante o el pedido no es válido.');
-
-  return withProofTransaction(pool, orgId, async client => {
-    const [order] = await getOrders(client, orgId, null, orderId);
-    if (!order) throw failure(404, 'Pedido no encontrado o no habilitado para verificar transferencias.');
-    const { rows: [proof] } = await client.query(
-      `SELECT p.id, p.order_id, p.status, p.bank_movement_id, p.verification_method,
-              p.customer_phone, c.phone_number AS conversation_phone, ${creditForProof}
+async function getAccountProofDetails(pool, orgId, proofId) {
+  if (!validId(proofId)) throw failure(400, 'Comprobante inválido.');
+  const proof = await getAccountProof(pool, orgId, proofId);
+  const phones = [proof.customer_phone, proof.conversation_phone].map(phone).filter(Boolean)
+    .flatMap(number => /^569\d{8}$/.test(number) ? [number, number.slice(2)] : [number]);
+  const can_link = canLink(proof);
+  const [orders, { rows: history }] = await Promise.all([
+    can_link ? getOrders(pool, orgId, { conversation_id: proof.conversation_id }, null, phones) : [],
+    pool.query(
+      `SELECT p.id, p.order_id, p.status, p.created_at, p.extracted_amount
          FROM payment_proofs p
          LEFT JOIN conversations c ON c.id=p.conversation_id AND c.organization_id=p.organization_id
-        WHERE p.organization_id=$1 AND p.id=$2
-        FOR UPDATE OF p`,
-      [orgId, proofId]
-    );
-    if (!proof) throw failure(404, 'Comprobante no encontrado.');
+        WHERE p.organization_id=$1 AND (p.id=$2 OR p.conversation_id=$3 OR EXISTS (
+          SELECT 1 FROM unnest(ARRAY[p.customer_phone,c.phone_number]) AS numbers(phone)
+           WHERE regexp_replace(split_part(split_part(numbers.phone,'@',1),':',1),'[^0-9]','','g')=ANY($4::text[])
+        ))
+        ORDER BY p.created_at DESC NULLS LAST, p.id DESC`,
+      [orgId, proofId, proof.conversation_id, phones]
+    ),
+  ]);
+  return {
+    order_id: proof.order_id, status: proof.status, can_link,
+    extracted_amount: proof.extracted_amount, extracted_reference: proof.extracted_reference,
+    history,
+    orders: orders.map(order => ({
+      id: order.id, label: `#DR-${order.id}`, charge_date: order.delivered_at || order.created_at,
+      amount: Number(order.total_price), balance: balance(order), paid: paid(order),
+    })),
+  };
+}
+
+async function verifyFromAccounts(pool, orgId, userId, proofId, input) {
+  const { orderId, action = 'verify', expectedOrderId } = input || {};
+  if (!validId(proofId) || !validId(orderId) || !['verify', 'link'].includes(action)
+    || (action === 'link' && expectedOrderId !== null && !validId(expectedOrderId))) {
+    throw failure(400, 'El comprobante o el pedido no es válido.');
+  }
+
+  return withProofTransaction(pool, orgId, async client => {
+    const [order] = await getOrders(client, orgId, null, orderId, action === 'link' ? [] : null);
+    if (!order) throw failure(404, 'Pedido no encontrado o no habilitado para verificar transferencias.');
+    const proof = await getAccountProof(client, orgId, proofId, true);
+    const orderPhone = phone(order.customer_phone || order.conversation_phone);
+    const matchesPhone = orderPhone && [proof.customer_phone, proof.conversation_phone].some(value => phone(value) === orderPhone);
+    if (action === 'link') {
+      if (!(proof.conversation_id != null && proof.conversation_id === order.conversation_id) && !matchesPhone) {
+        throw failure(404, 'El comprobante no corresponde al cliente del pedido.');
+      }
+      if (!canLink(proof)) throw failure(409, 'El comprobante ya fue revisado o conciliado.');
+      if (proof.order_id === order.id) return { order_id: order.id, status: proof.status };
+      if (proof.order_id !== expectedOrderId) throw failure(409, 'El vínculo cambió. Vuelve a abrir el comprobante y revisa el pedido actual.');
+      const { rows: [linked] } = await client.query(
+        `UPDATE payment_proofs SET order_id=$3, status='pending', amount_matches=NULL, verification_method='chat_pending'
+         WHERE organization_id=$1 AND id=$2 RETURNING order_id, status`,
+        [orgId, proofId, order.id]
+      );
+      return linked;
+    }
     if (proof.order_id != null && proof.order_id !== order.id) {
       throw failure(409, 'El comprobante está vinculado a otro pedido.');
     }
     if (proof.order_id == null) {
-      const phone = value => normalizePhone(String(value || '').split(/[@:]/)[0]);
-      const orderPhone = phone(order.customer_phone || order.conversation_phone);
-      if (!orderPhone || ![proof.customer_phone, proof.conversation_phone].some(value => phone(value) === orderPhone)) {
+      if (!matchesPhone) {
         throw failure(404, 'El comprobante no corresponde al cliente del pedido.');
       }
     }
