@@ -22,7 +22,12 @@ test('the cash collection migration restores a missing table and preserves unass
   await engine.exec(`
     CREATE TABLE organizations (id INT PRIMARY KEY);
     CREATE TABLE delivery_routes (id INT PRIMARY KEY, organization_id INT, status TEXT);
+    CREATE TABLE orders (id INT PRIMARY KEY, organization_id INT, status TEXT, payment_method TEXT, total_price INT);
+    CREATE TABLE order_installments (organization_id INT, source TEXT, order_id TEXT, amount INT);
+    CREATE TABLE payment_proofs (organization_id INT, order_id INT, status TEXT, verification_method TEXT);
+    CREATE TABLE bank_movements (organization_id INT, status TEXT, matched_orders JSONB);
     INSERT INTO organizations VALUES (1), (2);
+    INSERT INTO orders VALUES (41,1,'entregado','transferencia',9000), (42,2,'entregado','transferencia',6000);
   `);
   const pool = {
     query: (sql, params) => params ? engine.query(sql, params) : engine.exec(sql),
