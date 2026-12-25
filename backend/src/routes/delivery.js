@@ -278,17 +278,19 @@ async function hydrateRouteItems(pool, route, orgId) {
   const shopifyIds = [...new Set(all.filter(item => item?.source === 'shopify').map(item => String(item.id)).filter(Boolean))];
   const [botResult, shopifyResult] = await Promise.all([
     botIds.length
-      ? pool.query('SELECT id::text AS id, items, customer_phone, customer_name, shipping_address, status, total_price, (SELECT SUM(i.amount) FROM order_installments i WHERE i.organization_id = orders.organization_id AND i.source = \'bot\' AND i.order_id = orders.id::text) AS installments FROM orders WHERE organization_id = $1 AND id = ANY($2::int[])', [orgId, botIds])
+      ? pool.query('SELECT id::text AS id, items, customer_phone, customer_name, shipping_address, status, total_price, payment_method, (SELECT SUM(i.amount) FROM order_installments i WHERE i.organization_id = orders.organization_id AND i.source = \'bot\' AND i.order_id = orders.id::text) AS installments FROM orders WHERE organization_id = $1 AND id = ANY($2::int[])', [orgId, botIds])
       : { rows: [] },
     shopifyIds.length
-      ? pool.query('SELECT shopify_order_id AS id, items, customer_phone, customer_name, shipping_address1, shipping_city, shipping_address2, shipping_address_description, financial_status, raw_json->\'shippingAddress\' AS raw_shipping, total_price, (SELECT SUM(i.amount) FROM order_installments i WHERE i.organization_id = shopify_orders.organization_id AND i.source = \'shopify\' AND i.order_id = shopify_orders.shopify_order_id) AS installments FROM shopify_orders WHERE organization_id = $1 AND shopify_order_id = ANY($2::text[])', [orgId, shopifyIds])
+      ? pool.query('SELECT shopify_order_id AS id, items, customer_phone, customer_name, shipping_address1, shipping_city, shipping_address2, shipping_address_description, financial_status, raw_json->\'shippingAddress\' AS raw_shipping, total_price, payment_method, (SELECT SUM(i.amount) FROM order_installments i WHERE i.organization_id = shopify_orders.organization_id AND i.source = \'shopify\' AND i.order_id = shopify_orders.shopify_order_id) AS installments FROM shopify_orders WHERE organization_id = $1 AND shopify_order_id = ANY($2::text[])', [orgId, shopifyIds])
       : { rows: [] },
   ]);
 
   const paidOrders = new Set();
   const balances = new Map();
+  const paymentMethods = new Map();
   for (const [source, rows] of [['bot', botResult.rows], ['shopify', shopifyResult.rows]]) {
     for (const row of rows) {
+      paymentMethods.set(source + '_' + row.id, row.payment_method || null);
       balances.set(source + '_' + row.id, deliveryBalance(row.total_price, orderIsPaid(source, row), row.installments));
     }
   }
@@ -316,6 +318,7 @@ async function hydrateRouteItems(pool, route, orgId) {
     const base = {
       ...stop,
       amountDue: balances.get(key) ?? (Number(stop.totalPrice) || 0),
+      expectedPaymentMethod: paymentMethods.get(key) ?? null,
       prepaid: pending ? paidOrders.has(key) : route.stop_payments?.[key] === 'prepaid',
       ...(sameStreet && !['completed', 'cancelled'].includes(route.status) ? addressDetails(location) : {}),
       orderName: normalizeOrderLabel(stop?.orderName, stop?.source, stop?.id) || stop?.orderName,
@@ -4172,12 +4175,14 @@ router.get('/summary', async (req, res) => {
 // Corrige el pago sin volver a ejecutar la entrega ni sus avisos.
 router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
   const routeId = Number(req.params.id);
-  const { stopKey, paymentMethod, previousPaymentMethod } = req.body;
+  const { stopKey, paymentMethod, previousPaymentMethod, pendingDelivery } = req.body;
   const methods = ['efectivo', 'transferencia'];
   const [source, orderId] = typeof stopKey === 'string' ? splitStopKey(stopKey) : [];
   if (!Number.isSafeInteger(routeId) || routeId <= 0 || !orderId || !['bot', 'shopify'].includes(source)
       || (source === 'bot' && !/^[1-9][0-9]*$/.test(orderId))
-      || !methods.includes(paymentMethod) || !methods.includes(previousPaymentMethod) || paymentMethod === previousPaymentMethod) {
+      || !methods.includes(paymentMethod)
+      || (!methods.includes(previousPaymentMethod) && !(pendingDelivery === true && previousPaymentMethod === null))
+      || paymentMethod === previousPaymentMethod) {
     return res.status(400).json({ success: false, error: 'Corrección de pago inválida.' });
   }
 
@@ -4199,8 +4204,11 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
     if (!route || !jsonList(route.orders).some(stop => orderKey(stop) === stopKey)) {
       throw Object.assign(new Error('Parada no encontrada o no asignada a ti.'), { status: 404 });
     }
-    if (!['in_progress', 'completed'].includes(route.status) || !['entregado', 'partial'].includes(route.stop_statuses?.[stopKey])) {
-      throw Object.assign(new Error('El pago se puede corregir después de registrar la entrega.'), { status: 409 });
+    const stopStatus = route.stop_statuses?.[stopKey] || 'pending';
+    const editPending = pendingDelivery === true;
+    if (editPending ? route.status !== 'in_progress' || stopStatus !== 'pending'
+      : !['in_progress', 'completed'].includes(route.status) || !['entregado', 'partial'].includes(stopStatus)) {
+      throw Object.assign(new Error('La entrega cambió. Vuelve a abrir la parada para revisar el pago.'), { status: 409 });
     }
     const bot = source === 'bot';
     const table = bot ? 'orders' : 'shopify_orders';
@@ -4212,6 +4220,23 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
       [orderId, req.orgId]
     );
     if (!order) throw Object.assign(new Error('Pedido no encontrado.'), { status: 404 });
+    if (editPending) {
+      const currentMethod = order.payment_method || null;
+      if (orderIsPaid(source, order) || order.payment_record_source ||
+          (currentMethod !== paymentMethod && currentMethod !== previousPaymentMethod)) {
+        throw Object.assign(new Error('El pedido o el pago cambió. Vuelve a abrir la parada para revisarlo.'), { status: 409 });
+      }
+      if (currentMethod !== paymentMethod) {
+        await client.query(
+          `UPDATE ${table} SET payment_method = $3, updated_at = NOW()
+            WHERE ${idColumn} = $1 AND organization_id = $2`,
+          [orderId, req.orgId, paymentMethod]
+        );
+      }
+      await client.query('COMMIT');
+      return res.json({ success: true, paymentMethod });
+    }
+
     const recordedMethod = route.stop_payments?.[stopKey] || order.payment_method;
     if (recordedMethod === paymentMethod && order.payment_method === paymentMethod) {
       await client.query('COMMIT');
