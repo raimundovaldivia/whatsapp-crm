@@ -1,14 +1,21 @@
 // Minutes in America/Santiago; PostgreSQL resolves daylight saving transitions.
 const OPEN_MINUTE = 8 * 60;
 const CLOSE_MINUTE = 21 * 60;
-function sendWindow(env = process.env) {
+const chileDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
+function sendWindow(env = process.env, now = new Date()) {
+  const extendedDate = env.EVOLUTION_EXTENDED_SEND_DATE;
+  const closesLate = Boolean(extendedDate) && chileDate.format(now) === extendedDate;
+  const closingMinute = closesLate ? 22 * 60 + 30 : CLOSE_MINUTE;
   const configuredStart = Number(env.EVOLUTION_SEND_HOUR_START ?? 8) * 60;
-  const configuredEnd = Number(env.EVOLUTION_SEND_HOUR_END ?? 21) * 60;
+  const configuredEnd = Number(env.EVOLUTION_SEND_HOUR_END ?? closingMinute / 60) * 60;
   const start = Math.max(OPEN_MINUTE, configuredStart);
-  const end = Math.min(CLOSE_MINUTE, configuredEnd);
+  const end = Math.min(closingMinute, configuredEnd);
   if (!Number.isInteger(configuredStart) || !Number.isInteger(configuredEnd)
       || configuredStart < 0 || configuredEnd > 1440 || start >= end) {
-    throw new Error('Horario Evolution inválido: debe haber una ventana de envío entre 08:00 y 21:00');
+    throw new Error('Horario Evolution inválido: verifica el inicio y el cierre configurados');
   }
   return { start, end };
 }
