@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, CalendarClock, CheckCircle2, ChevronDown, CircleDollarSign, RefreshCw, Search, UserRound, WalletCards, X } from 'lucide-react';
+import { Building2, CalendarClock, CheckCircle2, ChevronDown, CircleDollarSign, RefreshCw, Search, UserRound, WalletCards, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { api, paymentProofsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
 import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
@@ -127,6 +127,9 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [to, setTo] = byDelivery ? [deliveryTo, setDeliveryTo] : [chargeTo, setChargeTo];
   const [voucher, setVoucher] = useState(null);
   const [voucherImageUrl, setVoucherImageUrl] = useState(null);
+  const [voucherZoom, setVoucherZoom] = useState(100);
+  const voucherZoomDialogRef = useRef(null);
+  const voucherZoomViewportRef = useRef(null);
   const [voucherLoading, setVoucherLoading] = useState(false);
   const [voucherError, setVoucherError] = useState('');
   const voucherRequestRef = useRef(0);
@@ -210,7 +213,9 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
 
   useEffect(() => {
     if (!voucher) return undefined;
-    const closeOnEscape = event => { if (event.key === 'Escape') closeVoucher(); };
+    const closeOnEscape = event => {
+      if (event.key === 'Escape' && !voucherZoomDialogRef.current?.open) closeVoucher();
+    };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [voucher, closeVoucher]);
@@ -1197,9 +1202,42 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           <div style={{ minHeight:260, padding:16, display:'flex', alignItems:'center', justifyContent:'center' }}>
             {voucherLoading ? <div style={{ color:colors.textMuted }}>Cargando comprobante…</div>
               : voucherError ? <div style={{ color:colors.dangerSoft, textAlign:'center' }}>{voucherError}<br /><button onClick={() => openVoucher(voucher)} style={{ ...inputStyle, marginTop:12, cursor:'pointer' }}>Reintentar</button></div>
-              : voucherImageUrl ? <img src={voucherImageUrl} alt="Comprobante de pago" style={{ display:'block', maxWidth:'100%', maxHeight:'56vh', objectFit:'contain', borderRadius:8 }} />
+              : voucherImageUrl ? (
+                <button type="button" className="payment-accounts__voucher-preview"
+                  onClick={() => {
+                    setVoucherZoom(100);
+                    voucherZoomDialogRef.current.showModal();
+                    voucherZoomViewportRef.current.scrollTo(0, 0);
+                  }}>
+                  <img src={voucherImageUrl} alt="" />
+                  <span style={inputStyle}><ZoomIn size={16} aria-hidden="true" /> Ampliar comprobante</span>
+                </button>
+              )
               : null}
           </div>
+          {voucherImageUrl && <dialog ref={voucherZoomDialogRef} className="payment-accounts__voucher-zoom"
+            aria-label="Comprobante ampliado"
+            style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
+            <div className="payment-accounts__voucher-zoom-toolbar" style={{ borderColor:colors.border }}>
+              <button type="button" style={inputStyle} aria-label="Reducir zoom" disabled={voucherZoom === 100}
+                onClick={() => setVoucherZoom(zoom => Math.max(100, zoom - 25))}>
+                <ZoomOut size={18} aria-hidden="true" />
+              </button>
+              <output aria-live="polite">{voucherZoom}%</output>
+              <button type="button" style={inputStyle} aria-label="Aumentar zoom" disabled={voucherZoom === 300}
+                onClick={() => setVoucherZoom(zoom => Math.min(300, zoom + 25))}>
+                <ZoomIn size={18} aria-hidden="true" />
+              </button>
+              <button type="button" style={inputStyle} aria-label="Cerrar ampliación"
+                onClick={() => voucherZoomDialogRef.current.close()}>
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div ref={voucherZoomViewportRef} className="payment-accounts__voucher-zoom-viewport" tabIndex={0}
+              role="region" aria-label="Imagen desplazable del comprobante">
+              <img src={voucherImageUrl} alt="Comprobante de pago" style={{ width:`${voucherZoom}%` }} />
+            </div>
+          </dialog>}
           {voucher.detailsError && <div role="alert" style={{ color:colors.dangerSoft, padding:'12px 16px' }}>
             {voucher.detailsError}{' '}
             <button type="button" style={inputStyle} onClick={() => openVoucher(voucher)}>Reintentar</button>
