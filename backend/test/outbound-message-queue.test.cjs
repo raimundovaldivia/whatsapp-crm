@@ -453,3 +453,18 @@ test('un sticker entrante no invalida el recordatorio ya programado', async t =>
   assert.equal(f.sends.length, 1);
   assert.equal((await f.messages())[0].outbound_queue.state, 'sent');
 });
+
+test('the morning queue cancels a sales reply to a Christmas thank-you', async t => {
+  const f = await fixture(t);
+  await f.pool.query(`INSERT INTO messages(conversation_id,direction,content,type,status,sent_by)
+    VALUES(11,'inbound',$1,'text','sent','client')`,
+  ['Muchas gracias 🎄\nFeliz Navidad para todos ustedes ✨']);
+  const draft = await f.enqueue({ sentBy: 'ai', createdBy: null, text: '¿Qué producto y cantidad necesitas?' });
+
+  await f.worker().tick(1);
+
+  const cancelled = (await f.messages()).find(message => message.id === draft.id);
+  assert.equal(cancelled.outbound_queue.state, 'cancelled');
+  assert.equal(cancelled.whatsapp_message_id, null);
+  assert.equal(f.sends.length, 0);
+});

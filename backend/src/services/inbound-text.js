@@ -4,7 +4,7 @@ const pipeline = require('./pipeline');
 const { resumeDivaOnInbound, resumeDivaAfterTerminalReply } = require('./conversation-mode');
 const { notifyAdminHumanPendingReply } = require('./notifications');
 const provider = require('./whatsapp-provider');
-const { isTerminalConversationReply } = require('./inbound-message-policy');
+const { isCourtesyOnly, isTerminalConversationReply } = require('./inbound-message-policy');
 const { recordMarketingOptOut } = require('./marketing-opt-out');
 const deliveryInboundNotifications = require('./delivery-inbound-notifications');
 const pipelineOutbound = require('./pipeline-outbound');
@@ -117,6 +117,9 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
         }
         const recent = trailing.filter(message => !message.created_at || new Date(message.created_at).getTime() >= Date.now() - 120000);
         textToProcess = recent.filter(message => message.type !== 'sticker').map(message => message.content).filter(Boolean).join('\n') || parsed.text;
+      }
+      if (!isSticker && isCourtesyOnly(textToProcess)) {
+        return execution.record('skipped', { reason: 'COURTESY_REPLY' });
       }
       await execution.record('processing');
       let result;
