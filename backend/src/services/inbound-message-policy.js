@@ -83,6 +83,16 @@ const TERMINAL_ACKNOWLEDGEMENT_PATTERNS = [
   /^(?:de nada|buena|vale)[.!]*$/,
 ];
 
+const COURTESY_THANKS = '(?:(?:muchas|muchisimas|mil) )?gracias(?: (?:por el saludo|por los saludos|por sus buenos deseos|por tus buenos deseos|a ti|a ustedes|igualmente|por todo))?';
+const COURTESY_GREETING = '(?:feliz navidad|felices fiestas|feliz ano nuevo|prospero ano nuevo)(?: (?:para|a) (?:ti(?: y tu familia)?|usted(?: y su familia)?|ustedes|todos(?: ustedes)?|toda tu familia|toda su familia|todo el equipo))?(?: tambien| igualmente)?';
+const COURTESY_ONLY = new RegExp(`^(?:${COURTESY_THANKS}(?: (?:e |y )?${COURTESY_GREETING})?|${COURTESY_GREETING}(?: (?:y )?${COURTESY_THANKS})?|igualmente|para (?:ti|usted|ustedes) tambien)$`);
+
+function isCourtesyOnly(value) {
+  if (/[¿?]/u.test(String(value || ''))) return false;
+  const text = normalizeInboundText(value).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  return Boolean(text) && text.length <= 180 && COURTESY_ONLY.test(text);
+}
+
 function isEmojiAcknowledgement(value) {
   const compact = String(value || '').replace(/[\uFE0F\u200D\u{1F3FB}-\u{1F3FF}\s]/gu, '');
   return /^(?:👌|👍|🙏|✅|🙌|😊|🙂|❤️|❤)+$/u.test(compact);
@@ -142,5 +152,6 @@ module.exports = {
   isGiftedStockReply,
   isBareLinkMessage,
   isNoResponseNeeded,
+  isCourtesyOnly,
   isTerminalConversationReply,
 };
