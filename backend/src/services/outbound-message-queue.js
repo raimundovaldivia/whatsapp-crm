@@ -2,6 +2,7 @@ const db = require('../db/database');
 const provider = require('./whatsapp-provider');
 const policy = require('./outbound-policy');
 const guardrail = require('./response-guardrail');
+const { isCourtesyOnly } = require('./inbound-message-policy');
 
 const ROLES = ['owner', 'admin', 'supervisor', 'agent'];
 const invalid = message => Object.assign(new Error(message), { status: 400 });
@@ -126,6 +127,36 @@ function isCurrentBotTurn(last, context, now) {
     && context.inboundAt <= now.getTime();
 }
 
+const COURTESY_REASON = 'El cliente solo agradeció o devolvió el saludo';
+
+async function pendingBotReplySources(pool, messageId = null) {
+  const { rows } = await pool.query(`SELECT q.id, src.direction, src.content
+    FROM messages q LEFT JOIN LATERAL (
+      SELECT m.direction, m.content FROM messages m
+      WHERE m.conversation_id=q.conversation_id AND m.id<q.id
+        AND (m.outbound_queue IS NULL OR m.outbound_queue->>'state'='sent')
+        AND (q.outbound_queue->>'replyToInboundId' IS NULL OR m.id::text=q.outbound_queue->>'replyToInboundId')
+      ORDER BY m.id DESC LIMIT 1
+    ) src ON true
+    WHERE q.sent_by='ai' AND q.direction='outbound' AND NOT (q.outbound_queue ? 'orderNotice')
+      AND (($1::int IS NULL AND q.outbound_queue->>'state'='queued') OR
+           (q.id=$1 AND q.outbound_queue->>'state'='processing'))`, [messageId]);
+  return rows;
+}
+
+async function auditPendingBotReplies(pool) {
+  const rows = await pendingBotReplySources(pool);
+  const ids = rows.filter(row => row.direction === 'inbound' && isCourtesyOnly(row.content)).map(row => row.id);
+  let cancelled = 0;
+  if (ids.length) {
+    const result = await pool.query(`UPDATE messages SET status='failed',
+      outbound_queue=outbound_queue || jsonb_build_object('state','cancelled','reason',$2::text)
+      WHERE id=ANY($1::int[]) AND outbound_queue->>'state'='queued'`, [ids, COURTESY_REASON]);
+    cancelled = result.rowCount;
+  }
+  console.info(`[OutboundQueue] Courtesy audit: pending=${rows.length} matched=${ids.length} cancelled=${cancelled}`);
+}
+
 function createWorker({ pool = db.getPool(), send = provider.sendTextMessage, sendMedia = provider.sendMediaMessage, configForConversation = provider.configForConversation, historyForPhone = require('./evolution-whatsapp').latestDirectMessage, checkFreshness = guardrail.checkResponseFreshness, io, clock = () => new Date() } = {}) {
   async function settle(orgId, message, state, reason, status = 'failed') {
     const { rows: [updated] } = await pool.query(`UPDATE messages m SET status=$4,
@@ -184,6 +215,12 @@ function createWorker({ pool = db.getPool(), send = provider.sendTextMessage, se
         FROM conversations c WHERE c.id=$2 AND c.organization_id=$1`, [orgId, message.conversation_id, message.id]);
       if (!conv || conv.changed || conv.phone_number !== context.phone || (conv.whatsapp_channel_id || null) !== context.channelId) {
         return settle(orgId, message, 'review', 'La conversación o el destinatario cambió; revisar el mensaje');
+      }
+      if (message.sent_by === 'ai') {
+        const [source] = await pendingBotReplySources(pool, message.id);
+        if (source?.direction === 'inbound' && isCourtesyOnly(source.content)) {
+          return settle(orgId, message, 'cancelled', COURTESY_REASON);
+        }
       }
       let remoteLast;
       let config;
@@ -285,10 +322,19 @@ let running = false;
 function start(io) {
   if (timer) return;
   const worker = createWorker({ io });
+  let audited = false;
   timer = setInterval(async () => {
     if (running) return;
     running = true;
     try {
+      if (!audited) {
+        try {
+          await auditPendingBotReplies(db.getPool());
+          audited = true;
+        } catch {
+          console.warn('[OutboundQueue] No se pudo revisar la cola de respuestas de cortesía');
+        }
+      }
       const { rows } = await db.getPool().query(`SELECT DISTINCT c.organization_id FROM conversations c JOIN messages m ON m.conversation_id=c.id
         WHERE m.outbound_queue->>'state' IN ('queued','processing') AND NOT (m.outbound_queue ? 'orderNotice')`);
       for (const row of rows) await worker.tick(row.organization_id);
