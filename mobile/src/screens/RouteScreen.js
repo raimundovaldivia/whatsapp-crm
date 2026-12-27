@@ -19,7 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DraggableFlatList, { ScaleDecorator } from 'react-native-draggable-flatlist';
 import * as ImagePicker from 'expo-image-picker';
 import { getRoute, createExpense, getSavedSession, updateLoadChecklist, startRoute, reorderRouteStops, resolveCashCollection } from '../services/api';
-import { navigationDestination, routeStops as stopsOf } from '../utils/routeMap';
+import { cashCollectionsByOrder, cashCollectionStatus, navigationDestination, routeStops as stopsOf } from '../utils/routeMap';
 import { stopLabel, loadStopLabelMode, saveStopLabelMode } from '../utils/stopLabel';
 import { enqueueExpense, flushExpenses, pendingCount, onQueueChange, legacyExpenses, recoverLegacyExpenses } from '../utils/expenseQueue';
 import { C, R, shadowSoft } from '../theme';
@@ -44,35 +44,6 @@ const PAY_LABEL = { efectivo: '💵 Efectivo', transferencia: '🏦 Transferenci
 
 const stopKeyOf = stop => `${stop.source}_${stop.id}`;
 
-function cashCollectionsByOrder(stops, visits) {
-  const stopKeysByOrder = new Map();
-  for (const stop of stops) {
-    for (const order of stop.visitOrders || [stop]) {
-      stopKeysByOrder.set(stopKeyOf(order), stopKeyOf(stop));
-    }
-  }
-
-  const visitsByStop = new Map();
-  const ordersWithoutDelivery = new Map();
-  for (const visit of visits) {
-    const order = { source: visit.source, id: visit.order_id };
-    const orderKey = stopKeyOf(order);
-    const stopKey = stopKeysByOrder.get(orderKey);
-    if (stopKey) {
-      const stopVisits = visitsByStop.get(stopKey) || [];
-      stopVisits.push(visit);
-      visitsByStop.set(stopKey, stopVisits);
-    } else {
-      if (!ordersWithoutDelivery.has(orderKey)) {
-        ordersWithoutDelivery.set(orderKey, {
-          ...order, customerName: visit.customer_name, orderName: visit.order_label, cashVisits: [],
-        });
-      }
-      ordersWithoutDelivery.get(orderKey).cashVisits.push(visit);
-    }
-  }
-  return { visitsByStop, ordersWithoutDelivery: [...ordersWithoutDelivery.values()] };
-}
 
 function routeWithStopOrder(route, orderedStops) {
   const optimizedRoute = orderedStops.flatMap((stop, index) =>
@@ -105,7 +76,7 @@ function buildChecklist(stops) {
 }
 
 export default function RouteScreen({ route: navRoute, navigation }) {
-  const { routeId } = navRoute.params;
+  const { routeId, selectedOrderKey } = navRoute.params;
   const insets = useSafeAreaInsets();
 
   const [route,   setRoute]   = useState(null);
@@ -240,7 +211,10 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const visibleStops = query ? stops.filter(stop => matchesPhone(stop.phone, query)) : stops;
   const cashVisits = route?.cash_collections || [];
   const { visitsByStop, ordersWithoutDelivery } = cashCollectionsByOrder(stops, cashVisits);
-  const routeRows = query ? visibleStops : [...visibleStops, ...ordersWithoutDelivery];
+  const allRouteRows = [...stops, ...ordersWithoutDelivery];
+  const routeRows = selectedOrderKey
+    ? allRouteRows.filter(stop => stopKeyOf(stop) === selectedOrderKey)
+    : query ? visibleStops : allRouteRows;
   const noMatches = <Text style={s.noMatches}>No hay despachos con ese teléfono</Text>;
   const priorityCount = stops.filter(isPriorityRetry).length;
   const coverageReviewStops = stops.filter(stop => ['outside', 'unlocated'].includes(stop?.coverage?.status));
@@ -289,13 +263,11 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   }
 
   function renderCashVisit(visit, showOrderLabel) {
-    const status = visit.status === 'collected'
-      ? `${CLP(visit.collected_amount)} recibido`
-      : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`;
+    const status = cashCollectionStatus(visit);
     return (
       <View key={visit.id} style={s.cashVisit}>
-        <Text style={s.moneyTitle}>Cobro en efectivo{showOrderLabel ? ` · ${visit.order_label}` : ''}</Text>
-        <Text style={s.mutedVisit}>{status}</Text>
+        <Text style={[s.moneyTitle, { color: C.orange }]}>Cobro en efectivo{showOrderLabel ? ` · ${visit.order_label}` : ''}</Text>
+        <Text style={[s.mutedVisit, visit.status === 'pending' && { color: C.text, fontWeight: '800' }]}>{status}</Text>
         <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
           `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
         ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
@@ -306,7 +278,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             setVisitAmount(String(visit.scheduled_balance));
             setCashVisit(visit);
           }}>
-            <Text style={s.mapsBtnText}>Registrar visita</Text>
+            <Text style={s.mapsBtnText}>Registrar cobro</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -318,7 +290,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   }
 
   async function handleDragEnd({ data, from, to }) {
-    if (from === to || savingOrder || query) return;
+    if (from === to || savingOrder || query || selectedOrderKey) return;
     const deliveryStops = data.filter(stop => !stop.cashVisits);
     if (deliveryStops.length !== stops.length ||
         deliveryStops.every((stop, index) => stopKeyOf(stop) === stopKeyOf(stops[index]))) return;
@@ -467,7 +439,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
       <View style={s.listContainer}>
         <View style={s.listHeader}>
           <Text style={s.listTitle} numberOfLines={1}>
-            Paradas ({stops.length}) · ✓{doneCount}/{stops.length}
+            Paradas ({allRouteRows.length}) · ✓{doneCount + ordersWithoutDelivery.filter(stop => stop.cashVisits.every(visit => visit.status !== 'pending')).length}/{allRouteRows.length}
           </Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <TouchableOpacity onPress={toggleLabelMode} style={s.labelBtn} accessibilityLabel="Cambiar numeración de paradas">
@@ -492,7 +464,11 @@ export default function RouteScreen({ route: navRoute, navigation }) {
         )}
 
         <View style={s.phoneSearch}>
-          <PhoneSearch value={phoneSearch} onChangeText={setPhoneSearch} disabled={savingOrder} />
+          {selectedOrderKey ? (
+            <TouchableOpacity style={s.mapsBtn} onPress={() => navigation.setParams({ selectedOrderKey: null })}>
+              <Text style={s.mapsBtnText}>Ver todas las paradas</Text>
+            </TouchableOpacity>
+          ) : <PhoneSearch value={phoneSearch} onChangeText={setPhoneSearch} disabled={savingOrder} />}
         </View>
         <DraggableFlatList
           data={routeRows}
@@ -567,7 +543,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
               return (
                 <View style={s.stopCard}>
                   <View style={s.stopBody}>
-                    <Text style={s.stopName}>{stop.customerName}</Text>
+                    <Text style={s.stopName}>{stopLabel(stop.stopNumber, labelMode)}. {stop.customerName}</Text>
                     <Text style={s.stopAddr}>{stop.orderName}</Text>
                     {stop.cashVisits.map(visit => renderCashVisit(visit, false))}
                   </View>
@@ -668,7 +644,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
               onPress={() => Alert.alert('Cerrar visita', '¿Confirmas que no recibiste efectivo?', [
                 { text:'Volver', style:'cancel' }, { text:'Sin cobro', onPress:() => recordCashVisit(0) },
               ])}>
-              <Text style={s.mapsBtnText}>Cerrar sin cobro</Text>
+              <Text style={s.mapsBtnText}>No se pudo cobrar</Text>
             </TouchableOpacity>
             <TouchableOpacity style={s.mapsBtn} disabled={visitBusy} onPress={() => setCashVisit(null)}>
               <Text style={s.mapsBtnText}>Volver</Text>

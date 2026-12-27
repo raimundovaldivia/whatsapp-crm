@@ -4,7 +4,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { getRoute } from '../services/api';
-import { routeStops, stopCoordinates, navigationDestination, navigationUrl } from '../utils/routeMap';
+import { cashCollectionCoordinates, cashCollectionsByOrder, cashCollectionStatus, routeStops, stopCoordinates, navigationDestination, navigationUrl } from '../utils/routeMap';
 import { stopLabel } from '../utils/stopLabel';
 import { C, R, shadowSoft } from '../theme';
 
@@ -15,6 +15,8 @@ function mapHtml(stops, statuses, labelMode) {
       label: String(stopLabel(stop.stopNumber || index + 1, labelMode)),
       name: String(stop.customerName || `Parada ${index + 1}`),
       address: [stop.fullAddress || navigationDestination(stop) || 'Sin dirección', stop.address2, stop.addressDescription].filter(Boolean).join(' · '),
+      orderKey: `${stop.source}_${stop.id}`,
+      cash: stop.collections.map(visit => `${visit.order_label} · ${cashCollectionStatus(visit)}`),
       status: statuses[`${stop.source}_${stop.id}`] || 'pending',
     }))
     .filter(point => Number.isFinite(point.lat) && Number.isFinite(point.lng));
@@ -25,7 +27,7 @@ function mapHtml(stops, statuses, labelMode) {
 <style>
 html,body,#map{height:100%;margin:0;background:#0f172a} .leaflet-control-attribution{font-size:9px}
 .pin{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font:800 12px system-ui;border:2px solid #fff;box-shadow:0 2px 7px #0008;background:#fb923c}
-.pin.done{background:#22c55e}.pin.partial{background:#f59e0b}.pin.failed{background:#f87171}.pin.postponed{background:#a78bfa}.leaflet-popup-content{font:13px system-ui;line-height:1.35}.leaflet-popup-content b{font-size:14px}
+.pin.cash{background:#fbbf24;color:#422006;width:38px}.pin.done{background:#22c55e}.pin.partial{background:#f59e0b}.pin.failed{background:#f87171}.pin.postponed{background:#a78bfa}.leaflet-popup-content{font:13px system-ui;line-height:1.35}.leaflet-popup-content b{font-size:14px}
 </style></head><body><div id="map"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -36,8 +38,24 @@ const coords=[];
 points.forEach(p=>{
   coords.push([p.lat,p.lng]);
   const state=p.status==='entregado'?'done':p.status==='partial'?'partial':p.status==='cancelled'||p.status==='not_delivered'?'failed':p.status==='postponed'?'postponed':'';
-  const icon=L.divIcon({className:'',html:'<div class="pin '+state+'">'+p.label+'</div>',iconSize:[30,30],iconAnchor:[15,15]});
-  L.marker([p.lat,p.lng],{icon}).addTo(map).bindPopup('<b>'+escapeHtml(p.label+'. '+p.name)+'</b><br>'+escapeHtml(p.address));
+  const cash=p.cash.length>0;
+  const pinClass=cash?'cash':state;
+  const width=cash?38:30;
+  const icon=L.divIcon({className:'',html:'<div class="pin '+pinClass+'">'+(cash?'$ ':'')+escapeHtml(p.label)+'</div>',iconSize:[width,30],iconAnchor:[width/2,15]});
+  const popup=document.createElement('div');
+  const title=document.createElement('b');
+  title.textContent=p.label+'. '+p.name;
+  popup.append(title);
+  const lines=cash?['Cobro en efectivo',...p.cash,p.address]:[p.address];
+  lines.forEach(text=>{const line=document.createElement('div');line.textContent=text;popup.append(line);});
+  if(cash){
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent='Ver pedido';
+    button.addEventListener('click',()=>window.ReactNativeWebView?.postMessage(p.orderKey));
+    popup.append(button);
+  }
+  L.marker([p.lat,p.lng],{icon,zIndexOffset:cash?1000:0}).addTo(map).bindPopup(popup);
 });
 window.centerRoute=function(){if(coords.length){map.invalidateSize();map.fitBounds(coords,{padding:[32,32],maxZoom:15});}};
 window.centerRoute();
@@ -66,11 +84,28 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
   }, [routeId, routeName, navigation]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const stops = routeStops(deliveryRoute);
+  const stops = useMemo(() => {
+    const deliveries = routeStops(deliveryRoute);
+    const { visitsByStop, ordersWithoutDelivery } = cashCollectionsByOrder(deliveries, deliveryRoute?.cash_collections || []);
+    return [...deliveries, ...ordersWithoutDelivery].map(stop => {
+      const collections = stop.cashVisits || visitsByStop.get(`${stop.source}_${stop.id}`) || [];
+      const visit = collections[0];
+      const coordinates = collections.map(cashCollectionCoordinates).find(Boolean);
+      return {
+        ...stop,
+        ...(coordinates || {}),
+        collections,
+        fullAddress: stop.fullAddress || visit?.destination,
+      };
+    });
+  }, [deliveryRoute]);
   const statuses = deliveryRoute?.stop_statuses && typeof deliveryRoute.stop_statuses === 'object' ? deliveryRoute.stop_statuses : {};
   const located = stops.filter(stop => stopCoordinates(stop));
-  const html = useMemo(() => mapHtml(stops, statuses, labelMode), [JSON.stringify(stops), JSON.stringify(statuses), labelMode]);
-  const next = stops.find(stop => !statuses[`${stop.source}_${stop.id}`] || statuses[`${stop.source}_${stop.id}`] === 'pending');
+  const html = useMemo(() => mapHtml(stops, statuses, labelMode), [stops, statuses, labelMode]);
+  const next = stops.find(stop => {
+    if (stop.collections.some(visit => visit.status === 'pending')) return true;
+    return !stop.cashVisits && (statuses[`${stop.source}_${stop.id}`] || 'pending') === 'pending';
+  });
 
   function navigateNext() {
     const url = navigationUrl(next);
@@ -90,13 +125,19 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
         </View>
         <TouchableOpacity style={s.centerBtn} disabled={!located.length} onPress={() => webRef.current?.injectJavaScript('window.centerRoute && window.centerRoute(); true;')}><Text style={s.centerBtnText}>Centrar</Text></TouchableOpacity>
       </View>
-      <Text style={s.mapHint}>El mapa muestra las paradas. Usa «Abrir navegación» para ver el recorrido por calles.</Text>
+      <Text style={s.mapHint}>Los pines con $ indican cobros en efectivo. Tócalos para ver el pedido y el monto.</Text>
       {!located.length ? <View style={s.center}>
         <Text style={s.summaryTitle}>Sin ubicaciones para mostrar</Text>
         <Text style={s.emptyText}>Esta ruta no tiene coordenadas válidas. Puedes abrir la dirección de la siguiente parada en Google Maps.</Text>
       </View> : <WebView
         ref={webRef}
         source={{ html }}
+        onMessage={({ nativeEvent }) => {
+          const selectedOrderKey = nativeEvent.data;
+          if (stops.some(stop => stop.collections.length && `${stop.source}_${stop.id}` === selectedOrderKey)) {
+            navigation.popTo('Route', { routeId, selectedOrderKey }, { merge: true });
+          }
+        }}
         originWhitelist={['*']}
         javaScriptEnabled
         domStorageEnabled

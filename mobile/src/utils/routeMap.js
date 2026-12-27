@@ -31,3 +31,52 @@ export function navigationUrl(stop) {
   const destination = navigationDestination(stop);
   return destination ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=driving` : null;
 }
+
+const stopKeyOf = stop => `${stop.source}_${stop.id}`;
+
+export function cashCollectionsByOrder(stops, visits) {
+  const stopKeysByOrder = new Map();
+  for (const stop of stops) {
+    for (const order of stop.visitOrders || [stop]) {
+      stopKeysByOrder.set(stopKeyOf(order), stopKeyOf(stop));
+    }
+  }
+
+  const visitsByStop = new Map();
+  const ordersWithoutDelivery = new Map();
+  for (const visit of visits) {
+    const order = { source: visit.source, id: visit.order_id };
+    const orderKey = stopKeyOf(order);
+    const stopKey = stopKeysByOrder.get(orderKey);
+    if (stopKey) {
+      const stopVisits = visitsByStop.get(stopKey) || [];
+      stopVisits.push(visit);
+      visitsByStop.set(stopKey, stopVisits);
+    } else {
+      if (!ordersWithoutDelivery.has(orderKey)) {
+        ordersWithoutDelivery.set(orderKey, {
+          ...order, customerName: visit.customer_name, orderName: visit.order_label, cashVisits: [],
+        });
+      }
+      ordersWithoutDelivery.get(orderKey).cashVisits.push(visit);
+    }
+  }
+  const cashOnlyStops = [...ordersWithoutDelivery.values()].map((order, index) => ({
+    ...order, stopNumber: stops.length + index + 1,
+  }));
+  return { visitsByStop, ordersWithoutDelivery: cashOnlyStops };
+}
+
+
+export function cashCollectionCoordinates(visit) {
+  const destination = typeof visit.destination === 'string' ? visit.destination.trim() : '';
+  const coordinates = destination.match(/^([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)$/);
+  return coordinates ? stopCoordinates({ lat: coordinates[1], lng: coordinates[2] }) : null;
+}
+
+export function cashCollectionStatus(visit) {
+  const amount = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
+  if (visit.status === 'collected') return `${amount(visit.collected_amount)} recibido`;
+  if (visit.status === 'not_collected') return 'Visita sin cobro';
+  return `${amount(visit.scheduled_balance)} por cobrar`;
+}
