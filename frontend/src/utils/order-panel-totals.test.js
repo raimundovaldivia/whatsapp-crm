@@ -21,8 +21,8 @@ test('includes confirmed CRM orders and warehouse sales while counting linked Sh
   const refunded = shopify('7', 12000, { financialStatus: 'REFUNDED' });
   const orders = [local, warehouse, mirror, web, cancelled, staleMirror, refunded];
 
-  assert.deepEqual(orderPanelTotals(orders, orders, now), { pending: 1, salesVisible: 58000, salesMonth: 58000 });
-  assert.deepEqual(orderPanelTotals(orders, [warehouse], now), { pending: 0, salesVisible: 11500, salesMonth: 58000 });
+  assert.deepEqual(orderPanelTotals(orders, orders, now), { pending: 1, salesYear: 58000, salesMonth: 58000 });
+  assert.deepEqual(orderPanelTotals(orders, [warehouse], now), { pending: 0, salesYear: 58000, salesMonth: 58000 });
 });
 
 test('dispatch count uses active work and collapses mirrored orders', () => {
@@ -46,5 +46,14 @@ test('calendar month follows Chile at midnight in summer and winter', () => {
   ];
   assert.equal(orderDay(new Date('2026-07-01T03:59:59Z')), '2026-06-30');
   assert.equal(orderDay(new Date('2026-07-01T04:00:00Z')), '2026-07-01');
-  assert.deepEqual(orderPanelTotals(orders, orders, now), { pending: 0, salesVisible: 29000, salesMonth: 19000 });
+  assert.deepEqual(orderPanelTotals(orders, orders, now), { pending: 0, salesYear: 29000, salesMonth: 19000 });
+});
+
+test('calendar year starts at midnight in Chile and ignores list filters', () => {
+  const orders = [
+    { ...crm(1, 'paid', 10000), date: new Date('2026-01-01T02:59:59Z') },
+    { ...crm(2, 'paid', 19000), date: new Date('2026-01-01T03:00:00Z') },
+    crm(3, 'paid', 21000),
+  ];
+  assert.deepEqual(orderPanelTotals(orders, [], now), { pending: 0, salesYear: 40000, salesMonth: 21000 });
 });
