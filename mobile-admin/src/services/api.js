@@ -55,13 +55,21 @@ export async function clearSession() {
 }
 
 // ── Auth ────────────────────────────────────────────────────────────────
-export async function login(email, password) {
+const centralRoles = ['owner', 'admin', 'supervisor'];
+
+export async function login(email, password, organizationId) {
   const url = await baseURL();
-  const { data } = await axios.post(`${url}/api/auth/login`, { email, password }, { timeout: LOGIN_TIMEOUT_MS });
+  const { data } = await axios.post(`${url}/api/auth/login`, { email, password, organizationId }, { timeout: LOGIN_TIMEOUT_MS });
   if (!data?.success) throw new Error(data?.error || 'No se pudo iniciar sesión');
-  const { token, user } = data.data;
-  const role = user.role;
-  if (!['owner', 'admin', 'supervisor'].includes(role)) {
+  const session = data.data;
+  if (session?.needsOrganization && organizationId == null) {
+    const organizations = (session.organizations || []).filter(org => centralRoles.includes(org.role));
+    if (organizations.length) return { organizations };
+    throw new Error('Esta app es solo para administradores. Tu cuenta es de otro tipo.');
+  }
+  const { token, user } = session || {};
+  if (!token || !user) throw new Error('No se pudo iniciar sesión');
+  if (!centralRoles.includes(user.role)) {
     throw new Error('Esta app es solo para administradores. Tu cuenta es de otro tipo.');
   }
   await AsyncStorage.setItem(KEYS.TOKEN, token);
