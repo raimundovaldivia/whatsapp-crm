@@ -21,6 +21,25 @@ export function routeStops(route, { byOrder = false } = {}) {
   return stops.map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
 }
 
+export function cashCollectionStops(route) {
+  const visits = Array.isArray(route?.cash_collections) ? route.cash_collections : [];
+  return visits.filter(visit => ['pending', 'transfer_review'].includes(visit.status)).map(visit => {
+    const destination = typeof visit.destination === 'string' ? visit.destination.trim() : '';
+    const pair = destination.match(/^([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)$/)
+      || destination.match(/^([+-]?\d+(?:[.,]\d+)?)\s*(?:;|\s)\s*([+-]?\d+(?:[.,]\d+)?)$/);
+    const position = pair ? stopCoordinates({ lat: pair[1].replace(',', '.'), lng: pair[2].replace(',', '.') }) : null;
+    return {
+      ...position,
+      source: 'cash_collection',
+      id: visit.id,
+      customerName: visit.customer_name,
+      orderName: visit.order_label,
+      collectionStatus: visit.status,
+      fullAddress: destination,
+    };
+  });
+}
+
 export function navigationDestination(stop) {
   const coordinates = stopCoordinates(stop);
   if (coordinates) return `${coordinates.lat},${coordinates.lng}`;
@@ -30,4 +49,13 @@ export function navigationDestination(stop) {
 export function navigationUrl(stop) {
   const destination = navigationDestination(stop);
   return destination ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=driving` : null;
+}
+
+export function cashCollectionStatus(visit) {
+  const amount = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
+  if (visit.status === 'collected') return `${amount(visit.collected_amount)} recibido`;
+  if (visit.status === 'not_collected') return 'Visita sin cobro';
+  if (visit.status === 'paid_by_transfer') return 'Pagado por transferencia';
+  if (visit.status === 'transfer_review') return 'Transferencia en revisión · No cobrar';
+  return `${amount(visit.scheduled_balance)} por cobrar`;
 }

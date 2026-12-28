@@ -50,6 +50,10 @@ async function ensureDeliveryCashCollections(client) {
   await client.query('ALTER TABLE delivery_cash_collections ALTER COLUMN route_id DROP NOT NULL');
 }
 
+async function ensureDeliveryCashTransferStatus(client) {
+  await client.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'delivery-cash-transfer-status.sql'), 'utf8'));
+}
+
 async function ensureDispatchDetails(client) {
   await client.query(`ALTER TABLE orders ADD COLUMN IF NOT EXISTS dispatch_details JSONB;
     ALTER TABLE shopify_orders ADD COLUMN IF NOT EXISTS dispatch_details JSONB;`);
@@ -2220,6 +2224,7 @@ async function setupDatabase() {
     await ensureDispatchDetails(client);
     await ensureOrderInstallments(client);
     await ensureDeliveryCashCollections(client);
+    await ensureDeliveryCashTransferStatus(client);
     await ensurePaymentAccountCredits(client);
     await ensurePaymentProofOrderLinks(client);
     await ensureOrderPaymentHistory(client);
@@ -2234,4 +2239,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };
+module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };

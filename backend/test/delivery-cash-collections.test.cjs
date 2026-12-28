@@ -37,6 +37,7 @@ test('closed routes release unpaid cash collections and keep each attempt in its
     const router = load('src/routes/delivery-cash-collections.js', {
       '../db/database': { getPool: () => pool },
       '../middleware/auth': { requireRole: () => noop },
+      '../services/cash-collection-payments': require('../src/services/cash-collection-payments'),
     });
     const list = orgId => router.pendingCashCollections(pool, orgId);
     const pending = await list(1);
@@ -63,6 +64,45 @@ test('closed routes release unpaid cash collections and keep each attempt in its
     }, lateReceipt);
     assert.equal(lateReceipt.code, 409);
     await assert.rejects(router.assignCashCollections(client, 1, 3, [attempts[2].id]), { status: 409 });
+    const { cashCollectionJson, finishTransferCashRoutes } = require('../src/services/cash-collection-payments');
+    await query("INSERT INTO conversations (id,organization_id,phone_number) VALUES (1,1,'56900000001')");
+    const { rows: [proof] } = await query(`
+      INSERT INTO payment_proofs (organization_id, conversation_id, order_id, order_ids, media_id, status)
+      VALUES (1,1,3,ARRAY[3,2],'fixture','pending') RETURNING id
+    `);
+    const order2Visit = attempts[3].id;
+    const visit = async id => (await query(
+      `SELECT ${cashCollectionJson} AS visit FROM delivery_cash_collections c WHERE c.id=$1`, [id])).rows[0].visit;
+    assert.equal((await visit(order2Visit)).status, 'transfer_review');
+    assert.equal((await visit(order2Visit)).scheduled_balance, 7000);
+
+    const blocked = response();
+    await handler(router, 'patch', '/' + order2Visit)({
+      orgId: 1, userId: 1, role: 'repartidor', params: { id: order2Visit }, body: { amount: 7000 },
+    }, blocked);
+    assert.equal(blocked.code, 409);
+    assert.equal((await query("SELECT COUNT(*)::int AS count FROM order_installments WHERE method='efectivo'")).rows[0].count, 0);
+
+    await query("UPDATE payment_proofs SET status='rejected' WHERE id=$1", [proof.id]);
+    assert.equal((await visit(order2Visit)).status, 'pending');
+    assert.equal((await visit(order2Visit)).scheduled_balance, 7000);
+
+    const order3Visit = '00000000-0000-0000-0000-000000000003';
+    await query("UPDATE orders SET status='paid', payment_marked_at=NOW() WHERE organization_id=1 AND id=3");
+    assert.equal((await visit(order3Visit)).status, 'paid_by_transfer');
+    assert.equal((await visit(order3Visit)).collected_amount, 0);
+    await finishTransferCashRoutes(pool, 1);
+    assert.equal((await query('SELECT status FROM delivery_routes WHERE id=2')).rows[0].status, 'completed');
+    assert.equal((await query('SELECT status FROM delivery_routes WHERE id=3')).rows[0].status, 'sent');
+
+    await query("INSERT INTO order_installments (organization_id,source,order_id,request_id,amount,method) VALUES (1,'bot','2','00000000-0000-0000-0000-000000000098',7000,'efectivo')");
+    await query("UPDATE orders SET status='paid', payment_record_source='installments' WHERE organization_id=1 AND id=2");
+    assert.equal((await visit(order2Visit)).status, 'pending');
+
+    await query(require('node:fs').readFileSync(require.resolve('../src/db/delivery-cash-transfer-status.sql'), 'utf8'));
+    const oldVisit = '00000000-0000-0000-0000-000000000004';
+    assert.equal((await visit(oldVisit)).status, 'paid_by_transfer');
+
   } finally {
     await engine.close();
   }

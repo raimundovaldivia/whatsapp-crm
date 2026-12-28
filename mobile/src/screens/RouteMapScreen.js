@@ -4,7 +4,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { getRoute } from '../services/api';
-import { routeStops, stopCoordinates, navigationDestination, navigationUrl } from '../utils/routeMap';
+import { cashCollectionStops, routeStops, stopCoordinates, navigationDestination, navigationUrl } from '../utils/routeMap';
 import { stopLabel } from '../utils/stopLabel';
 import { C, R, shadowSoft } from '../theme';
 
@@ -12,7 +12,10 @@ function mapHtml(stops, statuses, labelMode) {
   const points = stops
     .map((stop, index) => ({
       ...stopCoordinates(stop),
-      label: String(stopLabel(stop.stopNumber || index + 1, labelMode)),
+      cashCollection: stop.source === 'cash_collection',
+      collectionStatus: stop.collectionStatus,
+      orderName: String(stop.orderName || ''),
+      label: stop.source === 'cash_collection' ? '$' : String(stopLabel(stop.stopNumber || index + 1, labelMode)),
       name: String(stop.customerName || `Parada ${index + 1}`),
       address: [stop.fullAddress || navigationDestination(stop) || 'Sin dirección', stop.address2, stop.addressDescription].filter(Boolean).join(' · '),
       status: statuses[`${stop.source}_${stop.id}`] || 'pending',
@@ -25,7 +28,7 @@ function mapHtml(stops, statuses, labelMode) {
 <style>
 html,body,#map{height:100%;margin:0;background:#0f172a} .leaflet-control-attribution{font-size:9px}
 .pin{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font:800 12px system-ui;border:2px solid #fff;box-shadow:0 2px 7px #0008;background:#fb923c}
-.pin.done{background:#22c55e}.pin.partial{background:#f59e0b}.pin.failed{background:#f87171}.pin.postponed{background:#a78bfa}.leaflet-popup-content{font:13px system-ui;line-height:1.35}.leaflet-popup-content b{font-size:14px}
+.pin.cash{background:#92400e;font-size:16px}.pin.done{background:#22c55e}.pin.partial{background:#f59e0b}.pin.failed{background:#f87171}.pin.postponed{background:#a78bfa}.leaflet-popup-content{font:13px system-ui;line-height:1.35}.leaflet-popup-content b{font-size:14px}
 </style></head><body><div id="map"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -35,9 +38,11 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,att
 const coords=[];
 points.forEach(p=>{
   coords.push([p.lat,p.lng]);
-  const state=p.status==='entregado'?'done':p.status==='partial'?'partial':p.status==='cancelled'||p.status==='not_delivered'?'failed':p.status==='postponed'?'postponed':'';
+  const state=p.cashCollection?'cash':p.status==='entregado'?'done':p.status==='partial'?'partial':p.status==='cancelled'||p.status==='not_delivered'?'failed':p.status==='postponed'?'postponed':'';
   const icon=L.divIcon({className:'',html:'<div class="pin '+state+'">'+p.label+'</div>',iconSize:[30,30],iconAnchor:[15,15]});
-  L.marker([p.lat,p.lng],{icon}).addTo(map).bindPopup('<b>'+escapeHtml(p.label+'. '+p.name)+'</b><br>'+escapeHtml(p.address));
+  const heading=p.cashCollection?p.name:p.label+'. '+p.name;
+  const detail=p.cashCollection?'<br>'+escapeHtml([p.collectionStatus==='transfer_review'?'Transferencia en revisión · No cobrar':'Cobro en efectivo',p.orderName].filter(Boolean).join(' · ')):'';
+  L.marker([p.lat,p.lng],{icon,zIndexOffset:p.cashCollection?1000:0}).addTo(map).bindPopup('<b>'+escapeHtml(heading)+'</b>'+detail+'<br>'+escapeHtml(p.address));
 });
 window.centerRoute=function(){if(coords.length){map.invalidateSize();map.fitBounds(coords,{padding:[32,32],maxZoom:15});}};
 window.centerRoute();
@@ -66,11 +71,14 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
   }, [routeId, routeName, navigation]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
-  const stops = routeStops(deliveryRoute);
+  const deliveries = routeStops(deliveryRoute);
+  const cashStops = cashCollectionStops(deliveryRoute);
+  const stops = [...deliveries, ...cashStops];
   const statuses = deliveryRoute?.stop_statuses && typeof deliveryRoute.stop_statuses === 'object' ? deliveryRoute.stop_statuses : {};
   const located = stops.filter(stop => stopCoordinates(stop));
   const html = useMemo(() => mapHtml(stops, statuses, labelMode), [JSON.stringify(stops), JSON.stringify(statuses), labelMode]);
-  const next = stops.find(stop => !statuses[`${stop.source}_${stop.id}`] || statuses[`${stop.source}_${stop.id}`] === 'pending');
+  const next = deliveries.find(stop => !statuses[`${stop.source}_${stop.id}`] || statuses[`${stop.source}_${stop.id}`] === 'pending') || cashStops.find(stop => stop.collectionStatus === 'pending');
+  const nextIsCash = next?.source === 'cash_collection';
 
   function navigateNext() {
     const url = navigationUrl(next);
@@ -85,7 +93,7 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
     <View style={[s.container, { paddingBottom: insets.bottom }]}> 
       <View style={s.summary}>
         <View style={{ flex: 1 }}>
-          <Text style={s.summaryTitle}>{stops.length} paradas en orden</Text>
+          <Text style={s.summaryTitle}>{stops.length} paradas{cashStops.length > 0 && ` · ${cashStops.length} ${cashStops.length === 1 ? 'cobro' : 'cobros'} en efectivo`}</Text>
           <Text style={s.summaryText}>{located.length === stops.length ? 'Todas ubicadas en el mapa' : `${located.length} ubicadas · ${stops.length - located.length} sin coordenadas`}</Text>
         </View>
         <TouchableOpacity style={s.centerBtn} disabled={!located.length} onPress={() => webRef.current?.injectJavaScript('window.centerRoute && window.centerRoute(); true;')}><Text style={s.centerBtnText}>Centrar</Text></TouchableOpacity>
@@ -108,7 +116,7 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
         <View style={s.footer}>
           <View style={{ flex: 1 }}>
             <Text style={s.nextLabel}>SIGUIENTE PARADA</Text>
-            <Text style={s.nextName} numberOfLines={1}>{stopLabel(next.stopNumber, labelMode)}. {next.customerName}</Text>
+            <Text style={s.nextName} numberOfLines={1}>{nextIsCash ? '$' : `${stopLabel(next.stopNumber, labelMode)}.`} {next.customerName}</Text>
             <Text style={s.nextAddress} numberOfLines={1}>{[next.fullAddress || navigationDestination(next) || 'Sin dirección registrada', next.address2].filter(Boolean).join(' · ')}</Text>
           </View>
           <TouchableOpacity style={s.navigateBtn} onPress={navigateNext}><Text style={s.navigateText}>Abrir navegación</Text></TouchableOpacity>

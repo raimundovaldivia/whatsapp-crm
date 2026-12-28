@@ -56,11 +56,13 @@ function cashCollectionMapPoint(visit) {
 function CashCollectionCard({ visit, colors, children }) {
   const payment = visit.status === 'collected'
     ? `${CLP(visit.collected_amount)} recibido`
-    : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`;
+    : visit.status === 'paid_by_transfer' ? 'Pagado por transferencia'
+      : visit.status === 'transfer_review' ? 'Transferencia en revisión · No cobrar'
+        : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`;
   return <article style={{ display: 'grid', gap: 6, padding: '10px 12px', border: `1px solid ${colors.border}`, borderRadius: 9, background: colors.bgCard }}>
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 10px' }}>
       <strong>{visit.customer_name} · {visit.order_label}</strong>
-      <span style={ui.chip(colors, '#f59e0b')}>$ Cobro en efectivo</span>
+      <span style={ui.chip(colors, visit.status === 'paid_by_transfer' ? colors.green : '#f59e0b')}>$ Visita de cobro</span>
       <strong>{payment}</strong>
     </div>
     {visit.route_name && <div style={{ color: colors.textSecondary, fontSize: 12 }}>
@@ -630,17 +632,19 @@ function NuevoReparto({ colors }) {
   }
 
   const selectedOrders = orders.filter(o => selected.has(`${o.source}_${o.id}`));
-  const selectedCashCollections = cashCollections.filter(collection => selected.has(collection.id));
+  const selectableCashCollections = cashCollections.filter(visit => visit.status !== 'transfer_review');
+  const selectedCashCollections = selectableCashCollections.filter(collection => selected.has(collection.id));
   const cashMapPoints = selectedCashCollections.map(cashCollectionMapPoint).filter(Boolean);
   const selectedCount = selectedOrders.length + selectedCashCollections.length;
   const pendingCount = orders.length + cashCollections.length;
-  const allSelected = pendingCount > 0 && selectedCount === pendingCount;
+  const selectableCount = orders.length + selectableCashCollections.length;
+  const allSelected = selectableCount > 0 && selectedCount === selectableCount;
   const selectionBusy = loadingOrders || optimizing || sending || step !== 'select';
 
   function toggleAllStops() {
     setSelected(allSelected
       ? new Set()
-      : new Set([...orders.map(deliveryStopKey), ...cashCollections.map(visit => visit.id)]));
+      : new Set([...orders.map(deliveryStopKey), ...selectableCashCollections.map(visit => visit.id)]));
   }
 
   const pendingLoad = summarizeRouteLoad(orders);
@@ -977,12 +981,14 @@ function NuevoReparto({ colors }) {
             {!showingReview && cashCollections.map(visit => (
               <div key={visit.id} style={{ padding: '12px 16px', borderBottom: `1px solid ${colors.border}`, color: colors.textPrimary }}>
                 <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, cursor: selectionBusy ? 'default' : 'pointer' }}>
-                  <input type="checkbox" checked={selected.has(visit.id)} disabled={selectionBusy}
+                  <input type="checkbox" checked={selected.has(visit.id) && visit.status !== 'transfer_review'} disabled={selectionBusy || visit.status === 'transfer_review'}
                     aria-label={`Seleccionar cobro de ${visit.customer_name}`}
                     onChange={() => toggleStop(visit.id)} style={{ marginTop: 4 }} />
                   <span>
                     <strong style={{ fontSize: 13 }}>{visit.customer_name} · {CLP(visit.scheduled_balance)}</strong>
-                    <span style={{ display: 'block', color: colors.textSecondary, fontSize: 12 }}>Cobro en efectivo · {visit.order_label}</span>
+                    <span style={{ display: 'block', color: colors.textSecondary, fontSize: 12 }}>
+                      {visit.status === 'transfer_review' ? 'Transferencia en revisión · No cobrar' : 'Cobro en efectivo'} · {visit.order_label}
+                    </span>
                   </span>
                 </label>
                 <div style={{ paddingLeft: 24 }}>
@@ -1876,7 +1882,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
         </div>
         {pendingCashVisits.map(visit => <div key={visit.id} style={{ display:'grid', gap:3 }}>
           <span>{visit.customer_name} · {visit.order_label} · <strong>{CLP(visit.scheduled_balance)}</strong></span>
-          <span style={{ color:colors.textSecondary, fontSize:12 }}>Cobro en efectivo · Pendiente de ruta · {visit.destination}</span>
+          <span style={{ color:colors.textSecondary, fontSize:12 }}>{visit.status === 'transfer_review' ? 'Transferencia en revisión · No cobrar' : 'Cobro en efectivo · Pendiente de ruta'} · {visit.destination}</span>
         </div>)}
       </section>}
       {visibleCashVisits.length > 0 && <section aria-label="Cobros en efectivo en repartos" style={{ display: 'grid', gap: 8, color: colors.textPrimary }}>
