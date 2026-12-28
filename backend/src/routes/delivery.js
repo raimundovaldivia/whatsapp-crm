@@ -1411,7 +1411,9 @@ router.get('/routes/:id', async (req, res) => {
     const [summary, cashCollections] = await Promise.all([
       routeFinancialSummary(pool, hydratedRoute, req.orgId),
       pool.query(`SELECT ${cashCollectionJson} AS visit FROM delivery_cash_collections c
-        WHERE c.organization_id=$1 AND c.route_id=$2 ORDER BY c.created_at`, [req.orgId, route.id]),
+        WHERE c.organization_id=$1 AND c.route_id=$2
+          AND ($3::boolean OR c.status <> 'paid_by_transfer')
+        ORDER BY c.created_at`, [req.orgId, route.id, ['completed', 'cancelled'].includes(route.status)]),
     ]);
     hydratedRoute.cash_collections = cashCollections.rows.map(row => row.visit);
     const collected = hydratedRoute.cash_collections.reduce((sum, visit) => sum + Number(visit.collected_amount), 0);
