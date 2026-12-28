@@ -44,12 +44,14 @@ function mapCoordinates(point) {
 }
 
 function cashCollectionMapPoint(visit) {
+  if (visit.status === 'paid_by_transfer') return null;
   const coordinates = readCoordinates(visit.destination || '');
   if (!coordinates) return null;
   const [lat, lng] = coordinates;
   return {
     lat, lng, name: visit.customer_name, address: visit.destination,
     cashCollection: true, orderLabel: visit.order_label, editKey: visit.id,
+    transferReview: visit.status === 'transfer_review',
   };
 }
 
@@ -179,7 +181,10 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
         const markerOptions = { icon };
         if (p.cashCollection) {
           const status = document.createElement('div');
-          status.textContent = ['Cobro en efectivo', p.orderLabel].filter(Boolean).join(' · ');
+          status.textContent = [
+            p.transferReview ? 'Transferencia en revisión · No cobrar' : 'Cobro en efectivo',
+            p.orderLabel,
+          ].filter(Boolean).join(' · ');
           popup.append(status);
           markerOptions.title = [p.name, status.textContent].filter(Boolean).join(' · ');
           markerOptions.zIndexOffset = 1000;
@@ -2582,7 +2587,8 @@ function HistorialRepartos({ colors }) {
           const meta    = STATUS_META[route.status] || { label: route.status, color: '#fff' };
           const isExp   = expanded === route.id;
           const total   = parseInt(route.order_count) || 0;
-          const cashVisits = route.cash_collections || [];
+          const routeOpen = ['draft', 'sent', 'in_progress'].includes(route.status);
+          const cashVisits = (route.cash_collections || []).filter(visit => !routeOpen || visit.status !== 'paid_by_transfer');
           const pendingCashCount = cashVisits.filter(visit => visit.status === 'pending').length;
           const cashPoints = cashVisits.map(visit => cashCollectionMapPoint(visit)).filter(Boolean)
             .map(point => ({ ...point, editKey: undefined }));
