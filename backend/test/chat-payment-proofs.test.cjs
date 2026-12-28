@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
-const { ensureOrderInstallments, ensureOrderPaymentHistory } = require('../src/db/setup');
+const { ensureOrderInstallments, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks } = require('../src/db/setup');
 const { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
 
 test('chat vouchers apply once, support installments and keep existing paid orders intact', async t => {
@@ -34,6 +34,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
     "(3,1,2,'entregado',27500,'transferencia',NOW(),NULL,NULL)," +
     "(4,2,3,'paid',27500,'transferencia',NOW(),NULL,NULL);"
   );
+  await ensurePaymentProofOrderLinks(pool);
   await ensureOrderInstallments({ query: db.exec.bind(db) });
   await ensureOrderPaymentHistory({ query: db.exec.bind(db) });
   const apply = (id, orderId, action, amount, reference) =>
@@ -179,6 +180,43 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   assert.deepEqual((await db.query('SELECT * FROM orders WHERE id=5')).rows[0], paidOrderBefore);
   assert.deepEqual((await db.query("SELECT * FROM order_payment_history WHERE order_id='5'")).rows, historyBefore);
   assert.deepEqual((await db.query('SELECT order_id, amount FROM payment_account_credits ORDER BY order_id')).rows, credits);
+
+  await db.exec(`
+    INSERT INTO orders (id,organization_id,conversation_id,status,total_price,payment_method) VALUES
+      (21,1,1,'entregado',12000,'transferencia'),
+      (22,1,7,'entregado',9000,'transferencia'),
+      (23,1,1,'entregado',7000,'efectivo');
+    INSERT INTO payment_proofs (id,organization_id,conversation_id,customer_phone)
+      VALUES (110,1,1,'56911111111'), (111,1,1,'56911111111'), (112,1,1,'56911111111');
+  `);
+  const shared = (action, orderIds, expectedOrderIds, extra = {}) =>
+    verifyFromAccounts(pool, 1, 7, 110, { action, orderIds, expectedOrderIds, ...extra });
+  await assert.rejects(shared('link', [21, 21], []), { status: 400 });
+  await assert.rejects(shared('link', [21, 23], []), { status: 404 });
+  await assert.rejects(shared('link', [21, 3], []), { status: 404 });
+  await assert.rejects(shared('link', [21, 4], []), { status: 404 });
+  assert.deepEqual((await shared('link', [21, 22], [])).order_ids, [21, 22]);
+  assert.deepEqual((await shared('link', [22, 21], [])).order_ids, [21, 22]);
+  assert.deepEqual((await getAccountProofDetails(pool, 1, 110)).order_ids, [21, 22]);
+  assert.deepEqual((await shared('link', [22], [21, 22])).order_ids, [22]);
+  await assert.rejects(shared('link', [21, 22], [21]), { status: 409 });
+  await shared('link', [21, 22], [22]);
+  const verifyShared = (amount, expectedBalance = 21000) =>
+    shared('verify', [21, 22], [21, 22], { amount, expectedBalance, reference: 'OP-21000' });
+  await assert.rejects(verifyAccount(110, 21, 21000, 'OP-21000'), { status: 409 });
+  await assert.rejects(verifyShared(20999), { status: 400 });
+  await assert.rejects(verifyShared(21000, 20000), { status: 409 });
+  assert.deepEqual((await db.query("SELECT DISTINCT status FROM orders WHERE id IN (21,22)")).rows,
+    [{ status: 'entregado' }]);
+  assert.equal((await verifyShared(21500)).credit_amount, 500);
+  assert.equal(Number((await verifyShared(21500)).credit_amount), 500);
+  assert.deepEqual((await db.query("SELECT DISTINCT status FROM orders WHERE id IN (21,22)")).rows,
+    [{ status: 'paid' }]);
+  const sharedAudit = await db.query("SELECT order_id, amount::int FROM order_payment_history WHERE proof_id=110 ORDER BY order_id");
+  assert.deepEqual(sharedAudit.rows, [{ order_id: '21', amount: 12000 }, { order_id: '22', amount: 9000 }]);
+  assert.deepEqual((await db.query("SELECT order_id,amount FROM payment_account_credits WHERE proof_id=110")).rows,
+    [{ order_id: 21, amount: 500 }]);
+  await assert.rejects(verifyAccount(111, 21, 21500, 'op21000'), { status: 409 });
 
   async function rejectDuplicate() {
     await apply(2, 1, 'link');

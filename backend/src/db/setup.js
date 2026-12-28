@@ -87,6 +87,13 @@ async function ensureOrderInstallments(client) {
   `);
 }
 
+async function ensurePaymentProofOrderLinks(client) {
+  const column = await client.query(
+    "SELECT 1 FROM pg_attribute WHERE attrelid='payment_proofs'::regclass AND attname='order_ids' AND NOT attisdropped"
+  );
+  if (!column.rowCount) await client.query('ALTER TABLE payment_proofs ADD COLUMN IF NOT EXISTS order_ids integer[]');
+}
+
 async function ensureOrderPaymentHistory(client) {
   await client.query(require('../services/order-payment-history').PAYMENT_HISTORY_SCHEMA);
 }
@@ -2219,6 +2226,7 @@ async function setupDatabase() {
     await ensureDeliveryCashCollections(client);
     await ensureDeliveryCashTransferStatus(client);
     await ensurePaymentAccountCredits(client);
+    await ensurePaymentProofOrderLinks(client);
     await ensureOrderPaymentHistory(client);
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);
@@ -2231,4 +2239,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureOrderPaymentHistory, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };
+module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };

@@ -27,7 +27,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
       id integer, organization_id integer, status text, stop_statuses jsonb,
       stop_payments jsonb, stop_payment_amounts jsonb, orders jsonb DEFAULT '[]'::jsonb
     );
-    CREATE TABLE payment_proofs (organization_id integer, order_id integer, status text, bank_movement_id integer, verification_method text);
+    CREATE TABLE payment_proofs (organization_id integer, order_id integer, status text, bank_movement_id integer, verification_method text, order_ids integer[]);
     CREATE TABLE bank_movements (organization_id integer, status text, matched_orders jsonb);
     CREATE TABLE order_installments (organization_id integer, source text, order_id text, amount numeric);
     CREATE TABLE delivery_cash_collections (organization_id integer, source text, order_id text, status text, collected_amount integer);
@@ -37,7 +37,12 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
       (1208,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
       (1209,2,'paid','2026-12-21 13:00','2026-12-21 13:00'),
       (1210,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
-      (1211,1,'paid','2026-12-21 13:00','2026-12-21 13:00');
+      (1211,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
+      (1212,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
+      (1213,1,'paid','2026-12-21 13:00','2026-12-21 13:00');
+    UPDATE orders SET payment_method='transferencia', payment_cash_amount=0, payment_transfer_amount=60000 WHERE id IN (1212,1213);
+    INSERT INTO payment_proofs (organization_id, order_id, status, verification_method, order_ids)
+      VALUES (1,1212,'verified','chat_payment',ARRAY[1212,1213]);
     UPDATE orders SET payment_record_source='installments' WHERE id=1211;
     INSERT INTO delivery_cash_collections VALUES (1,'bot','1210','collected',60000);
     INSERT INTO delivery_routes (id, organization_id, status, stop_statuses, stop_payments, stop_payment_amounts) VALUES
@@ -117,6 +122,7 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal(await edit(1207, 'transferencia'), 409);
   assert.equal(await edit(1208, 'transferencia'), 409);
   assert.equal(await edit(1209, 'transferencia'), 404);
+  assert.equal(await edit(1213, 'efectivo'), 409);
 
   async function reset(id, version) {
     const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
