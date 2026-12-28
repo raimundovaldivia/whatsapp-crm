@@ -1337,7 +1337,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                     }}>{selectedOrderIds ? 'Elegir un pedido' : 'Elegir varios pedidos'}</button>
                   )}
                   <button type="button" style={inputStyle}
-                    disabled={busy || loading || !voucherImageUrl || !selectedOrders.length || sameVoucherLinks}
+                    disabled={busy || loading || !voucherImageUrl || !selectedVoucherOrders.length || sameVoucherLinks}
                     onClick={() => void saveVoucher('link')}>
                     {voucher.proof.order_id ? 'Cambiar vínculo' : 'Vincular comprobante'}
                   </button>
