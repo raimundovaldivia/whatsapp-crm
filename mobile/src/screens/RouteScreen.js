@@ -105,7 +105,7 @@ function buildChecklist(stops) {
 }
 
 export default function RouteScreen({ route: navRoute, navigation }) {
-  const { routeId, selectedOrderKey } = navRoute.params;
+  const { routeId } = navRoute.params;
   const insets = useSafeAreaInsets();
 
   const [route,   setRoute]   = useState(null);
@@ -240,9 +240,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const visibleStops = query ? stops.filter(stop => matchesPhone(stop.phone, query)) : stops;
   const cashVisits = route?.cash_collections || [];
   const { visitsByStop, ordersWithoutDelivery } = cashCollectionsByOrder(stops, cashVisits);
-  const routeRows = selectedOrderKey
-    ? [...stops, ...ordersWithoutDelivery].filter(stop => stopKeyOf(stop) === selectedOrderKey)
-    : query ? visibleStops : [...visibleStops, ...ordersWithoutDelivery];
+  const routeRows = query ? visibleStops : [...visibleStops, ...ordersWithoutDelivery];
   const noMatches = <Text style={s.noMatches}>No hay despachos con ese teléfono</Text>;
   const priorityCount = stops.filter(isPriorityRetry).length;
   const coverageReviewStops = stops.filter(stop => ['outside', 'unlocated'].includes(stop?.coverage?.status));
@@ -416,6 +414,12 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             <View style={s.preStartStat}><Text style={s.preStartStatValue}>{loadCount(routeLoad.totalPackages)}</Text><Text style={s.preStartStatLabel}>Bultos/piezas</Text></View>
             <View style={s.preStartStat}><Text style={[s.preStartStatValue, loadComplete && { color: C.green }]}>{checkedLoad}/{manifest.length}</Text><Text style={s.preStartStatLabel}>Revisados</Text></View>
           </View>
+
+          {cashVisits.some(visit => ['pending', 'transfer_review'].includes(visit.status)) && (
+            <TouchableOpacity onPress={openRouteMap} style={s.mapsBtn} accessibilityRole="button">
+              <Text style={s.mapsBtnText}>Ver mapa de la ruta</Text>
+            </TouchableOpacity>
+          )}
 
           {priorityCount > 0 && (
             <View style={s.priorityNotice}>
@@ -651,7 +655,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             );
           }}
           ListFooterComponent={query ? null : <>
-            {allDone && !cashVisits.some(visit => visit.status === 'pending') && (
+            {allDone && !cashVisits.some(visit => ['pending', 'transfer_review'].includes(visit.status)) && (
             <View style={s.summary}>
               <Text style={s.summaryText}>
                 🎉 Ruta completada: {doneCount} entregados{partialCount ? ` · ${partialCount} parciales` : ''}{failedCount ? ` · ${failedCount} cancelados` : ''}{postponedCount ? ` · ${postponedCount} reprogramados` : ''}{notDeliveredCount ? ` · ${notDeliveredCount} sin entrega` : ''}

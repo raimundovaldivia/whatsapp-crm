@@ -21,6 +21,25 @@ export function routeStops(route, { byOrder = false } = {}) {
   return stops.map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
 }
 
+export function cashCollectionStops(route) {
+  const visits = Array.isArray(route?.cash_collections) ? route.cash_collections : [];
+  return visits.filter(visit => ['pending', 'transfer_review'].includes(visit.status)).map(visit => {
+    const destination = typeof visit.destination === 'string' ? visit.destination.trim() : '';
+    const pair = destination.match(/^([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)$/)
+      || destination.match(/^([+-]?\d+(?:[.,]\d+)?)\s*(?:;|\s)\s*([+-]?\d+(?:[.,]\d+)?)$/);
+    const position = pair ? stopCoordinates({ lat: pair[1].replace(',', '.'), lng: pair[2].replace(',', '.') }) : null;
+    return {
+      ...position,
+      source: 'cash_collection',
+      id: visit.id,
+      customerName: visit.customer_name,
+      orderName: visit.order_label,
+      collectionStatus: visit.status,
+      fullAddress: destination,
+    };
+  });
+}
+
 export function navigationDestination(stop) {
   const coordinates = stopCoordinates(stop);
   if (coordinates) return `${coordinates.lat},${coordinates.lng}`;
@@ -30,48 +49,6 @@ export function navigationDestination(stop) {
 export function navigationUrl(stop) {
   const destination = navigationDestination(stop);
   return destination ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=driving` : null;
-}
-
-const stopKeyOf = stop => `${stop.source}_${stop.id}`;
-
-export function cashCollectionsByOrder(stops, visits) {
-  const stopKeysByOrder = new Map();
-  for (const stop of stops) {
-    for (const order of stop.visitOrders || [stop]) {
-      stopKeysByOrder.set(stopKeyOf(order), stopKeyOf(stop));
-    }
-  }
-
-  const visitsByStop = new Map();
-  const ordersWithoutDelivery = new Map();
-  for (const visit of visits) {
-    const order = { source: visit.source, id: visit.order_id };
-    const orderKey = stopKeyOf(order);
-    const stopKey = stopKeysByOrder.get(orderKey);
-    if (stopKey) {
-      const stopVisits = visitsByStop.get(stopKey) || [];
-      stopVisits.push(visit);
-      visitsByStop.set(stopKey, stopVisits);
-    } else {
-      if (!ordersWithoutDelivery.has(orderKey)) {
-        ordersWithoutDelivery.set(orderKey, {
-          ...order, customerName: visit.customer_name, orderName: visit.order_label, cashVisits: [],
-        });
-      }
-      ordersWithoutDelivery.get(orderKey).cashVisits.push(visit);
-    }
-  }
-  const cashOnlyStops = [...ordersWithoutDelivery.values()].map((order, index) => ({
-    ...order, stopNumber: stops.length + index + 1,
-  }));
-  return { visitsByStop, ordersWithoutDelivery: cashOnlyStops };
-}
-
-
-export function cashCollectionCoordinates(visit) {
-  const destination = typeof visit.destination === 'string' ? visit.destination.trim() : '';
-  const coordinates = destination.match(/^([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)$/);
-  return coordinates ? stopCoordinates({ lat: coordinates[1], lng: coordinates[2] }) : null;
 }
 
 export function cashCollectionStatus(visit) {
