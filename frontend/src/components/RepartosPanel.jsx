@@ -10,6 +10,7 @@ import ReturnsPanel from './ReturnsPanel.jsx';
 import CajaRepartos from './CajaRepartos.jsx';
 import RouteDispatchControls from './RouteDispatchControls.jsx';
 import DeliveryLocationEditor, { DeliveryLocationDialog } from './DeliveryLocationEditor.jsx';
+import { readCoordinates } from './LocationPinMap.jsx';
 import { api, API_BASE } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
 import { useTheme } from '../theme.js';
@@ -40,6 +41,16 @@ function mapCoordinates(point) {
   const lng = Number(point?.lng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) return null;
   return [lat, lng];
+}
+
+function cashCollectionMapPoint(visit) {
+  const coordinates = readCoordinates(visit.destination || '');
+  if (!coordinates) return null;
+  const [lat, lng] = coordinates;
+  return {
+    lat, lng, name: visit.customer_name, address: visit.destination,
+    cashCollection: true, orderLabel: visit.order_label, editKey: visit.id,
+  };
 }
 
 function deliveryStopKey(stop) {
@@ -130,9 +141,9 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
       const pts = (rt.points || []).map(point => ({ point, coords: mapCoordinates(point) })).filter(entry => entry.coords);
       pts.forEach(({ point: p, coords: ll }) => {
         allLatLngs.push(ll);
-        const label = p.label != null ? String(p.label) : '';
+        const label = p.cashCollection ? '$' : p.label != null ? String(p.label) : '';
         const coverageColor = p.coverageStatus === 'outside' ? '#ef4444' : color;
-        const pinColor = p.delivered ? '#0f766e' : coverageColor;
+        const pinColor = p.cashCollection ? '#a16207' : p.delivered ? '#0f766e' : coverageColor;
         const icon = L.divIcon({
           className: '',
           html: `<div style="background:${pinColor};color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:${p.delivered ? 16 : 12}px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)">${p.delivered ? '✓' : label || '●'}</div>`,
@@ -145,6 +156,13 @@ function RouteMap({ routes, points = [], ordered = false, warehouse, colors, hei
         address.textContent = p.address || '';
         popup.append(name, address);
         const markerOptions = { icon };
+        if (p.cashCollection) {
+          const status = document.createElement('div');
+          status.textContent = ['Cobro en efectivo', p.orderLabel].filter(Boolean).join(' · ');
+          popup.append(status);
+          markerOptions.title = [p.name, status.textContent].filter(Boolean).join(' · ');
+          markerOptions.zIndexOffset = 1000;
+        }
         if (p.delivered) {
           const status = document.createElement('div');
           status.textContent = `Parada ${label} · Entregada`;
@@ -594,6 +612,7 @@ function NuevoReparto({ colors }) {
 
   const selectedOrders = orders.filter(o => selected.has(`${o.source}_${o.id}`));
   const selectedCashCollections = cashCollections.filter(collection => selected.has(collection.id));
+  const cashMapPoints = selectedCashCollections.map(cashCollectionMapPoint).filter(Boolean);
   const selectedCount = selectedOrders.length + selectedCashCollections.length;
   const pendingCount = orders.length + cashCollections.length;
   const allSelected = pendingCount > 0 && selectedCount === pendingCount;
@@ -713,6 +732,11 @@ function NuevoReparto({ colors }) {
   }
 
   function openLocation(key) {
+    const collection = cashCollections.find(visit => visit.id === key);
+    if (collection) {
+      setCashLocation(collection);
+      return;
+    }
     setLocationOrder(orders.find(order => deliveryStopKey(order) === key) || null);
   }
 
@@ -932,16 +956,21 @@ function NuevoReparto({ colors }) {
         ) : (
           <div style={{ flex: 1, overflowY: 'auto' }}>
             {!showingReview && cashCollections.map(visit => (
-              <div key={visit.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10,
-                padding: '12px 16px', borderBottom: `1px solid ${colors.border}`, color: colors.textPrimary }}>
-                <input type="checkbox" checked={selected.has(visit.id)} disabled={selectionBusy}
-                  aria-label={`Seleccionar cobro de ${visit.customer_name}`}
-                  onChange={() => toggleStop(visit.id)} style={{ marginTop: 4 }} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <strong style={{ fontSize: 13 }}>{visit.customer_name} · {CLP(visit.scheduled_balance)}</strong>
-                  <div style={{ color: colors.textSecondary, fontSize: 12 }}>Cobro en efectivo · {visit.order_label}</div>
+              <div key={visit.id} style={{ padding: '12px 16px', borderBottom: `1px solid ${colors.border}`, color: colors.textPrimary }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 10, cursor: selectionBusy ? 'default' : 'pointer' }}>
+                  <input type="checkbox" checked={selected.has(visit.id)} disabled={selectionBusy}
+                    aria-label={`Seleccionar cobro de ${visit.customer_name}`}
+                    onChange={() => toggleStop(visit.id)} style={{ marginTop: 4 }} />
+                  <span>
+                    <strong style={{ fontSize: 13 }}>{visit.customer_name} · {CLP(visit.scheduled_balance)}</strong>
+                    <span style={{ display: 'block', color: colors.textSecondary, fontSize: 12 }}>Cobro en efectivo · {visit.order_label}</span>
+                  </span>
+                </label>
+                <div style={{ paddingLeft: 24 }}>
                   <DeliveryLocationEditor order={{ fullAddress: visit.destination, customerName: visit.customer_name }}
                     colors={colors} disabled={selectionBusy} onEdit={() => setCashLocation(visit)} />
+                  {selected.has(visit.id) && !readCoordinates(visit.destination || '') &&
+                    <div style={{ color: colors.textSecondary, fontSize: 12 }}>Marca la ubicación del cobro desde Editar dirección.</div>}
                 </div>
               </div>
             ))}
@@ -1099,19 +1128,17 @@ function NuevoReparto({ colors }) {
             lat: o.lat, lng: o.lng, name: o.customerName, address: o.fullAddress, coverageStatus: o.coverage?.status,
             editKey: editableDeliveryStop(o) ? deliveryStopKey(o) : undefined,
           }));
-          const withCoords   = pts.filter(p => mapCoordinates(p));
-          const sinUbicar    = selectedOrders.length - withCoords.length;
+          const locatedCount = pts.filter(mapCoordinates).length + cashMapPoints.length;
+          const unlocatedCount = selectedCount - locatedCount;
           return (
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
               <div style={{ flex: 1, minHeight: 0, padding: '16px' }}>
-                <RouteMap points={pts} warehouse={warehouse} colors={colors} onEditLocation={openLocation} />
+                <RouteMap points={[...pts, ...cashMapPoints]} warehouse={warehouse} colors={colors} onEditLocation={openLocation} />
               </div>
               <div style={{ padding: '0 16px 14px', color: colors.textMuted, fontSize: '12px' }}>
-                {withCoords.length > 0
-                  ? <>📍 {withCoords.length} de {selectedOrders.length} pedidos ubicados en el mapa.{sinUbicar > 0 ? ` ${sinUbicar} sin ubicar (dirección no reconocida).` : ''}</>
-                  : selectedOrders.length > 0
-                    ? '⚠️ No se pudo ubicar ningún pedido. Falta configurar GOOGLE_MAPS_API_KEY en el backend, o las direcciones no son reconocibles.'
-                    : 'Selecciona pedidos para verlos en el mapa.'}
+                {selectedCount > 0
+                  ? <>📍 {locatedCount} de {selectedCount} paradas ubicadas en el mapa.{unlocatedCount > 0 ? ` ${unlocatedCount} pendientes de ubicar.` : ''}</>
+                  : 'Selecciona pedidos o cobros para verlos en el mapa.'}
               </div>
             </div>
           );
@@ -1143,7 +1170,8 @@ function NuevoReparto({ colors }) {
             />
 
             {/* Mapa general con todas las rutas (una por color) */}
-            {optRoutes.some(rt => (rt.stops || []).some(s => typeof s.lat === 'number')) && (
+            {optRoutes.some(rt => (rt.visits || rt.stops || []).some(mapCoordinates)
+              || cashMapPoints.some(point => cashAssignments[point.editKey] === rt.vehicle)) && (
               <div style={{ height: '300px', marginBottom: '20px' }}>
                 <RouteMap
                   colors={colors}
@@ -1153,10 +1181,14 @@ function NuevoReparto({ colors }) {
                     color: vehicleColor(i),
                     ordered: true,
                     path: rt.path || [],
-                    points: (rt.visits || rt.stops || []).map(s => ({
-                      lat: s.lat, lng: s.lng, label: s.stopNumber, name: s.customerName, address: s.fullAddress, coverageStatus: s.coverage?.status,
-                      editKey: !sending && editableDeliveryStop(s) ? deliveryStopKey(s) : undefined,
-                    })),
+                    points: [
+                      ...(rt.visits || rt.stops || []).map(s => ({
+                        lat: s.lat, lng: s.lng, label: s.stopNumber, name: s.customerName, address: s.fullAddress, coverageStatus: s.coverage?.status,
+                        editKey: !sending && editableDeliveryStop(s) ? deliveryStopKey(s) : undefined,
+                      })),
+                      ...cashMapPoints.filter(point => cashAssignments[point.editKey] === rt.vehicle)
+                        .map(point => sending ? { ...point, editKey: undefined } : point),
+                    ],
                   }))}
                 />
               </div>
