@@ -37,6 +37,7 @@ test('closed routes release unpaid cash collections and keep each attempt in its
     const router = load('src/routes/delivery-cash-collections.js', {
       '../db/database': { getPool: () => pool },
       '../middleware/auth': { requireRole: () => noop },
+      '../services/cash-collection-payments': require('../src/services/cash-collection-payments'),
     });
     const list = orgId => router.pendingCashCollections(pool, orgId);
     const pending = await list(1);
