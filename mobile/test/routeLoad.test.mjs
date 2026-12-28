@@ -34,3 +34,13 @@ test('keeps the unreported size out of the egg total and the fee out of the load
   assert.equal(summary.other.length, 1);
   assert.equal(summary.other[0].name, 'Queso fresco');
 });
+
+test('counts the eight 180-egg XL mixed boxes recorded on DR-1287', () => {
+  const items = [{ raw_name: 'CAJA XL MIXTA 180', quantity: 8 }];
+  const summary = buildRouteManifest([{ items }]);
+
+  assert.equal(summary.totalEggs, 1440);
+  assert.equal(summary.unknownEggPackages, 0);
+  assert.deepEqual(summary.eggs.map(({ color, size, pack, units, quantity }) =>
+    [color, size, pack, units, quantity]), [['mixtos', 'XL', 'caja', 180, 8]]);
+});
