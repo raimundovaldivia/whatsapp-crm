@@ -4473,7 +4473,18 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
       }
     }
     rows.sort((a, b) => new Date(b.at) - new Date(a.at));
-    res.json({ success: true, from, to, rows });
+    const { rows: cashCollections } = await pool.query(`
+      SELECT c.id, c.order_label, c.customer_name, c.destination, c.status,
+             c.scheduled_balance, c.collected_amount, r.name AS route_name, r.driver_name
+        FROM delivery_cash_collections c
+        JOIN delivery_routes r ON r.id=c.route_id AND r.organization_id=c.organization_id
+       WHERE c.organization_id=$1 AND r.status <> 'draft'
+         AND (r.status <> 'cancelled' OR c.status='collected')
+         AND (GREATEST(c.created_at, COALESCE(r.sent_at, r.created_at)) AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date
+         AND ($4::int IS NULL OR r.driver_user_id=$4)
+       ORDER BY c.created_at DESC, c.id`,
+      [req.orgId, from, to, driverId]);
+    res.json({ success: true, from, to, rows, cashCollections });
   } catch (err) {
     console.error('[Delivery/dispatches]', err.message);
     res.status(500).json({ success: false, error: err.message });

@@ -53,6 +53,25 @@ function cashCollectionMapPoint(visit) {
   };
 }
 
+function CashCollectionCard({ visit, colors, children }) {
+  const payment = visit.status === 'collected'
+    ? `${CLP(visit.collected_amount)} recibido`
+    : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`;
+  return <article style={{ display: 'grid', gap: 6, padding: '10px 12px', border: `1px solid ${colors.border}`, borderRadius: 9, background: colors.bgCard }}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 10px' }}>
+      <strong>{visit.customer_name} · {visit.order_label}</strong>
+      <span style={ui.chip(colors, '#f59e0b')}>$ Cobro en efectivo</span>
+      <strong>{payment}</strong>
+    </div>
+    {visit.route_name && <div style={{ color: colors.textSecondary, fontSize: 12 }}>
+      {[visit.route_name, visit.driver_name].filter(Boolean).join(' · ')}
+    </div>}
+    <a href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`}
+      target="_blank" rel="noreferrer" style={{ color: colors.blue }}>{visit.destination}</a>
+    {children}
+  </article>;
+}
+
 function deliveryStopKey(stop) {
   return `${stop.source}_${stop.id}`;
 }
@@ -1430,6 +1449,7 @@ function chargeInfo(row) {
 }
 
 function DespachosRepartos({ colors, onBuildRoute }) {
+  const [scheduledCashVisits, setScheduledCashVisits] = useState([]);
   const [pendingCashVisits, setPendingCashVisits] = useState([]);
   const today = isoDay(new Date());
   const weekAgo = isoDay(Date.now() - 6 * 86400000);
@@ -1616,6 +1636,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
     ])
       .then(([disp, exp, cashVisits]) => {
         setRows(disp.data.rows || []);
+        setScheduledCashVisits(disp.data.cashCollections || []);
         setExpenses(exp.data.expenses || []);
         setPendingCashVisits(cashVisits.data.collections || []);
       })
@@ -1645,6 +1666,10 @@ function DespachosRepartos({ colors, onBuildRoute }) {
     (!pay    || r.payment_method === pay) &&
     (!status || r.status === status)
   );
+
+  const visibleCashVisits = (!pay || pay === 'efectivo')
+    ? scheduledCashVisits.filter(visit => !status || (status === 'pending' && visit.status === 'pending'))
+    : [];
 
   // Agrupar por día (más reciente primero) con totales
   const days = [];
@@ -1853,6 +1878,10 @@ function DespachosRepartos({ colors, onBuildRoute }) {
           <span>{visit.customer_name} · {visit.order_label} · <strong>{CLP(visit.scheduled_balance)}</strong></span>
           <span style={{ color:colors.textSecondary, fontSize:12 }}>Cobro en efectivo · Pendiente de ruta · {visit.destination}</span>
         </div>)}
+      </section>}
+      {visibleCashVisits.length > 0 && <section aria-label="Cobros en efectivo en repartos" style={{ display: 'grid', gap: 8, color: colors.textPrimary }}>
+        <strong>Cobros en efectivo en repartos ({visibleCashVisits.length})</strong>
+        {visibleCashVisits.map(visit => <CashCollectionCard key={visit.id} visit={visit} colors={colors} />)}
       </section>}
       {/* Totales del período */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
@@ -2547,6 +2576,10 @@ function HistorialRepartos({ colors }) {
           const meta    = STATUS_META[route.status] || { label: route.status, color: '#fff' };
           const isExp   = expanded === route.id;
           const total   = parseInt(route.order_count) || 0;
+          const cashVisits = route.cash_collections || [];
+          const pendingCashCount = cashVisits.filter(visit => visit.status === 'pending').length;
+          const cashPoints = cashVisits.map(visit => cashCollectionMapPoint(visit)).filter(Boolean)
+            .map(point => ({ ...point, editKey: undefined }));
           const statuses = route.stop_statuses || {};
           const canEditStops = ['draft', 'sent', 'in_progress'].includes(route.status);
           const routeStops = route.optimized_route?.length ? route.optimized_route : (route.orders || []);
@@ -2576,7 +2609,8 @@ function HistorialRepartos({ colors }) {
                       </span>
                     </span>
                     <span style={{ display: 'flex', flexWrap: 'wrap', gap: '3px 10px', color: colors.textSecondary, fontSize: 12 }}>
-                      <span>{route.delivery_stops?.length ?? total} paradas</span>
+                      <span>{(route.delivery_stops?.length ?? total) + cashVisits.length} paradas</span>
+                       {cashVisits.length > 0 && <span>{cashVisits.length} {cashVisits.length === 1 ? 'cobro' : 'cobros'} en efectivo</span>}
                       {route.firstPurchases && (
                         <span style={{ color: colors.textPrimary, fontWeight: 600 }}>
                           {route.firstPurchases.count} {route.firstPurchases.count === 1 ? 'primera compra' : 'primeras compras'}
@@ -2608,7 +2642,7 @@ function HistorialRepartos({ colors }) {
                       <X size={13} />
                     </button>
                   )}
-                  {canEditStops && (
+                  {canEditStops && routeStops.length > 0 && (
                       <button onClick={e => { e.stopPropagation(); handleReoptimize(route); }}
                         disabled={reoptimizeBusy !== null}
                         title={route.status === 'in_progress' ? 'Conserva las paradas atendidas y reordena solamente las pendientes' : 'Vuelve a calcular el orden de las paradas'}
@@ -2664,7 +2698,7 @@ function HistorialRepartos({ colors }) {
                       {reoptimizeResult[route.id].message}
                     </div>
                   )}
-                  {canEditStops && routeStops.length > 0 && (
+                  {((canEditStops && routeStops.length > 0) || cashPoints.length > 0) && (
                     <section aria-label="Ubicaciones de la ruta" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
                       {editableStops.length > 0 && (
                         <div style={{ flex: '1 1 410px', minWidth: 0, backgroundColor: colors.bg, border: `1px solid ${colors.border}`, borderRadius: 10 }}>
@@ -2692,15 +2726,15 @@ function HistorialRepartos({ colors }) {
                           </div>
                         </div>
                       )}
-                      {routeStops.some(mapCoordinates) && (
+                      {(routeStops.some(mapCoordinates) || cashPoints.length > 0) && (
                         <div style={{ flex: '1 1 360px', minWidth: 0, maxWidth: editableStops.length ? undefined : 640 }}>
                           <RouteMap colors={colors} height={248}
-                            points={routeStops.map((stop, index) => ({
+                            points={[...routeStops.map((stop, index) => ({
                               lat: stop.lat, lng: stop.lng, label: index + 1, name: stop.customerName, address: stop.fullAddress,
                               delivered: statuses[deliveryStopKey(stop)] === 'entregado',
                               coverageStatus: stop.coverage?.status,
                               editKey: reoptimizeBusy === null && editableStops.includes(stop) ? deliveryStopKey(stop) : undefined,
-                            }))}
+                            })), ...cashPoints]}
                             onEditLocation={key => setEditLocation({ routeId: route.id, order: editableStops.find(stop => deliveryStopKey(stop) === key) })} />
                         </div>
                       )}
@@ -2712,6 +2746,7 @@ function HistorialRepartos({ colors }) {
                     const stops = Array.isArray(route.optimized_route) && route.optimized_route.length
                       ? route.optimized_route
                       : (Array.isArray(route.orders) ? route.orders : []);
+                    if (!stops.length && cashVisits.length) return null;
                     const details = buildManifestDetails(stops);
                     const { totalAmount, totalEggs, unknownEggPackages } = summarizeRouteLoad(stops);
                     if (!details.length) return (
@@ -2794,25 +2829,21 @@ function HistorialRepartos({ colors }) {
                     route={route} colors={colors}
                     loadReady={(() => {
                       const details = buildManifestDetails(route.optimized_route?.length ? route.optimized_route : route.orders);
+                      if (!routeStops.length) return pendingCashCount > 0;
                       return details.length > 0 && details.every(item => route.load_checklist?.[item.name] === true);
                     })()}
                     onUpdated={updated => setRoutes(previous => previous.map(item => item.id === route.id ? { ...item, ...updated } : item))}
                   />}
                   {route.cash_collections?.length > 0 && <div style={{ display:'grid', gap:8, marginBottom:12 }}>
                     <strong>Cobros en efectivo</strong>
-                    {route.cash_collections.map(visit => <div key={visit.id} style={{ display:'grid', gap:5 }}>
-                      <span>{visit.customer_name} · {visit.order_label} · {visit.status === 'collected'
-                        ? `${CLP(visit.collected_amount)} recibido`
-                        : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`}</span>
-                      <a href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`}
-                        target="_blank" rel="noreferrer" style={{ color:colors.blue }}>{visit.destination}</a>
+                    {cashVisits.map(visit => <CashCollectionCard key={visit.id} visit={visit} colors={colors}>
                       {visit.status === 'pending' && ['sent','in_progress','completed'].includes(route.status) &&
                         <form onSubmit={event => resolveCashVisit(event, visit)} style={{ display:'flex', flexWrap:'wrap', gap:8 }}>
                           <label>Monto recibido <input name="collected" type="number" min="0" step="1" max={visit.scheduled_balance}
                             required placeholder="0 si no cobró" style={{ width:130 }} /></label>
                           <button disabled={cashVisitBusy} type="submit">Confirmar visita</button>
                         </form>}
-                    </div>)}
+                    </CashCollectionCard>)}
                   </div>}
                   {/* Paradas de la ruta (compacto). El detalle de pagos, notas,
                       ventas extra y cobranza vive en 📦 Despachos — aquí solo
