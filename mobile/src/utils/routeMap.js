@@ -78,5 +78,7 @@ export function cashCollectionStatus(visit) {
   const amount = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
   if (visit.status === 'collected') return `${amount(visit.collected_amount)} recibido`;
   if (visit.status === 'not_collected') return 'Visita sin cobro';
+  if (visit.status === 'paid_by_transfer') return 'Pagado por transferencia';
+  if (visit.status === 'transfer_review') return 'Transferencia en revisión · No cobrar';
   return `${amount(visit.scheduled_balance)} por cobrar`;
 }

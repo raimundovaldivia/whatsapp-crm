@@ -268,11 +268,13 @@ export default function RouteScreen({ route: navRoute, navigation }) {
       <View key={visit.id} style={s.cashVisit}>
         <Text style={[s.moneyTitle, { color: C.orange }]}>Cobro en efectivo{showOrderLabel ? ` · ${visit.order_label}` : ''}</Text>
         <Text style={[s.mutedVisit, visit.status === 'pending' && { color: C.text, fontWeight: '800' }]}>{status}</Text>
-        <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
-          `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
-        ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
-          <Text style={s.cashDirections}>Cómo llegar</Text>
-        </TouchableOpacity>
+        {visit.status !== 'transfer_review' && visit.status !== 'paid_by_transfer' && (
+          <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
+            `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
+          ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
+            <Text style={s.cashDirections}>Cómo llegar</Text>
+          </TouchableOpacity>
+        )}
         {visit.status === 'pending' && route.status !== 'cancelled' && (
           <TouchableOpacity style={s.mapsBtn} accessibilityRole="button" onPress={() => {
             setVisitAmount(String(visit.scheduled_balance));
@@ -371,6 +373,15 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             <Text style={s.preStartTitle}>Consolidación de carga</Text>
             <Text style={s.preStartText}>Revisa y marca cada producto antes de comenzar el reparto.</Text>
           </View>
+
+          {cashVisits.filter(visit => visit.status === 'transfer_review').map(visit => (
+            <View key={visit.id} style={s.stopCard}>
+              <View style={s.stopBody}>
+                <Text style={s.stopName}>{visit.customer_name}</Text>
+                {renderCashVisit(visit, true)}
+              </View>
+            </View>
+          ))}
 
           <View style={s.preStartStats}>
             <View style={s.preStartStat}><Text style={s.preStartStatValue}>{stops.length}</Text><Text style={s.preStartStatLabel}>Paradas</Text></View>
