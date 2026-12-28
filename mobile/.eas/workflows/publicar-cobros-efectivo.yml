@@ -9,4 +9,4 @@ jobs:
     params:
       platform: android
       channel: production
-      message: 'Despachos: pin de cobros en efectivo y acceso al mapa antes de iniciar la ruta'
+      message: 'Despachos: estado de transferencias en las visitas de cobro'

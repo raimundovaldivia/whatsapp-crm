@@ -19,7 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DraggableFlatList, { ScaleDecorator } from 'react-native-draggable-flatlist';
 import * as ImagePicker from 'expo-image-picker';
 import { getRoute, createExpense, getSavedSession, updateLoadChecklist, startRoute, reorderRouteStops, resolveCashCollection } from '../services/api';
-import { navigationDestination, routeStops as stopsOf } from '../utils/routeMap';
+import { cashCollectionStatus, navigationDestination, routeStops as stopsOf } from '../utils/routeMap';
 import { stopLabel, loadStopLabelMode, saveStopLabelMode } from '../utils/stopLabel';
 import { enqueueExpense, flushExpenses, pendingCount, onQueueChange, legacyExpenses, recoverLegacyExpenses } from '../utils/expenseQueue';
 import { C, R, shadowSoft } from '../theme';
@@ -340,13 +340,20 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             <Text style={s.preStartText}>Revisa y marca cada producto antes de comenzar el reparto.</Text>
           </View>
 
+          {cashCollections.filter(visit => visit.status === 'transfer_review').map(visit => (
+            <View key={visit.id} style={s.moneyCard}>
+              <Text style={s.moneyTitle}>{visit.customer_name} · {visit.order_label}</Text>
+              <Text style={s.mutedVisit}>{cashCollectionStatus(visit)}</Text>
+            </View>
+          ))}
+
           <View style={s.preStartStats}>
             <View style={s.preStartStat}><Text style={s.preStartStatValue}>{stops.length}</Text><Text style={s.preStartStatLabel}>Paradas</Text></View>
             <View style={s.preStartStat}><Text style={s.preStartStatValue}>{loadCount(routeLoad.totalPackages)}</Text><Text style={s.preStartStatLabel}>Bultos/piezas</Text></View>
             <View style={s.preStartStat}><Text style={[s.preStartStatValue, loadComplete && { color: C.green }]}>{checkedLoad}/{manifest.length}</Text><Text style={s.preStartStatLabel}>Revisados</Text></View>
           </View>
 
-          {cashCollections.some(visit => visit.status === 'pending') && (
+          {cashCollections.some(visit => ['pending', 'transfer_review'].includes(visit.status)) && (
             <TouchableOpacity onPress={openRouteMap} style={s.mapsBtn} accessibilityRole="button">
               <Text style={s.mapsBtnText}>Ver mapa de la ruta</Text>
             </TouchableOpacity>
@@ -459,14 +466,14 @@ export default function RouteScreen({ route: navRoute, navigation }) {
               {cashCollections.map(visit => (
                 <View key={visit.id} style={s.moneyCard}>
                   <Text style={s.moneyTitle}>Cobro en efectivo · {visit.customer_name}</Text>
-                  <Text style={s.mutedVisit}>{visit.order_label} · {visit.status === 'collected'
-                    ? `${CLP(visit.collected_amount)} recibido`
-                    : visit.status === 'not_collected' ? 'Sin cobro' : `${CLP(visit.scheduled_balance)} por cobrar`}</Text>
-                  <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
-                    `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
-                  ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
-                    <Text style={{ color:C.blue }}>{visit.destination} · Cómo llegar</Text>
-                  </TouchableOpacity>
+                  <Text style={s.mutedVisit}>{visit.order_label} · {cashCollectionStatus(visit)}</Text>
+                  {visit.status !== 'transfer_review' && visit.status !== 'paid_by_transfer' && (
+                    <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
+                      `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
+                    ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
+                      <Text style={{ color:C.blue }}>{visit.destination} · Cómo llegar</Text>
+                    </TouchableOpacity>
+                  )}
                   {visit.status === 'pending' && route.status !== 'cancelled' &&
                     <TouchableOpacity style={s.mapsBtn} accessibilityRole="button"
                       onPress={() => { setVisitAmount(String(visit.scheduled_balance)); setCashVisit(visit); }}>
@@ -588,7 +595,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             );
           }}
           ListFooterComponent={query ? null : <>
-            {allDone && !cashCollections.some(visit => visit.status === 'pending') && (
+            {allDone && !cashCollections.some(visit => ['pending', 'transfer_review'].includes(visit.status)) && (
             <View style={s.summary}>
               <Text style={s.summaryText}>
                 🎉 Ruta completada: {doneCount} entregados{partialCount ? ` · ${partialCount} parciales` : ''}{failedCount ? ` · ${failedCount} cancelados` : ''}{postponedCount ? ` · ${postponedCount} reprogramados` : ''}{notDeliveredCount ? ` · ${notDeliveredCount} sin entrega` : ''}
