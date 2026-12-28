@@ -208,6 +208,8 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureOrderInstallments(pool);
   await ensureDeliveryCashCollections(pool);
   await ensurePaymentAccountCredits(pool);
+  const proofOrderLinks = await pool.query("SELECT 1 FROM pg_attribute WHERE attrelid='payment_proofs'::regclass AND attname='order_ids' AND NOT attisdropped");
+  if (!proofOrderLinks.rowCount) await pool.query(require('./services/chat-payment-proofs').PROOF_ORDER_LINKS_SCHEMA);
   await ensureOrderPaymentHistory(pool);
   console.log('[DB] Esquema de saldos a favor listo.');
   await ensureRepurchaseIntervalColumn(pool);

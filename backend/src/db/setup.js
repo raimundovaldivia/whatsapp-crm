@@ -2214,6 +2214,7 @@ async function setupDatabase() {
     await ensureOrderInstallments(client);
     await ensureDeliveryCashCollections(client);
     await ensurePaymentAccountCredits(client);
+    await client.query(require('../services/chat-payment-proofs').PROOF_ORDER_LINKS_SCHEMA);
     await ensureOrderPaymentHistory(client);
     await ensureRepurchaseIntervalColumn(client);
     await ensureBroadcastEvolutionClaims(client);

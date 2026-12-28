@@ -990,7 +990,7 @@ router.patch('/payment-method', async (req, res) => {
                   status = CASE
                     WHEN $4::boolean AND o.status = 'paid'
                          AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
-                                          WHERE pp.order_id = o.id
+                                          WHERE (pp.order_id = o.id OR o.id=ANY(pp.order_ids))
                                             AND pp.status IN ('verified','pre_verified'))
                       THEN 'entregado'
                     WHEN $1 = 'efectivo' AND o.status = 'entregado'
@@ -1000,7 +1000,7 @@ router.patch('/payment-method', async (req, res) => {
                     WHEN $1 = 'efectivo' AND o.status = 'entregado' THEN NOW()
                     WHEN $4::boolean AND o.status = 'paid'
                          AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
-                                          WHERE pp.order_id = o.id
+                                          WHERE (pp.order_id = o.id OR o.id=ANY(pp.order_ids))
                                             AND pp.status IN ('verified','pre_verified'))
                       THEN NULL
                     ELSE payment_marked_at END,
@@ -1764,7 +1764,7 @@ router.patch('/history-payment-method', async (req, res) => {
     }
 
     const { rows: [evidence] } = await client.query(
-      "SELECT EXISTS (SELECT 1 FROM payment_proofs WHERE organization_id=$1 AND $2='bot' AND order_id::text=$3 " +
+      "SELECT EXISTS (SELECT 1 FROM payment_proofs WHERE organization_id=$1 AND $2='bot' AND (order_id::text=$3 OR $3=ANY(order_ids::text[])) " +
       "AND (status IN ('verified','pre_verified') OR bank_movement_id IS NOT NULL)) OR EXISTS (" +
       "SELECT 1 FROM bank_movements b CROSS JOIN LATERAL jsonb_array_elements(" +
       "CASE WHEN jsonb_typeof(b.matched_orders)='array' THEN b.matched_orders ELSE '[]'::jsonb END) AS matched " +
@@ -1900,7 +1900,7 @@ async function unmarkPaid(req, res, source) {
       `SELECT
          EXISTS (
            SELECT 1 FROM payment_proofs
-            WHERE organization_id = $2 AND order_id = $5
+            WHERE organization_id = $2 AND (order_id = $5 OR $5=ANY(order_ids))
               AND (bank_movement_id IS NOT NULL OR (status IN ('verified', 'pre_verified')
                 AND (NOT $6::boolean OR verification_method IS DISTINCT FROM 'chat_installment')))
          ) AS has_proof,

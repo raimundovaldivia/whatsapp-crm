@@ -30,7 +30,7 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
       delivered_at timestamp, updated_at timestamp DEFAULT NOW()
     );
     CREATE TABLE payment_proofs (
-      organization_id integer, order_id integer, status text, bank_movement_id integer, verification_method text
+      organization_id integer, order_id integer, order_ids integer[], status text, bank_movement_id integer, verification_method text
     );
     CREATE TABLE bank_movements (organization_id integer, status text, matched_orders jsonb);
     CREATE TABLE delivery_routes (

@@ -32,7 +32,7 @@ test('a driver can correct a delivered order from route history and remove it fr
         id int, organization_id int, name text, status text, driver_user_id int,
         orders jsonb, stop_statuses jsonb, stop_payments jsonb, stop_payment_amounts jsonb
       );
-      CREATE TABLE payment_proofs (organization_id int, order_id int, status text, bank_movement_id int);
+      CREATE TABLE payment_proofs (organization_id int, order_id int, order_ids int[], status text, bank_movement_id int);
       CREATE TABLE bank_movements (organization_id int, status text, matched_orders jsonb);
       INSERT INTO orders(id,organization_id,status,total_price,payment_method,payment_transfer_amount,delivered_at)
         VALUES(1,1,'entregado',15000,'transferencia',15000,'2026-12-17 10:00');

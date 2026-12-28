@@ -4226,7 +4226,7 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
       `SELECT EXISTS (
          SELECT 1 FROM payment_proofs
           WHERE organization_id = $1
-            AND $2 = 'bot' AND order_id::text = $3
+            AND $2 = 'bot' AND (order_id::text = $3 OR $3=ANY(order_ids::text[]))
             AND (status IN ('verified', 'pre_verified') OR bank_movement_id IS NOT NULL)
        ) OR EXISTS (
          SELECT 1 FROM bank_movements bm
@@ -4341,7 +4341,7 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
         `SELECT id::text AS id, status, payment_method, payment_cash_amount, payment_transfer_amount, charge_requested_at, charge_request_count, total_price, customer_phone,
                 delivery_modified, customer_modified,
                  (SELECT pp.status FROM payment_proofs pp
-                   WHERE pp.order_id = orders.id AND pp.organization_id = orders.organization_id
+                   WHERE (pp.order_id = orders.id OR orders.id=ANY(pp.order_ids)) AND pp.organization_id = orders.organization_id
                    ORDER BY pp.created_at DESC LIMIT 1) AS proof_status,
                 (SELECT m.status FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.whatsapp_message_id=orders.charge_message_id AND c.organization_id=orders.organization_id) AS charge_status,
                 (SELECT m.delivery_error FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.whatsapp_message_id=orders.charge_message_id AND c.organization_id=orders.organization_id) AS charge_error
