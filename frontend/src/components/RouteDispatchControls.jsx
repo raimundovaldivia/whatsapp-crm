@@ -13,6 +13,7 @@ export default function RouteDispatchControls({ route, loadReady, colors, onUpda
   const [notified, setNotified] = useState({});
   const stops = route.delivery_stops || (Array.isArray(route.optimized_route) && route.optimized_route.length
     ? route.optimized_route : (route.orders || []));
+  const cashOnly = stops.length === 0 && route.cash_collections?.some(visit => visit.status === 'pending');
   const finished = new Set(['entregado', 'partial', 'cancelled', 'postponed', 'not_delivered']);
 
   async function run(action) {
@@ -35,7 +36,7 @@ export default function RouteDispatchControls({ route, loadReady, colors, onUpda
     const { data } = await api.patch(`/delivery/routes/${route.id}/start`);
     onUpdated(data.route);
     const notices = data.customerNotifications;
-    setMessage(`Reparto iniciado. En cola: ${notices?.queued || 0}. Enviados: ${notices?.sent || 0}. Fallidos: ${notices?.failed || 0}.`);
+    setMessage(cashOnly ? 'Ruta de cobro iniciada.' : `Reparto iniciado. En cola: ${notices?.queued || 0}. Enviados: ${notices?.sent || 0}. Fallidos: ${notices?.failed || 0}.`);
     if (notices?.failed) setError('La ruta comenzó, pero algunos avisos fallaron. Revisa el chat de esos clientes.');
   });
 
@@ -75,8 +76,8 @@ export default function RouteDispatchControls({ route, loadReady, colors, onUpda
   return <section aria-label="Operar reparto" style={{ marginBottom: 16, padding: 14, border: `1px solid ${colors.border}`, borderRadius: 10 }}>
     <h3 style={{ margin: '0 0 8px', fontSize: 14, color: colors.textPrimary }}>Operar reparto</h3>
     {route.status === 'sent' && <>
-      <p style={{ color: colors.textSecondary, fontSize: 12 }}>Al iniciar, los pedidos pasan a En camino y se avisa por WhatsApp a los clientes de esta ruta.</p>
-      <button disabled={busy || !loadReady} onClick={start} style={ui.btn(colors, 'primary')}>Iniciar reparto y avisar</button>
+      <p style={{ color: colors.textSecondary, fontSize: 12 }}>{cashOnly ? 'Esta ruta solo tiene visitas para cobrar en efectivo.' : 'Al iniciar, los pedidos pasan a En camino y se avisa por WhatsApp a los clientes de esta ruta.'}</p>
+      <button disabled={busy || !loadReady} onClick={start} style={ui.btn(colors, 'primary')}>{cashOnly ? 'Iniciar ruta de cobro' : 'Iniciar reparto y avisar'}</button>
       {!loadReady && <p style={{ color: colors.textMuted, fontSize: 12 }}>Completa la revisión de todos los productos de la carga para iniciar.</p>}
     </>}
     {route.status === 'in_progress' && stops.map((stop, index) => {
