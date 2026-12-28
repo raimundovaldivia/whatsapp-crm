@@ -21,6 +21,24 @@ export function routeStops(route, { byOrder = false } = {}) {
   return stops.map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
 }
 
+export function cashCollectionStops(route) {
+  const visits = Array.isArray(route?.cash_collections) ? route.cash_collections : [];
+  return visits.filter(visit => visit.status === 'pending').map(visit => {
+    const destination = typeof visit.destination === 'string' ? visit.destination.trim() : '';
+    const pair = destination.match(/^([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)$/)
+      || destination.match(/^([+-]?\d+(?:[.,]\d+)?)\s*(?:;|\s)\s*([+-]?\d+(?:[.,]\d+)?)$/);
+    const position = pair ? stopCoordinates({ lat: pair[1].replace(',', '.'), lng: pair[2].replace(',', '.') }) : null;
+    return {
+      ...position,
+      source: 'cash_collection',
+      id: visit.id,
+      customerName: visit.customer_name,
+      orderName: visit.order_label,
+      fullAddress: destination,
+    };
+  });
+}
+
 export function navigationDestination(stop) {
   const coordinates = stopCoordinates(stop);
   if (coordinates) return `${coordinates.lat},${coordinates.lng}`;

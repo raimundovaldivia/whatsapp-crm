@@ -1,4 +1,4 @@
-name: Publicar conteo de cajas XL mixtas en Despachos
+name: Publicar pin de cobros en Despachos
 jobs:
   publish_production:
     name: Publicar Despachos para Android
@@ -9,4 +9,4 @@ jobs:
     params:
       platform: android
       channel: production
-      message: 'Despachos: contar las 8 cajas de 180 huevos del pedido DR-1287'
+      message: 'Despachos: pin de cobros en efectivo y acceso al mapa antes de iniciar la ruta'
