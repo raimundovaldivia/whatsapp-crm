@@ -268,11 +268,13 @@ export default function RouteScreen({ route: navRoute, navigation }) {
       <View key={visit.id} style={s.cashVisit}>
         <Text style={[s.moneyTitle, { color: C.orange }]}>Cobro en efectivo{showOrderLabel ? ` · ${visit.order_label}` : ''}</Text>
         <Text style={[s.mutedVisit, visit.status === 'pending' && { color: C.text, fontWeight: '800' }]}>{status}</Text>
-        <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
-          `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
-        ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
-          <Text style={s.cashDirections}>Cómo llegar</Text>
-        </TouchableOpacity>
+        {visit.status !== 'transfer_review' && visit.status !== 'paid_by_transfer' && (
+          <TouchableOpacity accessibilityRole="link" onPress={() => Linking.openURL(
+            `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(visit.destination)}`
+          ).catch(() => Alert.alert('No se pudo abrir el mapa'))}>
+            <Text style={s.cashDirections}>Cómo llegar</Text>
+          </TouchableOpacity>
+        )}
         {visit.status === 'pending' && route.status !== 'cancelled' && (
           <TouchableOpacity style={s.mapsBtn} accessibilityRole="button" onPress={() => {
             setVisitAmount(String(visit.scheduled_balance));
@@ -372,6 +374,15 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             <Text style={s.preStartText}>Revisa y marca cada producto antes de comenzar el reparto.</Text>
           </View>
 
+          {cashVisits.filter(visit => visit.status === 'transfer_review').map(visit => (
+            <View key={visit.id} style={s.stopCard}>
+              <View style={s.stopBody}>
+                <Text style={s.stopName}>{visit.customer_name}</Text>
+                {renderCashVisit(visit, true)}
+              </View>
+            </View>
+          ))}
+
           <View style={s.preStartStats}>
             <View style={s.preStartStat}><Text style={s.preStartStatValue}>{stops.length}</Text><Text style={s.preStartStatLabel}>Paradas</Text></View>
             <View style={s.preStartStat}><Text style={s.preStartStatValue}>{loadCount(routeLoad.totalPackages)}</Text><Text style={s.preStartStatLabel}>Bultos/piezas</Text></View>
@@ -445,7 +456,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
       <View style={s.listContainer}>
         <View style={s.listHeader}>
           <Text style={s.listTitle} numberOfLines={1}>
-            Paradas ({allRouteRows.length}) · ✓{doneCount + ordersWithoutDelivery.filter(stop => stop.cashVisits.every(visit => visit.status !== 'pending')).length}/{allRouteRows.length}
+            Paradas ({allRouteRows.length}) · ✓{doneCount + ordersWithoutDelivery.filter(stop => stop.cashVisits.every(visit => !['pending', 'transfer_review'].includes(visit.status))).length}/{allRouteRows.length}
           </Text>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <TouchableOpacity onPress={toggleLabelMode} style={s.labelBtn} accessibilityLabel="Cambiar numeración de paradas">
@@ -622,7 +633,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             );
           }}
           ListFooterComponent={query ? null : <>
-            {allDone && !cashVisits.some(visit => visit.status === 'pending') && (
+            {allDone && !cashVisits.some(visit => ['pending', 'transfer_review'].includes(visit.status)) && (
             <View style={s.summary}>
               <Text style={s.summaryText}>
                 🎉 Ruta completada: {doneCount} entregados{partialCount ? ` · ${partialCount} parciales` : ''}{failedCount ? ` · ${failedCount} cancelados` : ''}{postponedCount ? ` · ${postponedCount} reprogramados` : ''}{notDeliveredCount ? ` · ${notDeliveredCount} sin entrega` : ''}

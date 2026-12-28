@@ -86,7 +86,8 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
 
   const stops = useMemo(() => {
     const deliveries = routeStops(deliveryRoute);
-    const { visitsByStop, ordersWithoutDelivery } = cashCollectionsByOrder(deliveries, deliveryRoute?.cash_collections || []);
+    const visits = (deliveryRoute?.cash_collections || []).filter(visit => visit.status !== 'paid_by_transfer');
+    const { visitsByStop, ordersWithoutDelivery } = cashCollectionsByOrder(deliveries, visits);
     return [...deliveries, ...ordersWithoutDelivery].map(stop => {
       const collections = stop.cashVisits || visitsByStop.get(`${stop.source}_${stop.id}`) || [];
       const visit = collections[0];
