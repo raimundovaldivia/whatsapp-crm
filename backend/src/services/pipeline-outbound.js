@@ -57,7 +57,7 @@ async function evaluatePipelineResult({ orgId, conversationId, userMessage, resu
 }
 
 async function coordinateConversation({ orgId, conversationId, conversation, userMessage, reason, botWasGoingToSay, io }) {
-  await db.setAgentMode(conversationId, 'coordinating');
+  if (await db.setAgentMode(conversationId, 'coordinating') === false) return;
   if (typeof db.setLastEscalation === 'function') {
     await db.setLastEscalation(conversationId, userMessage, reason).catch(() => {});
   }
