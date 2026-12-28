@@ -26,7 +26,8 @@ function eggPackage(item, name) {
   const pack = text.match(/\b(bandeja|caja|maple)s?\b/)?.[1] || null;
   const contentUnits = Number(item.content_units ?? (item.pack_unit === 'huevos' ? item.pack_size : null));
   const quantityInName = text.match(/\b(?:bandeja|caja|maple)\s+(?:(?:jumbo|xl|l|m|s|(?:super\s+)?extra|empresa|mayorista)\s+)*(?:de\s+)?\(?([1-9]\d{0,3})\b(?![.,]\d)/)
-    || text.match(/(?<![\d.,])([1-9]\d{0,3})\s+(?:huevos?|unidades?)\b/);
+    || text.match(/(?<![\d.,])([1-9]\d{0,3})\s+(?:huevos?|unidades?)\b/)
+    || text.match(/^caja\s+(?:jumbo|xl|l|m|s|(?:super\s+)?extra)\s+(?:mixt[oa]s?|cafes?|blanc[oa]s?)\s+([1-9]\d{0,3})$/);
   // Formato hist�rico anterior a la estandarizaci�n del cat�logo.
   const legacyUnits = ['bandeja huevo xl mixta', 'bandeja huevo xl cafe', 'huevo xl cafe (30)'].includes(text) ? 30 : null;
   // A promotion can contain more than one pack, so a number in its name is ambiguous.
