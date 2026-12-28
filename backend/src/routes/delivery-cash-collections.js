@@ -3,6 +3,7 @@ const router = require('express').Router();
 const { getPool } = require('../db/database');
 const { requireRole } = require('../middleware/auth');
 const { openInstallmentBalance, recordInstallmentInTransaction } = require('../services/order-installments');
+const { transferUnderReview, transferReviewMessage } = require('../services/cash-collection-payments');
 const { normalizeOrderLabel } = require('../utils/order-reference');
 const { shippingObject } = require('../utils/address-details');
 
@@ -114,10 +115,13 @@ async function currentCollectionBalance(client, orgId, collection, lock = false)
 
 async function pendingCashCollections(pool, orgId) {
   const collections = await availableCollections(pool, orgId);
-  const pending = await Promise.all(collections.map(async collection => ({
-    ...collection, route_id: null,
-    scheduled_balance: await currentCollectionBalance(pool, orgId, collection),
-  })));
+  const pending = await Promise.all(collections.map(async collection => {
+    const [balance, review] = await Promise.all([
+      currentCollectionBalance(pool, orgId, collection),
+      transferUnderReview(pool, orgId, collection.source, collection.order_id),
+    ]);
+    return { ...collection, route_id: null, scheduled_balance: balance, status: review ? 'transfer_review' : 'pending' };
+  }));
   return pending.filter(collection => collection.scheduled_balance > 0)
     .sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
 }
@@ -130,6 +134,7 @@ async function assignCashCollections(client, orgId, routeId, ids) {
   for (const candidate of candidates) {
     const balance = await currentCollectionBalance(client, orgId, candidate, true);
     if (!balance) throw unavailable();
+    if (await transferUnderReview(client, orgId, candidate.source, candidate.order_id)) throw error(409, transferReviewMessage);
     const [collection] = await availableCollections(client, orgId, [candidate.id]);
     if (!collection) throw unavailable();
     if (!collection.route_id) {
@@ -189,6 +194,7 @@ router.post('/', managers, handle(async (client, req) => {
   }
   const order = await getOrder(client, req.orgId, ref, true);
   const balance = await openInstallmentBalance(client, req.orgId, ref.source, ref.key, order);
+  if (await transferUnderReview(client, req.orgId, ref.source, ref.key)) throw error(409, transferReviewMessage);
   await client.query(`UPDATE delivery_cash_collections c SET status='not_collected', resolved_at=NOW()
     FROM delivery_routes r WHERE r.id=c.route_id AND r.organization_id=c.organization_id
     AND c.organization_id=$1 AND c.source=$2 AND c.order_id=$3 AND c.status='pending'
@@ -246,10 +252,12 @@ router.patch('/:id', drivers, handle(async (client, req) => {
     [req.orgId, id, routeItem.route_id]);
   if (!item) throw error(409, 'Este cobro ya no pertenece a la ruta.');
   if (item.status !== 'pending') {
+    if (item.status === 'paid_by_transfer') throw error(409, 'Este pedido ya fue pagado por transferencia.');
     if (Number(item.collected_amount) === amount) return { collection: item };
     throw error(409, 'Esta visita ya fue registrada.');
   }
   if (['cancelled','draft'].includes(routeItem.route_status) || !routeItem.driver_user_id) throw error(409, 'La ruta no está disponible.');
+  if (await transferUnderReview(client, req.orgId, item.source, item.order_id)) throw error(409, transferReviewMessage);
   const payment = amount > 0 ? await recordInstallmentInTransaction(client, req.orgId, req.userId, {
     source: item.source, id: item.order_id, amount, method: 'efectivo', requestId: id,
   }) : null;

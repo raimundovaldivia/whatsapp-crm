@@ -13,6 +13,7 @@ function mapHtml(stops, statuses, labelMode) {
     .map((stop, index) => ({
       ...stopCoordinates(stop),
       cashCollection: stop.source === 'cash_collection',
+      collectionStatus: stop.collectionStatus,
       orderName: String(stop.orderName || ''),
       label: stop.source === 'cash_collection' ? '$' : String(stopLabel(stop.stopNumber || index + 1, labelMode)),
       name: String(stop.customerName || `Parada ${index + 1}`),
@@ -40,7 +41,7 @@ points.forEach(p=>{
   const state=p.cashCollection?'cash':p.status==='entregado'?'done':p.status==='partial'?'partial':p.status==='cancelled'||p.status==='not_delivered'?'failed':p.status==='postponed'?'postponed':'';
   const icon=L.divIcon({className:'',html:'<div class="pin '+state+'">'+p.label+'</div>',iconSize:[30,30],iconAnchor:[15,15]});
   const heading=p.cashCollection?p.name:p.label+'. '+p.name;
-  const detail=p.cashCollection?'<br>'+escapeHtml(['Cobro en efectivo',p.orderName].filter(Boolean).join(' · ')):'';
+  const detail=p.cashCollection?'<br>'+escapeHtml([p.collectionStatus==='transfer_review'?'Transferencia en revisión · No cobrar':'Cobro en efectivo',p.orderName].filter(Boolean).join(' · ')):'';
   L.marker([p.lat,p.lng],{icon,zIndexOffset:p.cashCollection?1000:0}).addTo(map).bindPopup('<b>'+escapeHtml(heading)+'</b>'+detail+'<br>'+escapeHtml(p.address));
 });
 window.centerRoute=function(){if(coords.length){map.invalidateSize();map.fitBounds(coords,{padding:[32,32],maxZoom:15});}};
@@ -76,7 +77,7 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
   const statuses = deliveryRoute?.stop_statuses && typeof deliveryRoute.stop_statuses === 'object' ? deliveryRoute.stop_statuses : {};
   const located = stops.filter(stop => stopCoordinates(stop));
   const html = useMemo(() => mapHtml(stops, statuses, labelMode), [JSON.stringify(stops), JSON.stringify(statuses), labelMode]);
-  const next = deliveries.find(stop => !statuses[`${stop.source}_${stop.id}`] || statuses[`${stop.source}_${stop.id}`] === 'pending') || cashStops[0];
+  const next = deliveries.find(stop => !statuses[`${stop.source}_${stop.id}`] || statuses[`${stop.source}_${stop.id}`] === 'pending') || cashStops.find(stop => stop.collectionStatus === 'pending');
   const nextIsCash = next?.source === 'cash_collection';
 
   function navigateNext() {
