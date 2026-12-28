@@ -2213,6 +2213,7 @@ async function setupDatabase() {
     await ensureDispatchDetails(client);
     await ensureOrderInstallments(client);
     await ensureDeliveryCashCollections(client);
+    await client.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'delivery-cash-transfer-status.sql'), 'utf8'));
     await ensurePaymentAccountCredits(client);
     await ensureOrderPaymentHistory(client);
     await ensureRepurchaseIntervalColumn(client);

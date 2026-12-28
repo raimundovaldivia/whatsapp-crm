@@ -87,6 +87,7 @@ router.use('/routes', (req, res, next) => {
 });
 router.use('/returns', require('./order-returns'));
 const cashCollectionsRouter = require('./delivery-cash-collections');
+const { cashCollectionJson, finishTransferCashRoutes } = require('../services/cash-collection-payments');
 router.use('/cash-collections', cashCollectionsRouter);
 const { routeItems } = require('../services/delivery-items');
 router.get('/routes/:id/order-items', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), routeItems);
@@ -1204,13 +1205,14 @@ router.get('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador')
   const pool = getPool();
   const { status, limit = 20, page = 1 } = req.query;
   try {
+    await finishTransferCashRoutes(pool, req.orgId);
     let query = `SELECT id, name, status, driver_name, driver_phone, driver_user_id,
                         total_distance, total_duration, maps_url,
                         created_at, sent_at, started_at, completed_at,
                         jsonb_array_length(orders) AS order_count,
                         orders, optimized_route, load_checklist,
                         stop_statuses, stop_payments, stop_payment_amounts, stop_partial_deliveries,
-                        COALESCE((SELECT jsonb_agg(c ORDER BY c.created_at)
+                        COALESCE((SELECT jsonb_agg(${cashCollectionJson} ORDER BY c.created_at)
                           FROM delivery_cash_collections c
                          WHERE c.organization_id=delivery_routes.organization_id AND c.route_id=delivery_routes.id), '[]') AS cash_collections
                  FROM delivery_routes
@@ -1262,10 +1264,11 @@ router.get('/routes/active', async (req, res) => {
   const pool = getPool();
   const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
   try {
+    await finishTransferCashRoutes(pool, req.orgId);
     const { rows } = await pool.query(`
       SELECT r.*, u.name AS driver_user_name,
         CASE WHEN $3::boolean THEN COALESCE((
-          SELECT jsonb_agg(c ORDER BY c.created_at) FROM delivery_cash_collections c
+          SELECT jsonb_agg(${cashCollectionJson} ORDER BY c.created_at) FROM delivery_cash_collections c
            WHERE c.organization_id=r.organization_id AND c.route_id=r.id AND c.status='pending'
         ), '[]'::jsonb) ELSE '[]'::jsonb END AS cash_collections
         FROM delivery_routes r
@@ -1298,12 +1301,15 @@ router.get('/routes/history', async (req, res) => {
   const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
   const limit = Math.min(parseInt(req.query.limit) || 40, 100);
   try {
+    await finishTransferCashRoutes(pool, req.orgId);
     const { rows } = await pool.query(`
       SELECT r.id, r.name, r.status, r.driver_name, r.driver_user_id,
              r.orders, r.optimized_route, r.stop_statuses,
              r.stop_payments, r.stop_payment_amounts, r.stop_notes, r.stop_extras, r.stop_partial_deliveries, r.stop_times,
              r.total_distance, r.total_duration, r.created_at, r.sent_at, r.started_at, r.completed_at,
-             u.name AS driver_user_name
+             u.name AS driver_user_name,
+             COALESCE((SELECT jsonb_agg(${cashCollectionJson} ORDER BY c.created_at)
+               FROM delivery_cash_collections c WHERE c.organization_id=r.organization_id AND c.route_id=r.id), '[]') AS cash_collections
         FROM delivery_routes r
         LEFT JOIN users u ON u.id = r.driver_user_id
        WHERE r.organization_id = $1
@@ -1391,6 +1397,7 @@ router.get('/routes/:id', async (req, res) => {
   const pool = getPool();
   const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
   try {
+    await finishTransferCashRoutes(pool, req.orgId);
     const { rows: [route] } = await pool.query(`
       SELECT r.*, u.name AS driver_user_name
         FROM delivery_routes r
@@ -1403,11 +1410,11 @@ router.get('/routes/:id', async (req, res) => {
     hydratedRoute = await attachAttemptHistory(pool, hydratedRoute, req.orgId);
     const [summary, cashCollections] = await Promise.all([
       routeFinancialSummary(pool, hydratedRoute, req.orgId),
-      pool.query(`SELECT * FROM delivery_cash_collections WHERE organization_id=$1 AND route_id=$2 ORDER BY created_at`,
-        [req.orgId, route.id]),
+      pool.query(`SELECT ${cashCollectionJson} AS visit FROM delivery_cash_collections c
+        WHERE c.organization_id=$1 AND c.route_id=$2 ORDER BY c.created_at`, [req.orgId, route.id]),
     ]);
-    hydratedRoute.cash_collections = cashCollections.rows;
-    const collected = cashCollections.rows.reduce((sum, visit) => sum + Number(visit.collected_amount), 0);
+    hydratedRoute.cash_collections = cashCollections.rows.map(row => row.visit);
+    const collected = hydratedRoute.cash_collections.reduce((sum, visit) => sum + Number(visit.collected_amount), 0);
     hydratedRoute.financial_summary = { ...summary, cashCollected: summary.cashCollected + collected, netCash: summary.netCash + collected };
     try {
       const summaries = await getRouteFirstPurchases(
@@ -4473,9 +4480,8 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
       }
     }
     rows.sort((a, b) => new Date(b.at) - new Date(a.at));
-    const { rows: cashCollections } = await pool.query(`
-      SELECT c.id, c.order_label, c.customer_name, c.destination, c.status,
-             c.scheduled_balance, c.collected_amount, r.name AS route_name, r.driver_name
+    const { rows: cashVisits } = await pool.query(`
+      SELECT ${cashCollectionJson} || jsonb_build_object('route_name', r.name, 'driver_name', r.driver_name) AS visit
         FROM delivery_cash_collections c
         JOIN delivery_routes r ON r.id=c.route_id AND r.organization_id=c.organization_id
        WHERE c.organization_id=$1 AND r.status <> 'draft'
@@ -4484,7 +4490,7 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
          AND ($4::int IS NULL OR r.driver_user_id=$4)
        ORDER BY c.created_at DESC, c.id`,
       [req.orgId, from, to, driverId]);
-    res.json({ success: true, from, to, rows, cashCollections });
+    res.json({ success: true, from, to, rows, cashCollections: cashVisits.map(row => row.visit) });
   } catch (err) {
     console.error('[Delivery/dispatches]', err.message);
     res.status(500).json({ success: false, error: err.message });
