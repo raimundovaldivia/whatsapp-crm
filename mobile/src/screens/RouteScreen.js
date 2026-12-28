@@ -378,6 +378,12 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             <View style={s.preStartStat}><Text style={[s.preStartStatValue, loadComplete && { color: C.green }]}>{checkedLoad}/{manifest.length}</Text><Text style={s.preStartStatLabel}>Revisados</Text></View>
           </View>
 
+          {cashVisits.some(visit => visit.status === 'pending') && (
+            <TouchableOpacity onPress={openRouteMap} style={s.mapsBtn} accessibilityRole="button">
+              <Text style={s.mapsBtnText}>Ver mapa de la ruta</Text>
+            </TouchableOpacity>
+          )}
+
           {priorityCount > 0 && (
             <View style={s.priorityNotice}>
               <Text style={s.priorityNoticeTitle}>⚠️ {priorityCount} entrega{priorityCount === 1 ? '' : 's'} con prioridad</Text>

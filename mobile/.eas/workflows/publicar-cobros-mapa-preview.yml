@@ -1,4 +1,4 @@
-name: Publicar conteo de cajas XL mixtas en Despachos interno
+name: Publicar acceso al mapa de cobros en Despachos interno
 jobs:
   publish_preview:
     name: Actualizar Despachos para Android interno
@@ -9,4 +9,4 @@ jobs:
     params:
       platform: android
       channel: preview
-      message: 'Despachos: contar las 8 cajas de 180 huevos del pedido DR-1287'
+      message: 'Despachos: pin de cobros en efectivo y acceso al mapa antes de iniciar la ruta'
