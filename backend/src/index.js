@@ -190,7 +190,7 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001;
 let eggRepurchaseTimer;
 
-const { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureOrderPaymentHistory, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails } = require('./db/setup');
+const { setupDatabase, ensureDeliveryCashCollections, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails } = require('./db/setup');
 
 require('./services/database-startup').prepareDatabase(setupDatabase, process.env, () =>
   ensureDispatchAddressColumns(require('./db/database').getPool())
@@ -208,8 +208,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   await ensureOrderInstallments(pool);
   await ensureDeliveryCashCollections(pool);
   await ensurePaymentAccountCredits(pool);
-  const proofOrderLinks = await pool.query("SELECT 1 FROM pg_attribute WHERE attrelid='payment_proofs'::regclass AND attname='order_ids' AND NOT attisdropped");
-  if (!proofOrderLinks.rowCount) await pool.query(require('./services/chat-payment-proofs').PROOF_ORDER_LINKS_SCHEMA);
+  await ensurePaymentProofOrderLinks(pool);
   await ensureOrderPaymentHistory(pool);
   console.log('[DB] Esquema de saldos a favor listo.');
   await ensureRepurchaseIntervalColumn(pool);

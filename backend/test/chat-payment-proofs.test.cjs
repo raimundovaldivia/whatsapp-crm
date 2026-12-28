@@ -1,8 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
-const { ensureOrderInstallments, ensureOrderPaymentHistory } = require('../src/db/setup');
-const { PROOF_ORDER_LINKS_SCHEMA, getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
+const { ensureOrderInstallments, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks } = require('../src/db/setup');
+const { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
 
 test('chat vouchers apply once, support installments and keep existing paid orders intact', async t => {
   const db = new PGlite();
@@ -34,7 +34,7 @@ test('chat vouchers apply once, support installments and keep existing paid orde
     "(3,1,2,'entregado',27500,'transferencia',NOW(),NULL,NULL)," +
     "(4,2,3,'paid',27500,'transferencia',NOW(),NULL,NULL);"
   );
-  await db.exec(PROOF_ORDER_LINKS_SCHEMA);
+  await ensurePaymentProofOrderLinks(pool);
   await ensureOrderInstallments({ query: db.exec.bind(db) });
   await ensureOrderPaymentHistory({ query: db.exec.bind(db) });
   const apply = (id, orderId, action, amount, reference) =>

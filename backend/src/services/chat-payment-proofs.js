@@ -7,7 +7,6 @@ function failure(status, message) {
   return Object.assign(new Error(message), { status });
 }
 
-const PROOF_ORDER_LINKS_SCHEMA = 'ALTER TABLE payment_proofs ADD COLUMN IF NOT EXISTS order_ids integer[]';
 const linkedIds = proof => proof.order_ids || (proof.order_id == null ? [] : [proof.order_id]);
 const sameIds = (first, second) => first.length === second.length && first.every(id => second.includes(id));
 
@@ -429,4 +428,4 @@ async function updateAccountLinks(pool, orgId, userId, proofId, input) {
   });
 }
 
-module.exports = { PROOF_ORDER_LINKS_SCHEMA, getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts };
+module.exports = { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts };
