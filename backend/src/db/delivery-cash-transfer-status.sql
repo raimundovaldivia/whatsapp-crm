@@ -38,7 +38,7 @@ BEGIN
   ELSE
     order_source := 'shopify';
     order_key := NEW.shopify_order_id::text;
-    paid := NEW.financial_status IN ('paid', 'payment_received');
+    paid := LOWER(NEW.financial_status) IN ('paid', 'payment_received');
   END IF;
   IF paid AND cash_collection_settled_by_transfer(
     NEW.organization_id, order_source, order_key, NEW.payment_method, NEW.payment_record_source
@@ -70,7 +70,7 @@ UPDATE delivery_cash_collections c
 SET status = 'paid_by_transfer', resolved_at = GREATEST(c.created_at, COALESCE(o.payment_marked_at, NOW()))
 FROM shopify_orders o
 WHERE c.status = 'pending' AND c.source = 'shopify' AND o.organization_id = c.organization_id
-  AND o.shopify_order_id::text = c.order_id AND o.financial_status IN ('paid', 'payment_received')
+  AND o.shopify_order_id::text = c.order_id AND LOWER(o.financial_status) IN ('paid', 'payment_received')
   AND cash_collection_settled_by_transfer(c.organization_id, c.source, c.order_id, o.payment_method, o.payment_record_source);
 
 -- Route finalization takes its own lock, outside the payment transaction.
