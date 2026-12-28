@@ -143,3 +143,18 @@ test('counts the historical XL café tray title used by the business order', () 
   assert.equal(manifest.unknownEggPackages, 0);
   assert.equal(manifest.eggs[0].pack, 'bandeja');
 });
+
+test('counts the eight XL mixed boxes in pending and selected delivery totals', () => {
+  const boxes = { items: [{ raw_name: 'CAJA XL MIXTA 180', quantity: 8 }] };
+  const selectedOrders = [boxes, { items: [{ name: 'Huevos L · Bandeja de 30', quantity: 46 }] }];
+  const pendingOrders = [...selectedOrders, { items: [{ name: 'Huevos XL · Bandeja de 30', quantity: 2 }] }];
+
+  assert.equal(summarizeRouteLoad(pendingOrders).totalEggs, 2880);
+  assert.deepEqual(summarizeRouteLoad(selectedOrders), {
+    totalAmount: 0, totalEggs: 2820, unknownEggPackages: 0,
+  });
+  assert.equal(summarizeRouteLoad([{ items: [
+    { name: 'CAJA XL MIXTA', quantity: 1 },
+    { name: 'CAJA XL MIXTA 180 G', quantity: 1 },
+  ] }]).unknownEggPackages, 2);
+});
