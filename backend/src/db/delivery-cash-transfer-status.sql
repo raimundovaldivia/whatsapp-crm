@@ -99,12 +99,3 @@ RETURNS void LANGUAGE sql AS $$
   FROM finished WHERE r.id = finished.id;
 $$;
 SELECT finish_transfer_cash_routes(NULL);
-
-CREATE OR REPLACE FUNCTION cash_collection_transfer_under_review(org integer, order_source text, order_key text)
-RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT CASE WHEN order_source = 'bot' THEN EXISTS (
-    SELECT 1 FROM payment_proofs p
-    WHERE p.organization_id = org AND p.order_id = order_key::integer
-      AND p.status IN ('pending', 'pre_verified')
-  ) ELSE FALSE END;
-$$;
