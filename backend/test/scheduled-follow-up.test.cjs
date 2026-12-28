@@ -2,10 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { load } = require('./helpers.cjs');
 
-function buildFollowUp(productNotes) {
+function buildFollowUp(productNotes, modes = ['ai']) {
   const calls = { sent: [], states: [], marked: [] };
+  let modeRead = 0;
   const db = {
-    getConversationById: async () => ({ id: 25, organization_id: 3, phone_number: '56925252525' }),
+    getConversationById: async () => ({ id: 25, organization_id: 3, phone_number: '56925252525', agent_mode: modes[Math.min(modeRead++, modes.length - 1)] }),
     saveMessage: async value => ({ id: 1, ...value }),
     updateConversationLastMessage: async () => {},
     updatePipelineState: async (_id, state, draft) => calls.states.push({ state, draft }),
@@ -23,7 +24,7 @@ function buildFollowUp(productNotes) {
     },
     './delivery-notifications': {},
     './template-automation': {},
-    './conversation-mode': { activateDivaForAutomatedMessage: async () => {} },
+    './order-notices': { enabled: async () => false },
     './outbound-policy': { isCustomerMessagingHour: () => true },
   });
   const order = {
@@ -62,4 +63,12 @@ test('un agendamiento legado sin producto concreto pregunta qué desea y no inve
   assert.equal(calls.states.length, 1);
   assert.equal(calls.states[0].state, 'collecting_order');
   assert.equal(Object.keys(calls.states[0].draft).length, 0);
+});
+
+test('un recordatorio directo espera si el chat está en modo humano antes de preparar o enviar', async () => {
+  for (const modes of [['human'], ['ai', 'human']]) {
+    const { followUp, order, calls } = buildFollowUp('30 huevos XL', modes);
+    await followUp._processScheduledOrder(order, null);
+    assert.deepEqual(calls, { sent: [], states: [], marked: [] });
+  }
 });

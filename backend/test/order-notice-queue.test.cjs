@@ -11,6 +11,9 @@ async function fixture(t, collection) {
     INSERT INTO organizations VALUES(1);
     CREATE TABLE conversations(id INT PRIMARY KEY, organization_id INT, phone_number TEXT, whatsapp_channel_id INT, pipeline_state TEXT);
     INSERT INTO conversations VALUES(11,1,'56911111111',5,'exploring'),(12,1,'56922222222',5,'exploring');
+    ALTER TABLE conversations ADD COLUMN agent_mode TEXT NOT NULL DEFAULT 'ai';
+    ALTER TABLE conversations ADD COLUMN campaign_manual_hold BOOLEAN NOT NULL DEFAULT FALSE;
+    CREATE TABLE scheduled_orders(id INT PRIMARY KEY, organization_id INT, conversation_id INT, status TEXT, sent_at TIMESTAMP);
     CREATE TABLE messages(id SERIAL PRIMARY KEY, conversation_id INT, direction TEXT, content TEXT, type TEXT, status TEXT,
       sent_by TEXT, agent_type TEXT, outbound_queue JSONB, whatsapp_message_id TEXT UNIQUE, created_at TIMESTAMP DEFAULT NOW());
     CREATE TABLE contacts(organization_id INT, phone TEXT, opt_out BOOLEAN);
@@ -31,7 +34,7 @@ async function fixture(t, collection) {
   } };
   await load('src/db/setup.js', { pg: {} }).ensureOrderNoticeLanes(pool);
   const config = { id: 5, provider: 'evolution', status: 'connected', phone_number: '56942876413' };
-  const db = { getPool: () => pool, normalizePhone: value => value, getWhatsappChannel: async () => config, updateConversationLastMessage: async () => {} };
+  const db = { getPool: () => pool, normalizePhone: value => value, getWhatsappChannel: async () => config, updateConversationLastMessage: async () => {}, updatePipelineState: async () => {} };
   db.lockCollectionCustomer = (client, orgId, phone) =>
     client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`collection:${orgId}:${phone}`]);
   const createService = () => load('src/services/order-notice-queue.js', {
@@ -66,7 +69,7 @@ test('si cambia el historial de cobro en espera, cancela el recordatorio de la e
 
 test('una orden en modo manual puede enviar su resumen programado y una fecha cambiada lo invalida', async t => {
   const f = await fixture(t);
-  await f.pool.query("ALTER TABLE conversations ADD COLUMN agent_mode TEXT DEFAULT 'human'");
+  await f.pool.query("UPDATE conversations SET agent_mode='human'");
   await f.pool.query('CREATE TABLE orders(id INT, organization_id INT, status TEXT, delivery_date DATE, created_at TIMESTAMP, updated_at TIMESTAMP)');
   await f.pool.query(`INSERT INTO orders VALUES (41,1,'draft','2099-02-05',NOW()::timestamp - interval '1 minute',NULL),
       (42,1,'draft','2099-02-07',NOW()::timestamp - interval '1 minute',NULL)`);
@@ -110,7 +113,7 @@ test('la cobranza automática detiene un adjunto del otro canal sin voucher regi
   collection.hasUnreviewedReceiptAttachment = hasUnreviewedReceiptAttachment;
   await f.pool.query(`ALTER TABLE messages ADD COLUMN media_id TEXT`);
   await f.pool.query(`CREATE TABLE payment_proofs(organization_id INT, conversation_id INT, media_id TEXT)`);
-  await f.pool.query(`INSERT INTO conversations VALUES(13,1,'911111111',6,'exploring'),(14,2,'56911111111',6,'exploring')`);
+  await f.pool.query(`INSERT INTO conversations(id,organization_id,phone_number,whatsapp_channel_id,pipeline_state) VALUES(13,1,'911111111',6,'exploring'),(14,2,'56911111111',6,'exploring')`);
   const insert = (conversation, content, media, created) => f.pool.query(
     `INSERT INTO messages(conversation_id,direction,type,content,media_id,created_at)
      VALUES($1,'inbound','image',$2,$3,$4)`, [conversation, content, media, new Date(created.replace(' ', 'T') + ':00Z')]
@@ -212,4 +215,34 @@ test('un aviso vinculado al 2949 queda para revisión sin llamar a Evolution', a
   await f.enqueue(0, 'entregado', { key: 'channel-review' });
   assert.equal((await f.service.tick(1, f.options)).outbound_queue.state, 'review');
   assert.equal(f.sent.length, 0);
+});
+
+test('la cola 6413 respeta el modo humano del chat original y del chat de salida', async t => {
+  const f = await fixture(t);
+  await f.pool.query("INSERT INTO scheduled_orders VALUES(95,1,12,'pending',NULL)");
+  await f.enqueue(0, 'scheduled_order', { scheduledId: 95, confirmationDraft: {} });
+  await f.pool.query("UPDATE conversations SET agent_mode='human' WHERE id=12");
+  assert.equal(await f.service.tick(1, f.options), undefined);
+  await f.pool.query("UPDATE conversations SET agent_mode=CASE WHEN id=11 THEN 'human' ELSE 'ai' END");
+  assert.equal(await f.service.tick(1, f.options), undefined);
+  assert.equal(f.sent.length, 0);
+  await f.pool.query("UPDATE conversations SET agent_mode='ai'");
+  assert.equal((await f.service.tick(1, f.options)).outbound_queue.state, 'sent');
+  assert.equal(f.sent.length, 1);
+  f.advance(121);
+  assert.equal(await f.service.tick(1, f.options), undefined);
+});
+
+test('una pausa durante la reconexión de Evolution bloquea el recordatorio ya reclamado', async t => {
+  const f = await fixture(t);
+  await f.pool.query("INSERT INTO scheduled_orders VALUES(96,1,11,'pending',NULL)");
+  await f.enqueue(0, 'scheduled_order', { scheduledId: 96, confirmationDraft: {} });
+  f.config.status = 'disconnected';
+  f.options.refreshChannel = async () => {
+    await f.pool.query("UPDATE conversations SET agent_mode='human' WHERE id=11");
+    return { channel: { ...f.config, status: 'connected' } };
+  };
+  assert.equal((await f.service.tick(1, f.options)).outbound_queue.state, 'queued');
+  assert.equal(f.sent.length, 0);
+  assert.equal((await f.pool.query('SELECT status FROM scheduled_orders WHERE id=96')).rows[0].status, 'pending');
 });

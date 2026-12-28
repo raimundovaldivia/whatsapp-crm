@@ -15,7 +15,6 @@ const kapsoService = require('./kapso-whatsapp');
 const whatsappProvider = require('./whatsapp-provider');
 const deliveryNotifications = require('./delivery-notifications');
 const templateAutomation = require('./template-automation');
-const { activateDivaForAutomatedMessage } = require('./conversation-mode');
 const { isCustomerMessagingHour } = require('./outbound-policy');
 
 /**
@@ -70,17 +69,19 @@ async function processScheduledOrder(order, io) {
     : 'Ya llegó la fecha que coordinamos. ¿Qué te gustaría pedir?';
 
   // 1. Obtener config de WhatsApp de la org
+  const canSend = chat => chat?.agent_mode === 'ai' && !chat.campaign_manual_hold;
+  const stillActive = async () => canSend(await db.getConversationById(convId, orgId));
   const conversation = await db.getConversationById(convId, orgId);
+  if (!canSend(conversation)) return;
   const orderNotices = require('./order-notices');
   if (await orderNotices.enabled(orgId)) {
     const notice = await orderNotices.send(orgId, { phone, customerName: name }, {
       kind: 'scheduled_order', queueRef: { key: 'scheduled:' + id, scheduledId: id, confirmationDraft }, fields: hasSpecificProduct ? { PRODUCTO: product } : {}, agentType: 'scheduled_follow_up', io,
     });
     if (notice.queued) return;
-    // El proveedor ya aceptó el aviso. Un fallo posterior al activar el bot no debe generar otro envío.
+    // El proveedor ya aceptó el aviso. Un fallo posterior al preparar la confirmación no debe generar otro envío.
     await db.markScheduledOrderSent(id, orgId);
-    await activateDivaForAutomatedMessage(notice.conversationId, db);
-    await db.updatePipelineState(notice.conversationId, 'collecting_order', confirmationDraft);
+    await db.updatePipelineState(notice.conversationId, 'collecting_order', confirmationDraft, { onlyIfAiForOrg: orgId });
     return;
   }
   const wc = await whatsappProvider.configForConversation(orgId, conversation);
@@ -88,16 +89,16 @@ async function processScheduledOrder(order, io) {
   // Evolution no depende de la ventana de 24 horas de Meta.
   if (wc?.provider === 'evolution') {
     const content = `Hola ${name} 👋 ${confirmationQuestion}`;
+    if (!await stillActive()) return;
     const sent = await whatsappProvider.sendTextMessage(phone, content, wc);
+    await db.markScheduledOrderSent(id, orgId);
     const savedMessage = await db.saveMessage({
       conversationId: convId,
       whatsappMessageId: whatsappProvider.messageId(sent),
       direction: 'outbound', content, sentBy: 'ai', agentType: 'scheduled_follow_up', status: 'sent',
     });
     await db.updateConversationLastMessage(convId, content);
-    await activateDivaForAutomatedMessage(convId, db);
-    await db.updatePipelineState(convId, 'collecting_order', confirmationDraft);
-    await db.markScheduledOrderSent(id, orgId);
+    await db.updatePipelineState(convId, 'collecting_order', confirmationDraft, { onlyIfAiForOrg: orgId });
     if (savedMessage) io?.to(`org_${orgId}`).emit(`new_message_${orgId}`, { message: savedMessage, conversation: await db.getConversationById(convId) });
     return;
   }
@@ -135,6 +136,7 @@ async function processScheduledOrder(order, io) {
   let sentResult;
   let via = 'text';
   const sendTemplate = async () => {
+    if (!await stillActive()) return null;
     if (!tplName) throw new Error('La ventana de 24 horas está cerrada y no hay template asignado para Pedido agendado.');
     via = 'template';
     console.log(`[ScheduledFollowUp] Ventana cerrada: usando template '${tplName}' para #${id}`);
@@ -143,6 +145,7 @@ async function processScheduledOrder(order, io) {
     } catch (sendErr) {
       const metaCode = sendErr.response?.data?.error?.code;
       if (metaCode === 132000 && template_name) {
+        if (!await stillActive()) return null;
         return kapsoService.sendTemplate(phone, tplName, tplLanguage, [{
           type: 'body', parameters: [{ type: 'text', text: name }],
         }], wc);
@@ -152,6 +155,7 @@ async function processScheduledOrder(order, io) {
   };
 
   if (window.available) {
+    if (!await stillActive()) return;
     try {
       sentResult = await whatsappProvider.sendTextMessage(phone, freeText, wc);
     } catch (sendErr) {
@@ -161,6 +165,9 @@ async function processScheduledOrder(order, io) {
   } else {
     sentResult = await sendTemplate();
   }
+
+  if (sentResult === null) return;
+  await db.markScheduledOrderSent(id, orgId);
 
   // 5. Guardar mensaje en DB y actualizar pipeline_state.
   const content = via === 'template'
@@ -177,11 +184,7 @@ async function processScheduledOrder(order, io) {
   });
 
   await db.updateConversationLastMessage(convId, content);
-  await activateDivaForAutomatedMessage(convId, db);
-  await db.updatePipelineState(convId, 'collecting_order', confirmationDraft);
-
-  // 6. Marcar como enviado
-  await db.markScheduledOrderSent(id, orgId);
+  await db.updatePipelineState(convId, 'collecting_order', confirmationDraft, { onlyIfAiForOrg: orgId });
 
   // 7. Notificar al CRM en tiempo real
   const updatedConv = await db.getConversationById(convId).catch(() => null);

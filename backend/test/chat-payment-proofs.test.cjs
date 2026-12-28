@@ -157,6 +157,29 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   assert.equal((await verifyAccount(102, 7, 14900, 'OP-8877')).verification_method, 'chat_payment');
   assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM order_installments WHERE order_id='5'")).rows[0].count, 1);
 
+  await db.exec(`
+    INSERT INTO payment_proofs (id,organization_id,conversation_id,order_id,customer_phone,status,bank_movement_id) VALUES
+      (107,1,1,NULL,'56911111111','pending',NULL),
+      (108,1,NULL,5,NULL,'verified',NULL),
+      (109,2,3,5,'56911111111','pending',NULL);
+  `);
+  const existingVouchers = await getAccountProofDetails(pool, 1, overpaid.id);
+  assert.equal(existingVouchers.history.find(item => item.id === 107).can_link, true);
+  assert.equal(existingVouchers.history.find(item => item.id === 106).can_link, false);
+  assert.equal(existingVouchers.history.find(item => item.id === 108).order_id, 5);
+  assert.ok(!existingVouchers.history.some(item => item.id === 109));
+
+  const paidOrderBefore = (await db.query('SELECT * FROM orders WHERE id=5')).rows[0];
+  const historyBefore = (await db.query("SELECT * FROM order_payment_history WHERE order_id='5'")).rows;
+  assert.deepEqual(await linkAccount(107, 5, null), { order_id: 5, status: 'pending' });
+  assert.deepEqual(await linkAccount(107, 5, null), { order_id: 5, status: 'pending' });
+  const linkedIds = (await getAccountProofDetails(pool, 1, overpaid.id)).history
+    .filter(item => item.order_id === 5).map(item => item.id).sort((a, b) => a - b);
+  assert.deepEqual(linkedIds, [101, 104, 107, 108]);
+  assert.deepEqual((await db.query('SELECT * FROM orders WHERE id=5')).rows[0], paidOrderBefore);
+  assert.deepEqual((await db.query("SELECT * FROM order_payment_history WHERE order_id='5'")).rows, historyBefore);
+  assert.deepEqual((await db.query('SELECT order_id, amount FROM payment_account_credits ORDER BY order_id')).rows, credits);
+
   async function rejectDuplicate() {
     await apply(2, 1, 'link');
     await assert.rejects(apply(2, 1, 'verify', 10000, 'op1234'), { status: 409 });

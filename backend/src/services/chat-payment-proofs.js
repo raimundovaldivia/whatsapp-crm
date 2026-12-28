@@ -249,21 +249,24 @@ async function getAccountProofDetails(pool, orgId, proofId) {
   const [orders, { rows: history }] = await Promise.all([
     can_link ? getOrders(pool, orgId, { conversation_id: proof.conversation_id }, null, phones) : [],
     pool.query(
-      `SELECT p.id, p.order_id, p.status, p.created_at, p.extracted_amount
+      `SELECT p.id, p.order_id, p.status, p.created_at, p.extracted_amount,
+              p.bank_movement_id, ${creditForProof}
          FROM payment_proofs p
          LEFT JOIN conversations c ON c.id=p.conversation_id AND c.organization_id=p.organization_id
-        WHERE p.organization_id=$1 AND (p.id=$2 OR p.conversation_id=$3 OR EXISTS (
+        WHERE p.organization_id=$1 AND (p.id=$2 OR p.conversation_id=$3 OR p.order_id=$5 OR EXISTS (
           SELECT 1 FROM unnest(ARRAY[p.customer_phone,c.phone_number]) AS numbers(phone)
            WHERE regexp_replace(split_part(split_part(numbers.phone,'@',1),':',1),'[^0-9]','','g')=ANY($4::text[])
         ))
         ORDER BY p.created_at DESC NULLS LAST, p.id DESC`,
-      [orgId, proofId, proof.conversation_id, phones]
+      [orgId, proofId, proof.conversation_id, phones, proof.order_id]
     ),
   ]);
   return {
     order_id: proof.order_id, status: proof.status, can_link,
     extracted_amount: proof.extracted_amount, extracted_reference: proof.extracted_reference,
-    history,
+    history: history.map(({ bank_movement_id, credit_amount, ...item }) => ({
+      ...item, can_link: canLink({ ...item, bank_movement_id, credit_amount }),
+    })),
     orders: orders.map(order => ({
       id: order.id, label: `#DR-${order.id}`, charge_date: order.delivered_at || order.created_at,
       amount: Number(order.total_price), balance: balance(order), paid: paid(order),

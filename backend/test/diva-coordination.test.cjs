@@ -583,3 +583,30 @@ test('el recordatorio de una derivación pendiente llega únicamente al equipo',
   assert.equal(notified, 1);
   assert.deepEqual(Array.from(updates[0]), [1,7,c.last_escalation_at]);
 });
+
+test('la pausa explícita no vence por inactividad y un chat humano temporal sí', async t => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const engine = new PGlite();
+  t.after(() => engine.close());
+  await engine.exec(`
+    CREATE TABLE conversations (
+      id INT, organization_id INT, agent_mode TEXT, campaign_manual_hold BOOLEAN,
+      agent_mode_changed_at TIMESTAMP, last_message_at TIMESTAMP, created_at TIMESTAMP,
+      last_escalation_trigger TEXT, last_escalation_reason TEXT, last_escalation_at TIMESTAMP,
+      escalation_reminder_at TIMESTAMP, updated_at TIMESTAMP
+    );
+    CREATE TABLE messages (conversation_id INT, created_at TIMESTAMP, direction TEXT, sent_by TEXT);
+    CREATE TABLE admin_pending_replies (conversation_id INT, status TEXT);
+    INSERT INTO conversations (id, organization_id, agent_mode, campaign_manual_hold, created_at)
+      VALUES (1, 7, 'human', TRUE, NOW() - INTERVAL '4 hours'),
+             (2, 7, 'human', FALSE, NOW() - INTERVAL '4 hours');
+  `);
+  const db = { getPool: () => engine };
+  const watcher = load('src/services/conversation-mode-watch.js', { '../db/database': db });
+  const rows = await watcher.sweepConversationModes();
+  assert.deepEqual(rows.map(row => row.id), [2]);
+  const { rows: chats } = await engine.query('SELECT agent_mode FROM conversations ORDER BY id');
+  assert.deepEqual(chats.map(row => row.agent_mode), ['human', 'ai']);
+  const conversation = { id: 1, agent_mode: 'human', campaign_manual_hold: true };
+  assert.equal(await conversationMode.shouldResumeDivaOnInbound(conversation, db), false);
+});

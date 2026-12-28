@@ -52,7 +52,7 @@ async function resumeDivaAfterTerminalReply(conversation, currentConversation, d
 }
 
 async function activateDivaForAutomatedMessage(conversationId, database) {
-  await database.setAgentMode(conversationId, 'ai');
+  if (await database.setAgentMode(conversationId, 'ai') === false) return;
   if (typeof database.clearLastEscalation === 'function') {
     await database.clearLastEscalation(conversationId).catch(() => {});
   }
