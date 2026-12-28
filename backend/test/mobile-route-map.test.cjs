@@ -49,3 +49,27 @@ test('map generated script excludes null locations and centers valid pins withou
   }});
   assert.equal(markers.length, 1); assert.equal(markers[0][0], -29.9); assert.equal(bounds.length, 1);
 });
+
+test('pending cash visits with coordinates have a dollar pin and order label, including on cash-only routes', () => {
+  const html = run(`mapHtml(cashCollectionStops({ cash_collections: [
+    { id: 1, status: 'pending', destination: '-29.9, -71.2', customer_name: 'Cliente', order_label: '#DR-101' },
+    { id: 2, status: 'pending', destination: 'Dirección sin pin' },
+    { id: 3, status: 'collected', destination: '-29.8, -71.2' },
+    { id: 4, status: 'pending', destination: '0, 0' },
+  ] }), {}, 'letters')`);
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+  const pins = [], popups = [];
+  const map = { invalidateSize() {}, fitBounds() {} };
+  vm.runInNewContext(script, { window: { addEventListener() {} }, L: {
+    map: () => map,
+    tileLayer: () => ({ addTo() {} }),
+    divIcon: options => options,
+    marker: (point, { icon }) => {
+      pins.push(icon.html);
+      return { addTo: () => ({ bindPopup: popup => popups.push(popup) }) };
+    },
+  } });
+  assert.deepEqual(pins, ['<div class="pin cash">$</div>']);
+  assert.match(popups[0], /Cliente.*Cobro en efectivo · #DR-101/);
+  assert.match(run("navigationUrl(cashCollectionStops({cash_collections:[{status:'pending',destination:'Calle 123'}]})[0])"), /destination=Calle%20123/);
+});
