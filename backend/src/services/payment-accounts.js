@@ -128,7 +128,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
       [orgId, OPENING_DATE]
     ),
     pool.query(
-      `SELECT id, order_id, status, created_at, bank_verified_at, bank_movement_id,
+      `SELECT id, order_id, order_ids, status, created_at, bank_verified_at, bank_movement_id,
               reconciliation_score, reconciliation_confidence, verification_method, amount_matches
          FROM payment_proofs WHERE organization_id=$1
         ORDER BY CASE WHEN verification_method='chat_installment' THEN 3 WHEN verification_method='chat_evidence' THEN 1
@@ -185,10 +185,11 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
 
   const proofsByOrder = new Map();
   for (const proof of proofsResult.rows) {
-    if (proof.order_id == null) continue;
-    const key = String(proof.order_id);
-    if (!proofsByOrder.has(key)) proofsByOrder.set(key, []);
-    proofsByOrder.get(key).push(proof);
+    for (const id of proof.order_ids || (proof.order_id == null ? [] : [proof.order_id])) {
+      const key = String(id);
+      if (!proofsByOrder.has(key)) proofsByOrder.set(key, []);
+      proofsByOrder.get(key).push(proof);
+    }
   }
   const bankByOrder = new Map();
   for (const movement of movementsResult.rows) {

@@ -30,7 +30,7 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
       delivered_at timestamp, updated_at timestamp DEFAULT NOW()
     );
     CREATE TABLE payment_proofs (
-      organization_id integer, order_id integer, status text, bank_movement_id integer, verification_method text
+      organization_id integer, order_id integer, order_ids integer[], status text, bank_movement_id integer, verification_method text
     );
     CREATE TABLE bank_movements (organization_id integer, status text, matched_orders jsonb);
     CREATE TABLE delivery_routes (
@@ -43,7 +43,7 @@ test('Cobranza revierte solo la marcación seleccionada y conserva los respaldos
       WHERE id=5;
     INSERT INTO shopify_orders (shopify_order_id, organization_id, financial_status, crm_status, delivered_at)
       VALUES ('gid://shopify/Order/42', 1, 'partially_paid', 'entregado', '2026-12-09 13:00');
-    INSERT INTO payment_proofs VALUES
+    INSERT INTO payment_proofs (organization_id, order_id, status, bank_movement_id, verification_method) VALUES
       (1, 1, 'pending', NULL, NULL), (1, 1, 'verified', NULL, 'chat_installment'),
       (1, 3, 'verified', 12, NULL);
     INSERT INTO delivery_routes VALUES

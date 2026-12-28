@@ -4,7 +4,8 @@ const { transferBalanceSQL } = require('./order-installments');
 function reviewExists(org, source, key) {
   return `CASE WHEN ${source} = 'bot' THEN EXISTS (
     SELECT 1 FROM payment_proofs p WHERE p.organization_id = ${org}
-      AND p.order_id = (${key})::integer AND p.status IN ('pending', 'pre_verified')
+      AND ((${key})::integer = p.order_id OR (${key})::integer=ANY(p.order_ids))
+      AND p.status IN ('pending', 'pre_verified')
   ) ELSE FALSE END`;
 }
 

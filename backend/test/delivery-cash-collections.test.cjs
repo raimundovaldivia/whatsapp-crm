@@ -67,8 +67,8 @@ test('closed routes release unpaid cash collections and keep each attempt in its
     const { cashCollectionJson, finishTransferCashRoutes } = require('../src/services/cash-collection-payments');
     await query("INSERT INTO conversations (id,organization_id,phone_number) VALUES (1,1,'56900000001')");
     const { rows: [proof] } = await query(`
-      INSERT INTO payment_proofs (organization_id, conversation_id, order_id, media_id, status)
-      VALUES (1,1,2,'fixture','pending') RETURNING id
+      INSERT INTO payment_proofs (organization_id, conversation_id, order_id, order_ids, media_id, status)
+      VALUES (1,1,3,ARRAY[3,2],'fixture','pending') RETURNING id
     `);
     const order2Visit = attempts[3].id;
     const visit = async id => (await query(

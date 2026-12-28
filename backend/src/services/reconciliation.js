@@ -240,7 +240,7 @@ async function suggest(orgId) {
     `SELECT id, order_id, customer_phone, customer_name, extracted_amount, extracted_date,
             extracted_reference, ai_confidence, amount_matches, status, created_at
        FROM payment_proofs
-      WHERE organization_id = $1 AND status IN ('pending','pre_verified')
+      WHERE organization_id = $1 AND status IN ('pending','pre_verified') AND order_ids IS NULL
         AND created_at > NOW() - INTERVAL '120 days'`, [orgId])]);
   const unpaid = await getUnpaidOrders(orgId);
 
@@ -333,7 +333,7 @@ async function verifyUniqueProofForMovement(client, orgId, mov, selectedOrders, 
     `SELECT id, order_id, customer_phone, customer_name, extracted_amount, extracted_date,
             extracted_reference, ai_confidence, amount_matches, status, created_at
        FROM payment_proofs
-      WHERE organization_id = $1 AND order_id = ANY($2::int[])
+      WHERE organization_id = $1 AND order_id = ANY($2::int[]) AND order_ids IS NULL
         AND status IN ('pending','pre_verified')
         AND bank_movement_id IS NULL
       ORDER BY created_at DESC FOR UPDATE`,
