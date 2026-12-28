@@ -1265,7 +1265,7 @@ async function refreshLeadQualification(conversationId, orgId = null, { skipUnqu
   );
 }
 
-async function updatePipelineState(id, state, orderDraft = null) {
+async function updatePipelineState(id, state, orderDraft = null, { onlyIfAiForOrg = null } = {}) {
   const lifecycleSql = `,
     sales_started_at = CASE
       WHEN $1 IN ('exploring','future_interest','opted_out','done','confirmed','awaiting_payment','scheduled') THEN NULL
@@ -1293,19 +1293,13 @@ async function updatePipelineState(id, state, orderDraft = null) {
       WHEN $1 = 'interested' AND pipeline_state NOT IN ('interested','collecting_order') THEN NULL
       WHEN $1 IN ('exploring','future_interest','opted_out','done','confirmed','awaiting_payment','scheduled') THEN NULL
       ELSE follow_up_stage END`;
-  if (orderDraft !== null) {
-    await pool.query(
-      `UPDATE conversations SET pipeline_state = $1, order_draft = $2,
-       updated_at = CURRENT_TIMESTAMP ${lifecycleSql} WHERE id = $3`,
-      [state, JSON.stringify(orderDraft), id]
-    );
-  } else {
-    await pool.query(
-      `UPDATE conversations SET pipeline_state = $1,
-       updated_at = CURRENT_TIMESTAMP ${lifecycleSql} WHERE id = $2`,
-      [state, id]
-    );
-  }
+  const updated = await pool.query(
+    `UPDATE conversations SET pipeline_state = $1, order_draft = COALESCE($2, order_draft),
+       updated_at = CURRENT_TIMESTAMP ${lifecycleSql} WHERE id = $3
+       AND ($4::int IS NULL OR (organization_id = $4 AND agent_mode = 'ai' AND NOT campaign_manual_hold))`,
+    [state, orderDraft === null ? null : JSON.stringify(orderDraft), id, onlyIfAiForOrg]
+  );
+  if (!updated.rowCount) return;
   await refreshLeadQualification(id, null, { skipUnqualified: true });
 }
 

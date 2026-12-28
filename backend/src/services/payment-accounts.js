@@ -183,9 +183,12 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
     reviewableProofs.has(order.collection_phone) ? 'proof_under_review' : 'in_collection',
   ]));
 
-  const proofByOrder = new Map();
+  const proofsByOrder = new Map();
   for (const proof of proofsResult.rows) {
-    if (proof.order_id != null && !proofByOrder.has(String(proof.order_id))) proofByOrder.set(String(proof.order_id), proof);
+    if (proof.order_id == null) continue;
+    const key = String(proof.order_id);
+    if (!proofsByOrder.has(key)) proofsByOrder.set(key, []);
+    proofsByOrder.get(key).push(proof);
   }
   const bankByOrder = new Map();
   for (const movement of movementsResult.rows) {
@@ -209,7 +212,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
   for (const row of ordersResult.rows) {
     const chargeDate = asDate(row.charge_date);
     if (!chargeDate || chargeDate < baseline || chargeDate >= bounds.end) continue;
-    const proof = row.source === 'bot' ? proofByOrder.get(String(row.id)) : null;
+    const vouchers = row.source === 'bot' ? proofsByOrder.get(String(row.id)) || [] : [];
+    const [proof] = vouchers;
     const bank = bankByOrder.get(`${row.source}:${row.id}`) || (proof?.bank_movement_id ? movementsResult.rows.find(m => Number(m.id) === Number(proof.bank_movement_id)) : null);
     const status = isResetCashPayment(row) && ['paid', 'payment_received'].includes(String(row.status).toLowerCase())
       ? 'pending' : row.status;
@@ -275,6 +279,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
       payment_date: transferPaymentDate || cashPaymentDate, paid: balance === 0,
       evidence: {
         voucher_id: proof?.id || null, voucher_status: proof?.verification_method === 'chat_installment' ? 'installment' : proof?.status || null,
+        voucher_count: vouchers.length,
         bank_movement_id: bank?.id || null, bank_payer: bank?.payer || null,
         bank_date: bank?.date || null, bank_reference: bank?.doc_number || null,
         verification_method: proof?.verification_method || bank?.match_method || null,
@@ -343,6 +348,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
   return {
     month: bounds.key, openingDate: OPENING_DATE, accounts: result, dailyCollection,
     delivery_routes_available: includeDeliveryRoutes,
+    can_review_proofs: canEditPayments,
     ...(paymentHistory && { payment_history: paymentHistory, payment_history_viewer: paymentHistoryViewer }),
     summary: {
       customers: result.length,

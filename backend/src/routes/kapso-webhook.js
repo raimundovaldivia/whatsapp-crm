@@ -290,6 +290,10 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
     // 4. Si Diva está coordinando o alguien tomó el control, mantener silencio
     //    durante ese hilo. Cuando la intervención ya venció, este nuevo mensaje
     //    inicia una atención activa con Diva y no se pierde.
+    if (updatedConv.campaign_manual_hold) {
+      await notifyAdminHumanPendingReply(org.id, updatedConv, parsed.text);
+      return execution.record('skipped', { reason: 'MANUAL_HOLD' });
+    }
     if (updatedConv.agent_mode !== 'ai') {
       const recentHistory = await db.getLastMessages(conversation.id, 20).catch(() => []);
       if (!(updatedConv.agent_mode === 'coordinating' && updatedConv.last_escalation_at) && isTerminalConversationReply(parsed.text, recentHistory)) {
@@ -317,6 +321,10 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
 
     await execution.record('queued');
     await schedulePipeline(org.id, capturedConvId, () => execution.run(async () => {
+      const liveConversation = await db.getConversationById(capturedConvId, org.id);
+      if (!liveConversation || liveConversation.campaign_manual_hold || liveConversation.agent_mode !== 'ai') {
+        return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_RESPONSE', mode: liveConversation?.agent_mode });
+      }
       const log = createBotLogger(org.name, capturedFrom);
       const pipelineLog = { ...log };
       for (const name of Object.keys(execution.logger)) {
@@ -399,6 +407,10 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
           let ackSent = null;
           try {
             await execution.record('sending');
+            const current = await db.getConversationById(capturedConvId, org.id);
+            if (!current || current.campaign_manual_hold || current.agent_mode !== 'coordinating') {
+              return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_SEND', mode: current?.agent_mode });
+            }
             ackSent = await service.sendTextMessage(capturedFrom, ackText, whatsappConfig);
             const whatsappMessageId = ackSent?.messages?.[0]?.id;
             await execution.record(whatsappMessageId ? 'provider_accepted' : 'provider_unconfirmed', { whatsappMessageId });
@@ -453,6 +465,10 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
             await execution.record('deferred_outside_hours', { outboundMessageId: queued.id });
           } else {
             await execution.record('sending');
+            const current = await db.getConversationById(capturedConvId, org.id);
+            if (!current || current.campaign_manual_hold || current.agent_mode !== 'ai') {
+              return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_SEND', mode: current?.agent_mode });
+            }
             sentResult = await service.sendTextMessage(capturedFrom, result.response, whatsappConfig);
             const whatsappMessageId = sentResult?.messages?.[0]?.id;
             await execution.record(whatsappMessageId ? 'provider_accepted' : 'provider_unconfirmed', { whatsappMessageId });

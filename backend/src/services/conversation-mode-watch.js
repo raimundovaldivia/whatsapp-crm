@@ -23,7 +23,7 @@ async function sweepConversationModes(io = null) {
              last_escalation_at = NULL,
              escalation_reminder_at = NULL,
              updated_at = NOW()
-       WHERE (
+       WHERE NOT campaign_manual_hold AND ((
          agent_mode = 'human'
          AND GREATEST(
                COALESCE(last_message_at, '-infinity'::timestamp),
@@ -42,7 +42,7 @@ async function sweepConversationModes(io = null) {
                COALESCE(agent_mode_changed_at, created_at),
                COALESCE(last_escalation_at, '-infinity'::timestamp)
              ) < NOW() - INTERVAL '${COORDINATION_IDLE_MINUTES} minutes'
-       )
+       ))
        RETURNING id, organization_id`);
 
     if (rows.length) {

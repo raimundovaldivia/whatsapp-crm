@@ -189,7 +189,14 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
         inboundMessageId: savedMsg.id, inboundTimestamp: parsed.timestamp, handoff: outboundDecision.escalate,
         agentType: result.agentType, aiProvider: result.aiProvider, aiModel: result.aiModel, promptVersion: result.promptVersion, productMedia: result.productMedia, io,
       });
-      if (!queued) await execution.record('sending');
+      if (!queued) {
+        await execution.record('sending');
+        const current = await db.getConversationById(conversation.id, org.id);
+        const expectedMode = outboundDecision.escalate ? 'coordinating' : 'ai';
+        if (!current || current.campaign_manual_hold || current.agent_mode !== expectedMode) {
+          return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_SEND', mode: current?.agent_mode });
+        }
+      }
       const sentResult = queued ? null : await provider.sendTextMessage(parsed.from, result.response, whatsappConfig, { botReply: true });
       const sentMessageId = queued ? null : provider.messageId(sentResult);
       if (queued) {

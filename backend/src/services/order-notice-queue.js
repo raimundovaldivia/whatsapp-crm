@@ -7,6 +7,18 @@ const ORDER_NOTICE_PHONE = '56942876413';
 
 const GAP_SECONDS = 120;
 const LEASE_MINUTES = 10;
+// The scheduled purchase can originate on a different line from the notice.
+const scheduledChatAvailable = `(
+  m.outbound_queue->'orderNotice'->>'kind' IS DISTINCT FROM 'scheduled_order'
+  OR (c.agent_mode = 'ai' AND NOT c.campaign_manual_hold AND NOT EXISTS (
+    SELECT 1 FROM scheduled_orders so JOIN conversations origin
+      ON origin.id = so.conversation_id AND origin.organization_id = so.organization_id
+    WHERE so.organization_id = c.organization_id
+      AND so.id::text = m.outbound_queue->'orderNotice'->'ref'->>'scheduledId'
+      AND (origin.agent_mode IS DISTINCT FROM 'ai' OR origin.campaign_manual_hold)
+  ))
+)`;
+
 const terminalStops = new Set(['entregado', 'partial', 'postponed', 'cancelled', 'not_delivered']);
 
 async function transaction(pool, action) {
@@ -104,6 +116,7 @@ async function claim(pool, orgId, now) {
       AND (m.outbound_queue->>'dueAt')::timestamptz <= $2::timestamptz
       AND (NOT COALESCE((m.outbound_queue->'orderNotice'->>'respectSendingHours')::boolean,false) OR $3)
       AND (m.outbound_queue->'orderNotice'->>'kind' NOT IN ('scheduled_order','customer_feedback') OR $4)
+      AND ${scheduledChatAvailable}
       ORDER BY m.id LIMIT 1 FOR UPDATE OF m`,
     [orgId, now, policy.isChatMessagingHour(now), policy.isCustomerMessagingHour(now)]);
     if (!message) return null;
@@ -257,14 +270,21 @@ async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), 
         (['scheduled_order','customer_feedback'].includes(notice.kind) && !policy.isCustomerMessagingHour(clock()))) reason = 'Esperando horario de atención';
       else {
         const boundary = await pool.query(`UPDATE messages m SET outbound_queue=m.outbound_queue || jsonb_build_object('transportAt',clock_timestamp())
-          FROM order_notice_lanes l WHERE m.id=$1 AND l.organization_id=$2 AND l.active_message_id=m.id
+          FROM order_notice_lanes l, conversations c
+          WHERE m.id=$1 AND l.organization_id=$2 AND l.active_message_id=m.id
+          AND c.id=m.conversation_id AND c.organization_id=l.organization_id
           AND m.outbound_queue->>'state'='processing' AND m.outbound_queue->>'startedAt'=$3
+          AND ${scheduledChatAvailable}
           RETURNING m.id`, [message.id, orgId, message.claimedAt]);
-        if (!boundary.rows.length) return;
-        attempted = true;
-        receipt = (await send(notice.phone, message.content, config))?.messageId || null;
-        state = receipt ? 'sent' : 'uncertain';
-        if (!receipt) reason = 'Evolution no confirmó el envío';
+        if (!boundary.rows.length) {
+          if (notice.kind !== 'scheduled_order') return;
+          reason = 'Esperando que Diva vuelva a estar activa en el chat';
+        } else {
+          attempted = true;
+          receipt = (await send(notice.phone, message.content, config))?.messageId || null;
+          state = receipt ? 'sent' : 'uncertain';
+          if (!receipt) reason = 'Evolution no confirmó el envío';
+        }
       }
     }
   } catch (error) {
@@ -281,8 +301,7 @@ async function tick(orgId, { pool = db.getPool(), io, clock = () => new Date(), 
   if (updated && state === 'sent') {
     await db.updateConversationLastMessage(message.conversation_id, message.content);
     if (notice.ref.scheduledId) {
-      await require('./conversation-mode').activateDivaForAutomatedMessage(message.conversation_id, db);
-      await db.updatePipelineState(message.conversation_id, 'collecting_order', notice.ref.confirmationDraft);
+      await db.updatePipelineState(message.conversation_id, 'collecting_order', notice.ref.confirmationDraft, { onlyIfAiForOrg: orgId });
     }
   }
   return updated;

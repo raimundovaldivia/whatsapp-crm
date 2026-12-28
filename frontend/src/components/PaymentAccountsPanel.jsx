@@ -140,8 +140,16 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [voucherNotice, setVoucherNotice] = useState('');
   const [voucherHistoryOpen, setVoucherHistoryOpen] = useState(false);
   const [voucherHistoryFilter, setVoucherHistoryFilter] = useState('all');
-  const voucherHistory = (voucher?.proof?.history || []).filter(item => voucherHistoryFilter === 'all'
-    || (voucherHistoryFilter === 'linked' ? item.order_id != null : item.order_id == null));
+  const voucherHistoryOrderId = Number(voucher?.orderId || voucher?.proof?.order_id) || null;
+  const voucherHistory = (voucher?.proof?.history || []).filter(item => {
+    switch (voucherHistoryFilter) {
+      case 'order': return item.order_id === voucherHistoryOrderId;
+      case 'available': return item.order_id == null && item.can_link;
+      case 'linked': return item.order_id != null;
+      case 'unlinked': return item.order_id == null;
+      default: return true;
+    }
+  });
   const voucherOrder = voucher?.proof?.orders?.find(order => order.id === voucher.selectedOrderId);
   const canVerifyVoucher = voucher?.proof?.can_link && voucherOrder?.id === voucher.proof.order_id;
   const [sendingReminders, setSendingReminders] = useState(false);
@@ -582,13 +590,26 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const voucherButtons = order => {
     if (isCashOrder(order)) return null;
     const linkedId = order.evidence?.voucher_id;
+    const count = order.evidence?.voucher_count ?? Number(Boolean(linkedId));
     const customerId = order.customer_reviewable_proof_id;
+    const orderId = order.source === 'bot' ? order.id : null;
+    const canAddVoucher = linkedId && orderId && data?.can_review_proofs;
     const style = { ...inputStyle, cursor:'pointer', whiteSpace:'nowrap' };
+    const showVouchers = (id, filter, customerMatch = false) => {
+      if (voucherSaveRef.current) return;
+      setVoucherHistoryFilter(filter);
+      setVoucherHistoryOpen(filter !== 'all');
+      void openVoucher({ id, orderId, customerMatch });
+    };
     return <>
       {linkedId && <button type="button" style={style}
-        onClick={() => openVoucher({ id: linkedId, orderId: order.source === 'bot' ? order.id : null })}>Ver voucher</button>}
-      {customerId && String(customerId) !== String(linkedId) && (
-        <button type="button" style={style} onClick={() => openVoucher({ id: customerId, customerMatch: true, orderId: order.source === 'bot' ? order.id : null })}>
+        onClick={() => showVouchers(linkedId, count > 1 && orderId ? 'order' : 'all')}>
+        {count > 1 ? `Ver vouchers (${count})` : 'Ver voucher'}
+      </button>}
+      {canAddVoucher && <button type="button" style={style}
+        onClick={() => showVouchers(linkedId, 'available')}>Vincular otro voucher</button>}
+      {!canAddVoucher && customerId && String(customerId) !== String(linkedId) && (
+        <button type="button" style={style} onClick={() => showVouchers(customerId, 'all', true)}>
           Ver voucher del cliente
         </button>
       )}
@@ -1174,6 +1195,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                 <select style={inputStyle} value={voucherHistoryFilter} disabled={busy}
                   onChange={event => setVoucherHistoryFilter(event.target.value)}>
                   <option value="all">Todos</option>
+                  {voucherHistoryOrderId && <option value="order">Este pedido (#DR-{voucherHistoryOrderId})</option>}
+                  <option value="available">Disponibles para vincular</option>
                   <option value="linked">Con pedido</option>
                   <option value="unlinked">Sin pedido</option>
                 </select>
@@ -1190,13 +1213,19 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                       </span>
                       {item.id === Number(voucher.id) ? <strong>En pantalla</strong> : (
                         <button type="button" style={inputStyle} disabled={busy} onClick={() => openVoucher({
-                          id:item.id, orderId:item.order_id, customerMatch:true,
+                          id:item.id, orderId:voucherHistoryFilter === 'order' || voucherHistoryFilter === 'available'
+                            ? voucherHistoryOrderId : item.order_id,
+                          customerMatch:true,
                         })}>Abrir comprobante</button>
                       )}
                     </li>
                   ))}
                 </ul>
-              ) : <div style={{ marginTop:8, color:colors.textSecondary }}>No hay comprobantes con este filtro.</div>}
+              ) : <div style={{ marginTop:8, color:colors.textSecondary }}>
+                {voucherHistoryFilter === 'available'
+                  ? 'No hay comprobantes pendientes sin vincular para este cliente.'
+                  : 'No hay comprobantes con este filtro.'}
+              </div>}
             </details>
           )}
           <div style={{ minHeight:260, padding:16, display:'flex', alignItems:'center', justifyContent:'center' }}>

@@ -92,7 +92,7 @@ test('missing Evolution attachments recover from the original webhook on the sam
   assert.equal(requests.at(-1).message, undefined);
 });
 
-function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, scheduleResponse = null, onProcess = () => {}, history = [], setting = () => null, pipelineState = 'exploring', draft = {} } = {}) {
+function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, scheduleResponse = null, onProcess = () => {}, history = [], setting = () => null, pipelineState = 'exploring', draft = {}, beforeTransport = () => {} } = {}) {
   const saved = [], sent = [], pipelineCalls = [], queries = [];
   const conv = { id: 5, agent_mode: mode, pipeline_state: pipelineState, agent_mode_changed_at: new Date().toISOString() };
   const service = load('src/services/inbound-text.js', {
@@ -111,6 +111,7 @@ function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, sche
     },
     './notifications': { notifyAdminHumanPendingReply: async () => {} },
     './commercial': { permitted: async () => permitted },
+    './outbound-message-queue': { deferOutsideHours: async () => { beforeTransport(conv); return null; } },
     './pipeline': { processMessage: async (...args) => { pipelineCalls.push(args); onProcess(conv); return { response: 'Anotado', agentType: 'orders' }; } },
     './whatsapp-provider': { sendTextMessage: async (...args) => { sent.push(args); return { messageId: 'OUT1' }; }, messageId: result => result.messageId },
   });
@@ -423,4 +424,15 @@ test('pide el sí por el mismo número una vez y mantiene el pedido pendiente', 
   assert.equal(h.sent[0][2], config);
   assert.equal(h.pipelineCalls.length, 0);
   assert.equal(h.conv.pipeline_state, 'collecting_order');
+});
+
+test('una pausa aplicada después de preparar la respuesta evita el envío en Evolution', async () => {
+  const h = inboundHarness({ beforeTransport: conv => {
+    conv.agent_mode = 'human';
+    conv.campaign_manual_hold = true;
+  } });
+  await h.invoke(null, 'Sí', 'text');
+  assert.equal(h.pipelineCalls.length, 1);
+  assert.equal(h.saved.length, 1);
+  assert.equal(h.sent.length, 0);
 });

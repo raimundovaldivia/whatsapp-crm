@@ -784,9 +784,11 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   };
 
   const openExpiredWindowAlternative = async () => {
+    const currentDraft = drafts.read(conversation.id);
+    const canContinue = () => inputRef.current && drafts.read(conversation.id) === currentDraft;
     try {
       const peers = await conversationsAPI.getByPhone(conversation.phone_number);
-      if (!inputRef.current) return;
+      if (!canContinue()) return;
       const evolutionConversation = peers.find(item =>
         item.whatsapp_provider === 'evolution'
         && Number(item.id) !== Number(conversation.id)
@@ -809,7 +811,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
 
     try {
       const response = await api.get('/settings/whatsapp/channels');
-      if (!inputRef.current) return;
+      if (!canContinue()) return;
       const channels = (response.data?.data || []).filter(channel =>
         channel.provider === 'evolution'
         && channel.status === 'connected'
@@ -827,7 +829,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     } catch (_) {
       // Si no se pueden recuperar los otros canales, todavía queda el template.
     }
-    if (inputRef.current && !conversation.whatsapp_channel_id) await openTemplateModal();
+    if (canContinue() && !conversation.whatsapp_channel_id) await openTemplateModal();
   };
 
   const sendThroughAlternateChannel = async () => {
@@ -860,15 +862,22 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   };
 
   const handleSend = async () => {
-    const text = inputText.trim();
+    const submittedDraft = drafts.read(conversation.id);
+    const text = submittedDraft.trim();
     if ((!text && !attachment) || drafts.isSending(conversation.id)) return;
     const pendingAttachment = attachment;
     if (replyTarget && pendingAttachment) {
       setError('Quita el archivo o la cita para enviar.');
       return;
     }
+    const sendsDraft = pendingAttachment?.type !== 'sticker';
+    const clearReply = () => {
+      if (replyTarget) drafts.updateReply(conversation.id, current => current === replyTarget ? null : current);
+    };
     drafts.setSending(conversation.id, true);
+    if (sendsDraft) setInputText('');
     setError(null);
+    inputRef.current?.focus();
     try {
       if (pendingAttachment) {
         await conversationsAPI.sendMedia(conversation.id, {
@@ -881,20 +890,25 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         });
       } else {
         await onSendMessage(conversation.id, text, replyTarget?.id);
-        if (replyTarget) drafts.updateReply(conversation.id, current => current === replyTarget ? null : current);
+        clearReply();
       }
-      if (pendingAttachment?.type !== 'sticker') setInputText(current => current === inputText ? '' : current);
       setAttachment(current => current === pendingAttachment ? null : current);
     } catch (err) {
-      const is24h = err.response?.data?.error === 'WINDOW_EXPIRED';
-      if (is24h) {
+      const serverError = err.response?.data?.error;
+      const providerAccepted = serverError === 'RESEL_MESSAGE_SAVE_FAILED';
+      const nextDraft = drafts.read(conversation.id);
+      if (providerAccepted) {
+        clearReply();
+      } else if (sendsDraft && submittedDraft) {
+        setInputText(nextDraft ? `${submittedDraft}\n${nextDraft}` : submittedDraft);
+      }
+      if (serverError === 'WINDOW_EXPIRED') {
         setError('⏰ Ventana de 24h expirada — usa otro WhatsApp conectado o un template aprobado.');
-        if (!replyTarget && !pendingAttachment && inputRef.current && drafts.read(conversation.id) === inputText) {
+        if (!replyTarget && !pendingAttachment && inputRef.current && !nextDraft) {
           await openExpiredWindowAlternative();
         }
       } else {
         const serverMessage = err.response?.data?.message;
-        const serverError = err.response?.data?.error;
         setError(
           serverMessage && serverMessage !== serverError
             ? serverMessage
@@ -905,7 +919,6 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       }
     } finally {
       drafts.setSending(conversation.id, false);
-      inputRef.current?.focus();
     }
   };
 
