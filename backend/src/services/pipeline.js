@@ -1688,6 +1688,28 @@ REGLAS ABSOLUTAS:
         ? { promptVersion: boxCampaign.XL_OPENING_PROMPT } : {}) };
   }
 
+  const retailTrayUnits = !isEmpresa && orderInputPolicy.minimumTrayPurchaseQuestion(userMessage);
+  if (retailTrayUnits) {
+    const { isPurchasedEggTray } = require('./quantity-pricing');
+    const trayPrices = products.filter(product => {
+      const title = folded(product.title);
+      const size = title.match(/\bbandeja(?: de)? (\d+)\b|\b(\d+) huevos?\b/u);
+      return Number(size?.[1] || size?.[2]) === retailTrayUnits
+        && isPurchasedEggTray({ title, quantity: 1 }) && !/\b(?:combo|pack)\b/u.test(title)
+        && product.is_business !== true && product.active !== false && product.available !== false
+        && Number(product.inventoryQuantity ?? product.stock ?? -1) !== 0;
+    }).flatMap(product => {
+      const [item] = pricing.priceItems([{ product_id: product.id, product_name: product.title, quantity: 1 }], products, {
+        specialPrices, customerPricing: xlContext, campaignDiscounts: promotionContext?.campaignDiscounts || [],
+      }).items;
+      return item?.matched && item.price > 0 ? [`• ${product.title}: ${pricing.fmt(item.price)}`] : [];
+    });
+    const answer = trayPrices.length
+      ? [`Sí, puedes comprar una sola bandeja de ${retailTrayUnits} huevos.`, ...trayPrices, '¿Qué tamaño y color te interesa?']
+      : [`Por ahora no tengo un precio disponible para una bandeja de ${retailTrayUnits} huevos. ¿Quieres consultar otra presentación?`];
+    return { response: answer.join('\n'), agentType: 'sales', newState: currentState };
+  }
+
   // Un contacto particular que pide precios por mayor no debe recibir el
   // catálogo B2B ni quedar atrapado en una respuesta genérica. Se deriva con
   // el contexto comercial, pero nunca se cambia su tipo de cliente solo por

@@ -1295,3 +1295,38 @@ test('el OK al resumen con una consulta de pago registra una sola orden y respon
   assert.equal(f.calls.orders.length, 1);
   assert.equal(f.calls.extractions, 1);
 });
+
+test('una pregunta por una bandeja de 30 y compra mínima recibe el precio vigente sin derivación', async () => {
+  const f = fixture({ state: 'interested', draft: {}, webPricing: true,
+    history: [
+      { direction: 'inbound', content: '¡Hola! Quiero más información.' },
+      { direction: 'outbound', content: 'Tenemos 20% en bandejas XL, L y M y 10% en cajas hasta el 1 de enero inclusive. ¿Qué formato te gustaría llevar?' },
+    ],
+    products: [
+      { id: 51, title: 'Huevos M mixtos · Bandeja de 30', price: 8990, stock: 10, active: true },
+      { id: 52, title: 'Huevos L blancos · Bandeja de 30', price: 9490, stock: 10, active: true },
+      { id: 53, title: 'Huevos XL blancos · Bandeja de 30', price: 10990, stock: 10, active: true },
+      { id: 54, title: 'Huevos XL blancos · Bandeja de 20', price: 8490, stock: 10, active: true },
+    ],
+    campaignOffers: [{ id: 1, status: 'sent', sent_at: '2026-12-29T21:38:00Z', expires_at: '2027-01-02T03:00:00Z',
+      scope: { discount_target: 'selected', discount_pct: 20, product_ids: ['51', '52', '53', '54'],
+        meta_adset_id: '120252587156480010', holiday_format: 'trays' } }],
+  });
+  const result = await f.pipeline.processMessage(7, 91, 'Cuánto vale la bandeja de 30 huevos\nO venden al por mayor??', null,
+    { now: '2026-12-29T21:39:00Z' });
+  assert.match(result.response, /puedes comprar una sola bandeja de 30 huevos/);
+  for (const price of ['7.192', '7.592', '8.792']) assert.ok(result.response.includes(price), result.response);
+  assert.doesNotMatch(result.response, /Bandeja de 20/);
+  assert.equal(result.switchToHuman, undefined);
+  assert.equal(result.adminNotice, undefined);
+  assert.equal(f.calls.orders.length, 0);
+});
+
+test('una cotización por volumen sigue generando la derivación al equipo', async () => {
+  const message = 'Quiero cotizar 10 cajas de XL para mi negocio en La Serena';
+  const f = fixture({ state: 'interested', draft: {} });
+  const result = await f.pipeline.processMessage(7, 91, message);
+  assert.equal(result.switchToHuman, true);
+  assert.match(result.adminNotice, /Consulta mayorista.*10 cajas.*La Serena/);
+  assert.equal(f.calls.orders.length, 0);
+});

@@ -204,6 +204,12 @@ function unexpectedItemsFromBareAffirmative(message, previousDraft = {}, nextDra
   return next.filter(item => !previous.some(existing => sameItem(existing, item)));
 }
 
+function minimumTrayPurchaseQuestion(value = '') {
+  const text = normalize(value).replace(/[¿?¡!.,:;]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+  const match = text.match(/^(?:cuanto (?:vale|cuesta|sale)|(?:cual es )?el (?:precio|valor) de) (?:la|una) bandeja de (\d{1,3})(?: huevos?)? o (?:solo |solamente )?vende[n]?(?: solo| solamente)? (?:al )?por mayor$/u);
+  return match ? Number(match[1]) : null;
+}
+
 function isWholesaleInquiry(value = '') {
   const text = normalize(value);
   if (!text || text.length > 800) return false;
@@ -231,5 +237,6 @@ module.exports = {
   isRepeatedSummaryComplaint,
   unexpectedItemsFromBareAffirmative,
   isWholesaleInquiry,
+  minimumTrayPurchaseQuestion,
   _sameItem: sameItem,
 };
