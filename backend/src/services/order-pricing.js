@@ -357,7 +357,23 @@ function priceItems(items = [], products = [], opts = {}) {
   const customerPriced = opts.campaignDiscounts?.length && opts.customerPricing?.enabled
     ? require('./xl-welcome-pricing').apply(allocated, opts.customerPricing)
     : allocated;
-  const discounted = require('./campaign-offers').applyCampaignDiscounts(customerPriced, opts.campaignDiscounts);
+  const holidayTrayIds = new Set((opts.campaignDiscounts || []).filter(rule => rule.perTray)
+    .flatMap(rule => rule.productIds || []));
+  const campaignBase = customerPriced.map(item => {
+    if (!holidayTrayIds.has(String(item.product_id)) || item.quantity === 1 || item.locked_quote
+        || item.free_gift || item.promotion_offer || item.campaign_group_id != null) return item;
+    const candidate = catalog.find(product => String(product.product_id) === String(item.product_id)
+      && String(product.variant_id || '') === String(item.variant_id || ''));
+    if (!candidate) return item;
+    // Use the same base as the single-tray price advertised in the menu.
+    const { price, source } = unitPriceFor(candidate, 1, specialPrices);
+    const single = { ...item, quantity: 1, price, unit_source: source };
+    const [base] = require('./xl-welcome-pricing').apply(
+      quantityPricing.apply([single], products, specialPrices), opts.customerPricing,
+    );
+    return { ...item, price: base.price };
+  });
+  const discounted = require('./campaign-offers').applyCampaignDiscounts(campaignBase, opts.campaignDiscounts);
   merged.splice(0, merged.length, ...discounted);
 
   const subtotal = merged.reduce((s, it) => s + it.price * it.quantity, 0);

@@ -85,6 +85,12 @@ function applyCampaignDiscounts(items, discounts) {
     const basePrice = Number(item.price);
     if (!Number.isFinite(basePrice) || basePrice <= 0 || !Number.isSafeInteger(item.quantity) || item.quantity < 1) return [item];
 
+    if (rule.perTray) {
+      const price = Math.round(basePrice) - Math.round(basePrice * rule.pct / 100);
+      return [{ ...item, price, campaign_group_id: rule.id, campaign_discount_base_price: basePrice,
+        unit_source: 'promocion', promotion_offer: true }];
+    }
+
     // Redondear una sola vez por oferta y conservar precios unitarios enteros en el pedido.
     const previous = subtotals.get(rule.id) ?? 0;
     const base = basePrice * item.quantity;
@@ -374,6 +380,8 @@ function toPromotionContext(offer, now = new Date()) {
     body: '',
     ...(discount && { campaignDiscounts: [{ id: offer.id, pct: offer.scope.discount_pct,
       productIds: isOrderDiscount(offer) ? null : offerProductIds(offer),
+      perTray: String(offer.scope.meta_adset_id) === '120252587156480010'
+        && (offer.scope.holiday_format ?? 'trays') === 'trays',
       productTitles: isOrderDiscount(offer) ? [] : offerProductIds(offer).map(id => offer.product_titles?.[id] || offer.product_title),
     }] }),
     offers: ids.map(key => ({ units: null, quantity: cap || null, descriptor: key,

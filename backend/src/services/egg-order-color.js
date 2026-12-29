@@ -36,7 +36,14 @@ function splitJoinedColor(text) {
   return text.replace(/\b(las?|los)(cafes?|mixt[oa]s?|blanc[oa]s?)\b/g, '$1 $2');
 }
 
+const trailingColorRejection = /\b(cafes?|mixt[oa]s?|blanc[oa]s?)\s*[,;:]?\s+no(?=$|[\s,.!?])/g;
+
+function colorCode(color) {
+  return color.startsWith('mixt') ? 'MIXTO' : color.startsWith('cafe') ? 'CAFE' : 'BLANCO';
+}
+
 function requestedColors(text) {
+  text = text.replace(trailingColorRejection, '');
   const positive = text.replace(/\b(?:no(?: quiero| prefiero)?|sin)\s+(?:(?:las?|los|solo)\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/g, '');
   if (positive !== text) return requestedColors(positive);
   if (/\b(?:mixt[oa]s?|cafes?|blanc[oa]s?)\s+o\s+(?:solo\s+)?(?:mixt[oa]s?|cafes?|blanc[oa]s?)\b/.test(text)) return [];
@@ -106,14 +113,17 @@ function chooseColors({ products, previous, draft, message, affirmative, history
     || /^\s*(?:(?:en|las?|los|ambas|todos|solo|las dos|una|1|dos|2)\s+)*(?:cafes?|mixt[oa]s?|blanc[oa]s?)\b/.test(text)
     || /\b(?:bandejas?|huevos?|prefiero|quiero|dejame|anotame|de cada)\b/.test(text)
     || /^(?:(?:\d{1,3}|una?|dos|tres|cuatro|cinco|seis)\s+)?(?:jumbo|xl|l|m|s|primera)\s+(?:en\s+)?(?:cafes?|mixt[oa]s?|blanc[oa]s?)(?:\s+(?:de\s+)?(?:20|30))?(?:[ ,]+(?:porfa|por favor|gracias))?[.!]?$/.test(text);
+  const rejected = new Set([...text.matchAll(trailingColorRejection)].map(([, color]) => colorCode(color)));
   const requested = isColorReply ? requestedColors(text) : [];
+  const rejectsOnlyColor = rejected.size > 0 && !requested.length
+    && !text.replace(trailingColorRejection, '').replace(/\b(?:las?|los|gracias|por favor)\b|[\s,.!?]/g, '');
   const indifferent = /\b(?:me da (?:lo )?mismo|cualquiera|la que tengan|lo que tengan)\b/.test(text);
   const namedGrades = new Set(text.match(/\b(?:jumbo|xl|l|m|s|primera)\b/g));
   const namedGrade = [...namedGrades][0];
   const namedUnits = text.match(/\b(?:20|30)\b/)?.[0];
   const preserveItems = (pending || isColorOnlyReply(message)) && !namedGrade && !namedUnits && !/\b(?:agrega\w*|quita\w*|elimina\w*|caja|en vez)\b/.test(text)
     && (requested.length || indifferent || affirmative || !draft.items?.length);
-  const items = preserveItems ? previous.items : draft.items;
+  const items = (preserveItems || rejectsOnlyColor) && previous.items?.length ? previous.items : draft.items;
   const groups = new Map();
   for (const [index, item] of (items || []).entries()) {
     const key = itemFormat(item, formats);
@@ -150,6 +160,7 @@ function chooseColors({ products, previous, draft, message, affirmative, history
     if (key === target) {
       if (requested[0] === 'split') selected = quantity === 2 && options.MIXTO && options.CAFE ? ['MIXTO', 'CAFE'] : null;
       else if (requested.length) selected = requested;
+      else if (selected?.some(color => rejected.has(color))) selected = null;
       else if (pending === key && (indifferent || affirmative && available.length === 1)) selected = [available[0]];
     }
     if (selected?.length > 1 && selected.length !== quantity) selected = null;
