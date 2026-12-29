@@ -95,25 +95,40 @@ test('Ok . aprueba un resumen vigente aunque el cliente compre más adelante una
   assert.ok(!calls.states.some(([, state]) => state === 'future_interest'));
 });
 
-test('un resumen elegible sin fecha avisa del plazo y el vencimiento usa el reclamo atómico', async () => {
-  const history = [{ direction: 'inbound', content: 'Quiero 2 porfavor más adelante compro más',
-    created_at: '2026-12-29T13:46:00Z' }];
-  const current = { ...draft(), delivery_date: undefined };
-  const options = { history, draft: current, webPricing: true };
-  const { pipeline, calls } = fixture(options);
-  const review = await pipeline.processMessage(7, 91, 'Calle de prueba 123, La Serena', null, { now: '2026-12-29T13:48:00Z' });
-  assert.equal(calls.orders.length, 0);
-  assert.doesNotMatch(review.response, /Fecha solicitada/);
-  assert.match(review.response, /Si no respondes en 5 minutos/);
-  assert.equal(review.promptVersion, 'order-review-auto-confirm-5min');
-  history.push({ id: 151, direction: 'outbound', content: review.response });
-  const autoConfirmReview = { messageId: 151, version: review.promptVersion, draft: JSON.stringify(calls.states.at(-1)[2]) };
-  const result = await pipeline.processMessage(7, 91, 'Confirmo el pedido', null,
-    { now: '2026-12-29T13:53:00Z', autoConfirmReview });
-  assert.equal(calls.orders.length, 1);
-  assert.equal(calls.claimOptions.autoConfirmReview.messageId, 151);
-  assert.equal(result.orderCreated.orderId, 812);
-});
+for (const { label, message, previous, quantity } of [
+  {
+    label: 'pedido en un mensaje con dirección',
+    message: 'Necesito huevos para la casa\n1 bandeja mixta\nCalle de prueba 123 Milagro 2',
+    previous: [], quantity: 1,
+  },
+  {
+    label: 'selección de calibre, color y dirección en turnos separados',
+    message: 'Calle de prueba 123, La Serena',
+    previous: ['Que precio sale la bandeja de 30 huebo', '2 de 30 grandes L $7992', 'Mixtos'],
+    quantity: 2,
+  },
+]) {
+  test(`confirmación de un pedido sin fecha: ${label}`, async () => {
+    const history = previous.map(content => ({ direction: 'inbound', content, created_at: '2026-12-29T13:46:00Z' }));
+    const product = 'Huevos L mixtos · Bandeja de 30';
+    const current = { ...draft(), delivery_date: undefined, items: [{ product_name: product, quantity }] };
+    const options = { history, draft: current, webPricing: true, products: [{ id: 7, title: product, price: 7992, stock: 20, active: true }] };
+    const { pipeline, calls } = fixture(options);
+    const review = await pipeline.processMessage(7, 91, message, null, { now: '2026-12-29T13:48:00Z' });
+    assert.equal(calls.orders.length, 0);
+    assert.doesNotMatch(review.response, /Fecha solicitada/);
+    assert.match(review.response, /Si no respondes en 5 minutos/);
+    assert.equal(review.promptVersion, 'order-review-auto-confirm-5min');
+    history.push({ id: 151, direction: 'outbound', content: review.response });
+    const autoConfirmReview = { messageId: 151, version: review.promptVersion, draft: JSON.stringify(calls.states.at(-1)[2]) };
+    const result = await pipeline.processMessage(7, 91, 'Confirmo el pedido', null,
+      { now: '2026-12-29T13:53:00Z', autoConfirmReview });
+    assert.equal(calls.orders.length, 1);
+    assert.equal(calls.orders[0].items[0].quantity, quantity);
+    assert.equal(calls.claimOptions.autoConfirmReview.messageId, 151);
+    assert.equal(result.orderCreated.orderId, 812);
+  });
+}
 
 for (const message of ['Todo bien', 'Todo ok', 'Esta correcto', 'Sí correcto', 'Si correcto\nGracias',
   'Si es correcto', 'Sí, es correcto.', 'Sí es correcto\nGracias', 'Bu\nBueno', 'Bu\r\nBueno, gracias',
