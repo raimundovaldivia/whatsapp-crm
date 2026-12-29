@@ -1,36 +1,11 @@
 'use strict';
 
-const { holidayOffer, isHolidayTray } = require('./quantity-pricing');
+const { holidayOffer, isHolidayTray, isHolidayBox, BOX_DISCOUNT_PCT } = require('./quantity-pricing');
 const pricing = require('./order-pricing');
 const { fold } = require('./product-identity');
 
+// Keep the existing scope key so chat grants from the holiday ad remain valid.
 const AD_SET_ID = '120252587156480010';
-const CAMPAIGN_ID = '120252587156470010';
-const BOX_DISCOUNT_PCT = 10;
-// WhatsApp referrals can contain the ad ID without the ad set ID.
-const AD_IDS = new Set(['120252587156500010', '120252587156520010', '120252587156530010']);
-
-// Evolution also sends referrals that point to the creative instead of the ad.
-const SOURCE_LINKS = new Set([
-  'instagram.com/DgEINepgqsx',
-  'instagram.com/DgJbm7lAJ05',
-  'fb.me/8A19dQxuH',
-]);
-
-function creativeLink(value) {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' || url.port || url.username || url.password) return '';
-    const host = url.hostname.replace(/^www\./, '');
-    const path = url.pathname.replace(/\/$/, '');
-    if (host === 'instagram.com' && /^\/(?:p|reel)\/[\w-]+$/.test(path)) {
-      return host + '/' + path.split('/').at(-1);
-    }
-    return host + path;
-  } catch {
-    return '';
-  }
-}
 
 function isOffer(offer) {
   return offer.scope?.meta_adset_id === AD_SET_ID;
@@ -40,12 +15,13 @@ function isBoxOffer(offer) {
   return isOffer(offer) && offer.scope.holiday_format === 'boxes';
 }
 
-function priceOptions(products, options) {
+function priceOptions(products, options, eligible = isHolidayTray) {
   const eligibleIds = new Set(options.campaignDiscounts.flatMap(rule => rule.productIds || []));
-  return products.filter(product => eligibleIds.has(String(product.id)) && isHolidayTray({
-    title: product.title, quantity: 1,
-  })).flatMap(product => {
-    const [item] = pricing.priceItems([{ product_name: product.title, quantity: 1 }], products, options).items;
+  return products.filter(product => eligibleIds.has(String(product.id))
+    && product.active !== false && product.available !== false
+    && Number(product.inventoryQuantity ?? product.stock ?? -1) !== 0
+    && eligible({ title: product.title, quantity: 1 })).flatMap(product => {
+    const [item] = pricing.priceItems([{ product_id: String(product.id), product_name: product.title, quantity: 1 }], products, options).items;
     return item?.matched && item.campaign_group_id != null && item.price > 0
       ? [{ title: product.title, price: item.price }] : [];
   });
@@ -97,30 +73,14 @@ function priceMenu(options, { productsTotal } = {}) {
   ].filter(Boolean).join('\n\n');
 }
 
-function isHolidayBox(product) {
-  const title = fold(product.title);
-  if (/\b(?:bandejas?|combo|pack|promo|promocion|regalo)\b/u.test(title) || !/\bhuevos?\b/u.test(title)) return false;
-  const units = Number(title.match(/\bcaja(?: (?:m|l|xl|jumbo|de)){0,2} (\d{2,3})\b/u)?.[1]
-    || title.match(/\b(\d{3}) huevos?\b/u)?.[1]);
-  return units >= 100 && !(units === 100 && /\b(?:xl|jumbo)\b/u.test(title));
-}
-
-function discountsFor({ isDiezRios, conversation, attribution, products, now }) {
+function discountsFor({ isDiezRios, conversation, products, now }) {
   const holiday = holidayOffer(isDiezRios, now);
-  if (!holiday || (conversation.source_channel || 'whatsapp') !== 'whatsapp' ||
-      !attribution?.message_id || attribution.source_type === 'manual_recovery' ||
-      (attribution.campaign_id && String(attribution.campaign_id) !== CAMPAIGN_ID)) return [];
-
-  const matches = attribution.adset_id
-    ? String(attribution.adset_id) === AD_SET_ID
-    : [attribution.ad_id, attribution.source_id].some(id => AD_IDS.has(String(id))) ||
-      SOURCE_LINKS.has(creativeLink(attribution.source_url));
-  if (!matches) return [];
+  if (!holiday || (conversation.source_channel || 'whatsapp') !== 'whatsapp') return [];
 
   const eligible = products.filter(product => product.id != null && product.is_business !== true && product.active !== false);
   return [
     { format: 'trays', percent: holiday.percent, products: eligible.filter(product => isHolidayTray({ title: product.title, quantity: 1 })) },
-    { format: 'boxes', percent: BOX_DISCOUNT_PCT, products: eligible.filter(isHolidayBox) },
+    { format: 'boxes', percent: holiday.boxPercent, products: eligible.filter(isHolidayBox) },
   ].flatMap(({ format, percent, products }) => {
     const productIds = [...new Set(products.map(product => String(product.id)))];
     return productIds.length ? [{

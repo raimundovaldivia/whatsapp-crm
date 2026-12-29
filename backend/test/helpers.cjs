@@ -75,7 +75,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === '../services/sales-closing' || name === './sales-closing') return require(path.join(root, 'src/services/sales-closing.js'));
       if (name === './purchase-feedback') return require(path.join(root, 'src/services/purchase-feedback.js'));
       if (name === './personal-offers') return require(path.join(root, 'src/services/personal-offers.js'));
-      if (name === './promotion-context') return require(path.join(root, 'src/services/promotion-context.js'));
+      if (name === './promotion-context' || name === '../services/promotion-context') return require(path.join(root, 'src/services/promotion-context.js'));
       if (name === './tray-menu-offer') return load('src/services/tray-menu-offer.js', deps, extra);
       if (name === './ad-follow-up-reply') return require(path.join(root, 'src/services/ad-follow-up-reply.js'));
       if (name === './egg-order-color') return require(path.join(root, 'src/services/egg-order-color.js'));
@@ -118,7 +118,8 @@ function load(file, deps = {}, extra = {}) {
       if (name === './conversation-reviews') return require('express').Router();
       if (name === './campaign-combos') return require(path.join(root, 'src/services/campaign-combos.js'));
       if (name === './campaign-shipping') return require(path.join(root, 'src/services/campaign-shipping.js'));
-      if (name === './holiday-whatsapp-offer') return require(path.join(root, 'src/services/holiday-whatsapp-offer.js'));
+      if (name === './egg-box-price-menu' || name === '../services/egg-box-price-menu') return require(path.join(root, 'src/services/egg-box-price-menu.js'));
+      if (name === './holiday-whatsapp-offer' || name === '../services/holiday-whatsapp-offer') return require(path.join(root, 'src/services/holiday-whatsapp-offer.js'));
       if (name === './campaign-offers' || name === '../services/campaign-offers') return require(path.join(root, 'src/services/campaign-offers.js'));
       if (name === './campaign-offers-store' || name === '../services/campaign-offers-store') return {
         latestForConversation: async () => null, activeForConversation: async () => [], createDraft: async () => null, markSent: async () => null,

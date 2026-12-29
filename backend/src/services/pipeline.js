@@ -536,11 +536,9 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   let boxOffer = null;
   const boxCustomer = previousXlContext.enabled && (conversation.source_channel || 'whatsapp') === 'whatsapp';
   let promotionHistory = history;
-  let whatsappAttribution = null;
   if ((promotionsEnabled || boxCustomer) && db.getLatestWhatsappAttribution) {
     try {
       const ad = await db.getLatestWhatsappAttribution(orgId, conversationId);
-      whatsappAttribution = ad;
       if (boxCustomer) {
         const channel = boxCampaign.EVOLUTION_AD_IDS.includes(ad?.ad_id) && conversation.whatsapp_channel_id
           ? await db.getWhatsappChannel(orgId, conversation.whatsapp_channel_id) : null;
@@ -595,9 +593,9 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   // la oferta personal anterior si todavía está activa.
   // Oferta de campaña (texto libre): la última enviada y vigente reemplaza la oferta automática
   // y la promoción por historial mientras siga vigente.
-  if (promotionsEnabled && whatsappAttribution) {
+  if (promotionsEnabled) {
     await holidayWhatsappOffer.enroll(getPool(), {
-      orgId, conversationId, conversation, attribution: whatsappAttribution,
+      orgId, conversationId, conversation,
       isDiezRios: previousXlContext.enabled, products, now: nowCl,
     });
   }
