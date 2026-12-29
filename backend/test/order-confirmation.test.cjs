@@ -83,6 +83,36 @@ test('una indicación nueva junto a la confirmación se revisa antes de crear el
   assert.equal(result.switchToHuman, undefined);
 });
 
+test('Ok . aprueba un resumen vigente aunque el cliente compre más adelante una cantidad adicional', async () => {
+  const history = [{ direction: 'inbound', content: 'Quiero 2 porfavor más adelante compro más' }];
+  const { pipeline, calls } = fixture({ history });
+  const review = await pipeline.processMessage(7, 91, 'Calle de prueba 123, La Serena');
+  history.push({ direction: 'outbound', content: review.response }, { direction: 'inbound', content: 'Ok .' });
+  const result = await pipeline.processMessage(7, 91, 'Ok .');
+  assert.equal(calls.orders.length, 1);
+  assert.equal(calls.extractions, 1);
+  assert.equal(result.orderCreated.orderId, 812);
+  assert.ok(!calls.states.some(([, state]) => state === 'future_interest'));
+});
+
+test('un resumen elegible avisa del plazo y el vencimiento usa el reclamo atómico', async () => {
+  const history = [{ direction: 'inbound', content: 'Quiero 2 porfavor más adelante compro más',
+    created_at: '2026-12-29T13:46:00Z' }];
+  const current = { ...draft(), delivery_date: '2026-12-29' };
+  const options = { history, draft: current, webPricing: true };
+  const { pipeline, calls } = fixture(options);
+  const review = await pipeline.processMessage(7, 91, 'Calle de prueba 123, La Serena', null, { now: '2026-12-29T13:48:00Z' });
+  assert.match(review.response, /Si no respondes en 5 minutos/);
+  assert.equal(review.promptVersion, 'order-review-auto-confirm-5min');
+  history.push({ id: 151, direction: 'outbound', content: review.response });
+  const autoConfirmReview = { messageId: 151, version: review.promptVersion, draft: JSON.stringify(calls.states.at(-1)[2]) };
+  const result = await pipeline.processMessage(7, 91, 'Confirmo el pedido', null,
+    { now: '2026-12-29T13:53:00Z', autoConfirmReview });
+  assert.equal(calls.orders.length, 1);
+  assert.equal(calls.claimOptions.autoConfirmReview.messageId, 151);
+  assert.equal(result.orderCreated.orderId, 812);
+});
+
 for (const message of ['Todo bien', 'Todo ok', 'Esta correcto', 'Sí correcto', 'Si correcto\nGracias',
   'Si es correcto', 'Sí, es correcto.', 'Sí es correcto\nGracias', 'Bu\nBueno', 'Bu\r\nBueno, gracias',
   'Sí, necesito me lo envíen\nPor favor', 'Está todo correcto', 'Dale perfecto']) {
@@ -298,7 +328,7 @@ function fixture(options = {}) {
   const calls = { orders: [], states: [], claims: 0, extractions: 0, optOuts: [] };
   let current = options.draft || draft();
   const db = {
-    getConversationById: async () => ({ id: 91, organization_id: 7, whatsapp_channel_id: options.whatsappChannelId ?? (options.boxAd ? 4 : null), phone_number: options.channel ? null : '56911111111', source_channel: options.channel || 'whatsapp', pipeline_state: options.state || 'collecting_order', agent_mode: 'ai' }),
+    getConversationById: async () => ({ id: 91, organization_id: 7, whatsapp_channel_id: options.whatsappChannelId ?? (options.boxAd ? 4 : null), phone_number: options.channel ? null : '56911111111', source_channel: options.channel || 'whatsapp', pipeline_state: options.state || 'collecting_order', agent_mode: 'ai', order_draft: JSON.stringify(current) }),
     getLatestWhatsappAttribution: async () => options.boxAd,
     getWhatsappChannel: async () => ({ phone_number: '56942876413' }),
     getLastMessages: async () => options.history || [{ direction: 'outbound', content: '📦 1x Huevos XL cafés · Bandeja de 30 — $12.990\n💰 Total: $12.990\n¿Todo correcto?' }],

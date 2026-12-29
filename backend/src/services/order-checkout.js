@@ -10,6 +10,8 @@ const TRANSFER_UNAVAILABLE_REPLY = 'Todavía no puedo confirmarte si la tienda a
 const PAYMENT_REVIEW_REPLY = 'Sí, la tienda tiene habilitada la transferencia. Primero confirmemos el pedido; después puedes solicitar los datos de pago por este chat. ¿Confirmas el pedido del resumen anterior?';
 const STICKER_REVIEW_REPLY = '¿Me confirmas con un «sí» para dejar listo tu pedido?';
 const PRICE_REPLY_PREFIX = 'El precio para la cantidad cotizada es:';
+const AUTO_CONFIRM_REVIEW = 'order-review-auto-confirm-5min';
+const AUTO_CONFIRM_NOTICE = 'Si está todo correcto, puedes responder «sí» u «ok». Si no respondes en 5 minutos, confirmaremos el pedido automáticamente. Si quieres hacer un cambio o cancelar, escríbenos antes.';
 const isReviewFollowup = text => [PREVIOUS_REMINDER, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, STICKER_REVIEW_REPLY].includes(String(text || ''))
   || (String(text || '').startsWith(`${PRICE_REPLY_PREFIX}\n`) && String(text).endsWith('¿Confirmas el pedido del resumen anterior?'));
 
@@ -99,20 +101,23 @@ function signature(draft, priced) {
   });
 }
 
-function matchesReview(previous, current, priced, history = []) {
-  if (previous._reviewed_order && canonicalReview(previous._reviewed_order) !== signature(current, priced)) return false;
-  // Compatibilidad con conversaciones abiertas antes de este cambio: el último
-  // mensaje saliente debe ser el resumen, con los mismos productos y total.
-  // Solo nuestras aclaraciones de cierre pueden interponerse. Una pregunta
-  // distinta, una campaña o una intervención humana invalidan este contexto.
+function pendingReview(history = []) {
   const reviewIndex = history.findLastIndex(m => m.direction === 'outbound' && !isReviewFollowup(m.content));
   const lastOutbound = history[reviewIndex];
+  if (!lastOutbound || lastOutbound.status === 'failed'
+      || (lastOutbound.outbound_queue && lastOutbound.outbound_queue.state !== 'sent')
+      || !/todo correcto/iu.test(lastOutbound.content || '')) return null;
   if (history.slice(reviewIndex + 1).some(m => m.direction === 'inbound'
       && (isMarketingOptOut(m.content) || isPurchaseDecline(m.content)
-        || /^(?:no|nop|nope)[.!]*$/i.test(String(m.content || '').trim())))) return false;
+        || /^(?:no|nop|nope)[.!]*$|\bno (?:lo )?(?:confirmes?|confirmo|despaches?|envies?)\b/u.test(key(m.content))))) return null;
+  return lastOutbound;
+}
+
+function matchesReview(previous, current, priced, history = []) {
+  if (previous._reviewed_order && canonicalReview(previous._reviewed_order) !== signature(current, priced)) return false;
+  const lastOutbound = pendingReview(history);
   if (previous._reviewed_order) {
-    return Boolean(lastOutbound && /todo correcto/i.test(lastOutbound.content)
-      && key(lastOutbound.content).includes(key(pricing.summaryBlock(priced))));
+    return Boolean(lastOutbound && key(lastOutbound.content).includes(key(pricing.summaryBlock(priced))));
   }
   const summary = parseConfirmedSummary(lastOutbound ? [lastOutbound] : []);
   return Boolean(summary && summary.total === Number(priced.total)
@@ -136,12 +141,32 @@ function priceReply(priced, products, { includeSummary = true } = {}) {
   return `${PRICE_REPLY_PREFIX}\n${single}${detail}`;
 }
 
-function reviewReply(draft, priced) {
+// Only an actual request to buy may start a timer. A catalog inquiry with
+// customer details already present in the CRM still needs an explicit reply.
+function canOfferAutoConfirmation(draft, message, history, now) {
+  if (draft.editing_order_id || draft.additional_order_for_id
+      || draft.pending_same_day_review || !draft.delivery_date) return false;
+  const recent = history.slice(history.findLastIndex(m => m.direction === 'outbound'
+    && /¿Todo correcto\?/iu.test(m.content || '')) + 1)
+    .filter(m => m.direction === 'inbound' && now - new Date(m.created_at) <= 30 * 60 * 1000);
+  const texts = [...recent.map(m => m.content), message];
+  for (const value of texts.reverse()) {
+    const text = key(value);
+    if (!text || /[?¿]/u.test(text) || /\b(?:cotiz\w*|precio|cuanto|link|enlace|pero|depende|si (?:hay|llega|pueden)|no (?:lo |las? )?(?:quiero|mand(?:en|es)|envi(?:en|es)|confirm\w*)|cancel\w*|anul\w*|te aviso)\b/u.test(text)) return false;
+    const quantity = text.match(/^(?:(?:si+|ok|ya|dale)[ ,.!]+)?(?:quiero|dame|deme|manda(?:me|nos)|envia(?:me|nos)|anota(?:me|nos)|me llevo|voy a llevar)\s+(?:(?:las?|los?)\s+)?(?:un[ao]?|dos|tres|cuatro|cinco|\d+)\b[ ,.!]*(.*)$/u);
+    if (quantity && /^(?:$|(?:bandejas?|cajas?|packs?|docenas?|huevos?|jumbo|xl|l|m|s|cafes?|blanc[oa]s?|mixt[oa]s?|por ?favor|porfa|gracias|para (?:hoy|manana)|mas adelante compro mas)\b)/u.test(quantity[1])) return true;
+  }
+  return false;
+}
+
+function reviewReply(draft, priced, autoConfirm = false) {
   const phone = draft.requires_customer_phone ? `\n📞 ${draft.customer_phone}` : '';
   const date = draft.delivery_date ? `\n📅 Fecha solicitada: ${draft.delivery_date}` : '';
   const note = draft.notes ? `\n📝 Indicaciones: ${draft.notes}` : '';
-  return `Revisa el resumen antes de crear tu pedido:\n\n${pricing.summaryBlock(priced)}\n👤 ${draft.customer_name}\n📍 ${formatAddress(draft)}${phone}${date}${note}\n\n¿Todo correcto? El pedido todavía no está creado y la entrega está pendiente de confirmación.`;
+  const closing = autoConfirm ? AUTO_CONFIRM_NOTICE : 'El pedido todavía no está creado y la entrega está pendiente de confirmación.';
+  return `Revisa el resumen antes de crear tu pedido:\n\n${pricing.summaryBlock(priced)}\n👤 ${draft.customer_name}\n📍 ${formatAddress(draft)}${phone}${date}${note}\n\n¿Todo correcto? ${closing}`;
 }
 
 module.exports = { catalogIssue, signature, matchesReview, reviewReply, normalizeDraft, formatAddress,
-  priceReply, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup, STICKER_REVIEW_REPLY, shouldRequestStickerConfirmation };
+  priceReply, pendingReview, canOfferAutoConfirmation, AUTO_CONFIRM_REVIEW,
+  REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup, STICKER_REVIEW_REPLY, shouldRequestStickerConfirmation };

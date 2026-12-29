@@ -247,6 +247,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
       .catch(error => console.warn('[Evolution] No se pudo recuperar el historial de ubicaciones:', error.message));
     require('./services/outbound-message-queue').start(io);
     require('./services/order-notice-queue').start(io);
+    require('./services/order-auto-confirmation').start(io);
     require('./services/attribution-backfill').backfillWhatsappAttributions()
       .catch(error => console.warn('[Attribution] No se pudo recuperar el histórico:', error.message))
       .finally(() => require('./services/meta-purchase-sync').startMetaPurchaseSyncJob());

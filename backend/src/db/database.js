@@ -1313,16 +1313,52 @@ async function getOrderDraft(id) {
  * Retorna true si lo logró (este proceso crea el pedido), false si ya lo hizo otro.
  * Previene pedidos duplicados cuando dos mensajes llegan casi simultáneamente.
  */
-async function claimOrderCreation(conversationId, { orgId = null, additionalOrderId = null } = {}) {
+// The instant the provider accepts a queued review can be later than its
+// insertion into messages. A newer inbound or outbound ends this window.
+const dueOrderReview = `
+  m.conversation_id = c.id
+  AND m.prompt_version = $REVIEW_VERSION
+  AND m.direction = 'outbound' AND m.sent_by = 'ai'
+  AND m.whatsapp_message_id IS NOT NULL
+  AND m.status IN ('sent', 'delivered', 'read')
+  AND COALESCE(m.outbound_queue->>'state', 'sent') = 'sent'
+  AND m.created_at >= NOW() - INTERVAL '24 hours'
+  AND COALESCE((m.outbound_queue->>'sentAt')::timestamptz, m.created_at::timestamptz)
+       <= NOW() - INTERVAL '5 minutes'
+  AND NOT EXISTS (
+    SELECT 1 FROM messages newer
+    WHERE newer.conversation_id = c.id
+      AND (newer.created_at, newer.id) > (m.created_at, m.id)
+  )`;
+
+async function getDueOrderReviews(version) {
+  return query(`SELECT m.id AS review_message_id, c.id, c.organization_id, c.phone_number,
+    c.whatsapp_channel_id, c.order_draft
+    FROM messages m JOIN conversations c ON c.id = m.conversation_id
+    WHERE c.pipeline_state = 'collecting_order' AND c.agent_mode = 'ai'
+      AND NOT c.campaign_manual_hold AND COALESCE(c.source_channel, 'whatsapp') = 'whatsapp'
+      AND ${dueOrderReview.replace('$REVIEW_VERSION', '$1')}
+    ORDER BY m.created_at, m.id LIMIT 25`, [version]);
+}
+
+async function claimOrderCreation(conversationId, { orgId = null, additionalOrderId = null, autoConfirmReview = null } = {}) {
   // Recheck persisted orders at the atomic claim, even when a stale cart or an
   // AI classification sends delivery coordination back into order collection.
   // An explicitly requested additional purchase may coexist with ONE known
   // active order; a newer order created by another turn still blocks it.
+  const params = [conversationId, orgId, additionalOrderId];
+  const reviewGuard = autoConfirmReview ? `
+    AND c.agent_mode = 'ai' AND NOT c.campaign_manual_hold AND c.order_draft = $5
+    AND EXISTS (
+      SELECT 1 FROM messages m WHERE m.id = $4 AND ${dueOrderReview.replace('$REVIEW_VERSION', '$6')}
+    )` : '';
+  if (autoConfirmReview) params.push(autoConfirmReview.messageId, autoConfirmReview.draft, autoConfirmReview.version);
   const { rowCount } = await pool.query(
     `UPDATE conversations c
      SET pipeline_state = 'done', updated_at = NOW()
      WHERE c.id = $1 AND ($2::integer IS NULL OR c.organization_id = $2)
        AND c.pipeline_state = 'collecting_order'
+       ${reviewGuard}
        AND NOT EXISTS (
          SELECT 1 FROM orders o
           WHERE o.organization_id = c.organization_id
@@ -1334,7 +1370,7 @@ async function claimOrderCreation(conversationId, { orgId = null, additionalOrde
                 AND (COALESCE(o.updated_at, o.created_at) > NOW() - INTERVAL '7 days'
                   OR o.delivery_date >= (NOW() AT TIME ZONE 'America/Santiago')::date)))
        )`,
-    [conversationId, orgId, additionalOrderId]
+    params
   );
   return rowCount > 0; // true = ganamos el lock, false = ya lo creó otro proceso
 }
@@ -3305,7 +3341,7 @@ module.exports = {
   identityPhoneSql, whatsappChannelPhoneSql,
   upsertConversation, upsertSocialConversation, getAllConversations, getConversationById, setConversationPinned, setCustomerNote,
   updateConversationLastMessage, markConversationAsRead, setAgentMode, claimHumanPendingNotification,
-  updatePipelineState, calculateLeadQualification, applyLeadQualification, refreshLeadQualification, getOrderDraft, claimOrderCreation,
+  updatePipelineState, calculateLeadQualification, applyLeadQualification, refreshLeadQualification, getOrderDraft, getDueOrderReviews, claimOrderCreation,
   // Scheduled orders
   createScheduledOrder, getPendingScheduledOrders, markScheduledOrderSent, cancelScheduledOrder,
   updateLastInbound, updateFollowUpSent, getStalledConversations, hasOpenFulfillmentOrder,
