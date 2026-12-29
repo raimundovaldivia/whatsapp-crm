@@ -95,13 +95,15 @@ test('Ok . aprueba un resumen vigente aunque el cliente compre más adelante una
   assert.ok(!calls.states.some(([, state]) => state === 'future_interest'));
 });
 
-test('un resumen elegible avisa del plazo y el vencimiento usa el reclamo atómico', async () => {
+test('un resumen elegible sin fecha avisa del plazo y el vencimiento usa el reclamo atómico', async () => {
   const history = [{ direction: 'inbound', content: 'Quiero 2 porfavor más adelante compro más',
     created_at: '2026-12-29T13:46:00Z' }];
-  const current = { ...draft(), delivery_date: '2026-12-29' };
+  const current = { ...draft(), delivery_date: undefined };
   const options = { history, draft: current, webPricing: true };
   const { pipeline, calls } = fixture(options);
   const review = await pipeline.processMessage(7, 91, 'Calle de prueba 123, La Serena', null, { now: '2026-12-29T13:48:00Z' });
+  assert.equal(calls.orders.length, 0);
+  assert.doesNotMatch(review.response, /Fecha solicitada/);
   assert.match(review.response, /Si no respondes en 5 minutos/);
   assert.equal(review.promptVersion, 'order-review-auto-confirm-5min');
   history.push({ id: 151, direction: 'outbound', content: review.response });
