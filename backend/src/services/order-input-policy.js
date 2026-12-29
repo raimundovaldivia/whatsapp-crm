@@ -118,9 +118,19 @@ function isReviewedAffirmative(value = '', draft = {}) {
 // Separate a complete payment question from a preceding approval.
 function checkoutPaymentOptions(value = '') {
   const text = normalize(value).replace(/\btranferencia\b/gu, 'transferencia');
-  const match = text.match(/(?:^|[\s,.;])[¿\s]*(?:y\s+)?(?:(?:se|puedo|puede) pag(?:a|ar) (?:en efectivo )?(?:al (?:entregar|recibir|momento de la entrega)|contra entrega)(?: o (?:por |con )?transferencia)?|(?:como se paga|cuales son los medios de pago))[?!.]*$/u);
+  const atDelivery = '(?:al (?:entregar|recibir|momento de la entrega)|contra entrega)';
+  const transfer = '(?:(?:por|con) )?transferencia';
+  const question = [
+    `(?:se paga|(?:puedo|se puede|puede) pagar) (?:en efectivo )?${atDelivery}(?: o ${transfer})?`,
+    `(?:puedo|se puede) (?:transferir|pagar ${transfer})`,
+    `${transfer} o (?:en )?efectivo ${atDelivery}`,
+    'como se paga',
+    'cuales son los medios de pago',
+  ].join('|');
+  const match = text.match(new RegExp(`(?:^|[\\s,.;])[¿\\s]*(?:y\\s+)?(?:${question})[?!.]*$`, 'u'));
   if (!match) return null;
   const prefix = text.slice(0, match.index).trim().replace(/[,.;]+$/u, '');
+  if (!prefix && isCheckoutPaymentQuestion(text)) return null;
   const accepts = isBareAffirmative(prefix) || orderApproval.test(prefix);
   return !prefix || accepts ? { accepts } : null;
 }
@@ -206,7 +216,10 @@ function unexpectedItemsFromBareAffirmative(message, previousDraft = {}, nextDra
 
 function minimumTrayPurchaseQuestion(value = '') {
   const text = normalize(value).replace(/[¿?¡!.,:;]+/gu, ' ').replace(/\s+/gu, ' ').trim();
-  const match = text.match(/^(?:cuanto (?:vale|cuesta|sale)|(?:cual es )?el (?:precio|valor) de) (?:la|una) bandeja de (\d{1,3})(?: huevos?)? o (?:solo |solamente )?vende[n]?(?: solo| solamente)? (?:al )?por mayor$/u);
+  const minimum = '(?:(?:solo |solamente )?venden?(?: solo| solamente)?|es (?:solo|solamente)) (?:al )?por mayor';
+  const tray = '(?:cuanto (?:vale|cuesta|sale)|(?:cual es )?el (?:precio|valor) de|(?:se puede|puedo) comprar) (?:la|una) bandeja de (\\d{1,3})(?: huevos?)?';
+  const match = text.match(new RegExp(`^${tray} o ${minimum}$`, 'u'))
+    || text.match(new RegExp(`^${minimum} (?:o )?${tray}$`, 'u'));
   return match ? Number(match[1]) : null;
 }
 

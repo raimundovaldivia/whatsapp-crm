@@ -1296,7 +1296,14 @@ test('el OK al resumen con una consulta de pago registra una sola orden y respon
   assert.equal(f.calls.extractions, 1);
 });
 
-test('una pregunta por una bandeja de 30 y compra mínima recibe el precio vigente sin derivación', async () => {
+for (const message of [
+  'Cuánto vale la bandeja de 30 huevos\nO venden al por mayor??',
+  '¿Cuánto cuesta una bandeja de 30 o solo venden al por mayor?',
+  '¿Cuál es el precio de una bandeja de 30 huevos o venden solamente por mayor?',
+  '¿Cuál es el valor de la bandeja de 30 o es solo al por mayor?',
+  '¿Venden solo al por mayor? ¿Cuánto vale una bandeja de 30?',
+  '¿Puedo comprar una bandeja de 30 o venden solo por mayor?',
+]) test(`compra mínima: ${message.replace(/\n/g, ' ')}`, async () => {
   const f = fixture({ state: 'interested', draft: {}, webPricing: true,
     history: [
       { direction: 'inbound', content: '¡Hola! Quiero más información.' },
@@ -1312,7 +1319,7 @@ test('una pregunta por una bandeja de 30 y compra mínima recibe el precio vigen
       scope: { discount_target: 'selected', discount_pct: 20, product_ids: ['51', '52', '53', '54'],
         meta_adset_id: '120252587156480010', holiday_format: 'trays' } }],
   });
-  const result = await f.pipeline.processMessage(7, 91, 'Cuánto vale la bandeja de 30 huevos\nO venden al por mayor??', null,
+  const result = await f.pipeline.processMessage(7, 91, message, null,
     { now: '2026-12-29T21:39:00Z' });
   assert.match(result.response, /puedes comprar una sola bandeja de 30 huevos/);
   for (const price of ['7.192', '7.592', '8.792']) assert.ok(result.response.includes(price), result.response);
@@ -1322,11 +1329,42 @@ test('una pregunta por una bandeja de 30 y compra mínima recibe el precio vigen
   assert.equal(f.calls.orders.length, 0);
 });
 
-test('una cotización por volumen sigue generando la derivación al equipo', async () => {
-  const message = 'Quiero cotizar 10 cajas de XL para mi negocio en La Serena';
+for (const message of [
+  'Quiero cotizar 10 cajas de XL para mi negocio en La Serena',
+  'Necesito precios por mayor para mi negocio',
+  '¿Cuánto sale un pallet de huevos?',
+]) test(`aviso mayorista: ${message}`, async () => {
   const f = fixture({ state: 'interested', draft: {} });
   const result = await f.pipeline.processMessage(7, 91, message);
   assert.equal(result.switchToHuman, true);
-  assert.match(result.adminNotice, /Consulta mayorista.*10 cajas.*La Serena/);
+  assert.match(result.adminNotice, /Consulta mayorista/);
+  assert.ok(result.adminNotice.includes(message));
+  assert.equal(f.calls.orders.length, 0);
+});
+
+
+for (const message of [
+  'Si por favor se paga al entregar o tranferencia',
+  'Sí, por favor. ¿Se paga al recibir o por transferencia?',
+  'Sí, gracias. ¿Cómo se paga?',
+  'Sí, ¿puedo pagar por transferencia?',
+  'Sí, ¿transferencia o efectivo al recibir?',
+  'Sí, por favor, ¿se puede pagar al recibir?',
+]) test(`aceptación y pago: ${message}`, async () => {
+  const now = '2026-12-29T21:39:00Z';
+  const f = fixture({ state: 'interested', draft: {}, webPricing: true, settings: { payment_info: 'Cuenta ficticia' },
+    history: [
+      { direction: 'outbound', content: 'Es una bandeja de 30 XL blancos a $8.792. ¿Te la pido?', created_at: now },
+      { direction: 'inbound', content: message, created_at: now },
+    ],
+    products: [{ id: 51, sku: 'DR-EGG-V2-XL-30-BLANCO', title: 'Huevos XL blancos · Bandeja de 30', price: 8792, stock: 10 }],
+  });
+  const result = await f.pipeline.processMessage(7, 91, message, null, { now });
+  assert.match(result.response, /XL blancos.*8\.792/);
+  assert.match(result.response, /efectivo al recibir o por transferencia/);
+  const [item] = f.calls.states.at(-1)[2].items;
+  assert.equal(String(item.product_id), '51');
+  assert.equal(item.quantity, 1);
+  assert.equal(result.switchToHuman, undefined);
   assert.equal(f.calls.orders.length, 0);
 });
