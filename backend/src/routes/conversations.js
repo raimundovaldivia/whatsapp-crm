@@ -1103,37 +1103,64 @@ router.delete('/:id/messages', async (req, res) => {
     const conv = await db.getConversationById(parseInt(req.params.id), req.orgId);
     if (!conv) return res.status(404).json({ success: false, error: 'Conversación no encontrada' });
 
-    const pool = getPool();
+    const client = await getPool().connect();
+    let deleted;
+    try {
+      await client.query('BEGIN');
+      const scope = [conv.id, req.orgId];
 
-    // Borrar todos los mensajes
-    const { rowCount } = await pool.query(
-      'DELETE FROM messages WHERE conversation_id = $1',
-      [conv.id]
-    );
+      // Keep the reset atomic while detaching offers from the messages being deleted.
+      const locked = await client.query(
+        'SELECT id FROM conversations WHERE id = $1 AND organization_id = $2 FOR UPDATE',
+        scope,
+      );
+      if (!locked.rowCount) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ success: false, error: 'Conversación no encontrada' });
+      }
 
-    // Resetear estado de la conversación
-    await pool.query(
-      `UPDATE conversations SET
-        pipeline_state         = 'exploring',
-        order_draft            = '{}',
-        agent_mode             = 'ai',
-        last_message           = NULL,
-        last_message_at        = CURRENT_TIMESTAMP,
-        unread_count           = 0,
-        last_escalation_trigger = NULL,
-        last_escalation_reason  = NULL,
-        last_escalation_at      = NULL,
-        updated_at             = CURRENT_TIMESTAMP
-       WHERE id = $1`,
-      [conv.id]
-    );
+      await client.query(
+        'SELECT id FROM messages WHERE conversation_id = $1 ORDER BY id FOR UPDATE',
+        [conv.id],
+      );
+      await client.query(
+        `UPDATE campaign_offers AS offer SET message_id = NULL
+           FROM messages AS message
+          WHERE offer.message_id = message.id AND message.conversation_id = $1`,
+        [conv.id],
+      );
+      const result = await client.query('DELETE FROM messages WHERE conversation_id = $1', [conv.id]);
+      deleted = result.rowCount;
 
-    console.log(`[DevTool] 🗑️  ${rowCount} mensajes borrados en conv ${conv.id} por ${user.email}`);
+      await client.query(
+        `UPDATE conversations SET
+          pipeline_state          = 'exploring',
+          order_draft             = '{}',
+          agent_mode              = 'ai',
+          last_message            = NULL,
+          last_message_at         = CURRENT_TIMESTAMP,
+          unread_count            = 0,
+          last_escalation_trigger = NULL,
+          last_escalation_reason  = NULL,
+          last_escalation_at      = NULL,
+          updated_at              = CURRENT_TIMESTAMP
+         WHERE id = $1 AND organization_id = $2`,
+        scope,
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
 
-    const freshConv = await db.getConversationById(conv.id);
+    console.log(`[DevTool] 🗑️  ${deleted} mensajes borrados en conv ${conv.id} por ${user.email}`);
+
+    const freshConv = await db.getConversationById(conv.id, req.orgId);
     io?.to(`org_${req.orgId}`).emit(`new_message_${req.orgId}`, { message: null, conversation: freshConv });
 
-    res.json({ success: true, deleted: rowCount });
+    res.json({ success: true, deleted });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
