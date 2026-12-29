@@ -9,10 +9,12 @@ const REVIEW_REMINDER = 'Tu pedido sigue pendiente. ¿Confirmas el pedido tal co
 const TRANSFER_UNAVAILABLE_REPLY = 'Todavía no puedo confirmarte si la tienda acepta transferencias. Si prefieres consultar el pago con el equipo, dímelo. ¿Confirmas el pedido del resumen anterior?';
 const PAYMENT_REVIEW_REPLY = 'Sí, la tienda tiene habilitada la transferencia. Primero confirmemos el pedido; después puedes solicitar los datos de pago por este chat. ¿Confirmas el pedido del resumen anterior?';
 const STICKER_REVIEW_REPLY = '¿Me confirmas con un «sí» para dejar listo tu pedido?';
+const QUESTION_REVIEW_SUFFIX = 'El pedido del resumen sigue pendiente. Si está todo correcto, responde «confirmo el pedido».';
 const PRICE_REPLY_PREFIX = 'El precio para la cantidad cotizada es:';
 const AUTO_CONFIRM_REVIEW = 'order-review-auto-confirm-5min';
 const AUTO_CONFIRM_NOTICE = 'Si está todo correcto, puedes responder «sí» u «ok». Si no respondes en 5 minutos, confirmaremos el pedido automáticamente. Si quieres hacer un cambio o cancelar, escríbenos antes.';
 const isReviewFollowup = text => [PREVIOUS_REMINDER, REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, STICKER_REVIEW_REPLY].includes(String(text || ''))
+  || String(text || '').endsWith('\n\n' + QUESTION_REVIEW_SUFFIX)
   || (String(text || '').startsWith(`${PRICE_REPLY_PREFIX}\n`) && String(text).endsWith('¿Confirmas el pedido del resumen anterior?'));
 
 function shouldRequestStickerConfirmation(history, stickerId) {
@@ -129,6 +131,16 @@ function matchesReview(previous, current, priced, history = []) {
     && ['customer_name', 'city', 'customer_phone', 'delivery_date', 'address2', 'addressDescription'].every(field => key(previous[field]) === key(current[field])));
 }
 
+function cheeseAvailability(products, { goat }) {
+  const catalog = pricing.flattenCatalog(products.filter(p => p && p.active !== false
+    && p.available !== false && p.stock !== 0));
+  const names = [...new Set(catalog.filter(item => item.available
+    && /\bquesos?\b/u.test(key(item.title)) && (!goat || /\bcabra\b/u.test(key(item.title))))
+    .map(item => item.product_title))];
+  return names.length ? 'Tenemos disponible: ' + names.join(', ') + '.'
+    : goat ? 'Por ahora no tenemos queso de cabra disponible.' : 'Por ahora no tenemos quesos disponibles.';
+}
+
 function priceReply(priced, products, { includeSummary = true } = {}) {
   const [item] = priced.items;
   const catalog = pricing.flattenCatalog(products);
@@ -168,5 +180,5 @@ function reviewReply(draft, priced, autoConfirm = false) {
 }
 
 module.exports = { catalogIssue, signature, matchesReview, reviewReply, normalizeDraft, formatAddress,
-  priceReply, pendingReview, canOfferAutoConfirmation, AUTO_CONFIRM_REVIEW,
+  priceReply, cheeseAvailability, QUESTION_REVIEW_SUFFIX, pendingReview, canOfferAutoConfirmation, AUTO_CONFIRM_REVIEW,
   REVIEW_REMINDER, PAYMENT_REVIEW_REPLY, TRANSFER_UNAVAILABLE_REPLY, isReviewFollowup, STICKER_REVIEW_REPLY, shouldRequestStickerConfirmation };

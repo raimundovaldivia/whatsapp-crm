@@ -228,6 +228,36 @@ test('una respuesta ambigua no repite el resumen ni crea una orden; insistir der
   assert.doesNotMatch(result.response, /Revisa el resumen|📦/);
 });
 
+test('una consulta de queso conserva el resumen hasta recibir el OK del pedido', async () => {
+  const history = [];
+  const f = fixture({ history });
+  const review = await f.pipeline.processMessage(7, 91, 'Estos son mis datos');
+  history.push({ direction: 'outbound', content: review.response });
+  const question = 'Si, consulta tienen quesos?';
+  history.push({ direction: 'inbound', content: question });
+  const pending = await f.pipeline.processMessage(7, 91, question);
+  assert.match(pending.response, /no tenemos quesos disponibles/i);
+  assert.equal(pending.promptVersion, undefined);
+  assert.equal(pending.switchToHuman, undefined);
+  assert.equal(f.calls.orders.length, 0);
+  history.push({ direction: 'outbound', content: pending.response });
+
+  const confirmation = await f.pipeline.processMessage(7, 91, 'Ok con el pedido');
+  assert.equal(confirmation.orderCreated.orderId, 812);
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.extractions, 1);
+});
+
+test('acepta el OK explícito con una consulta aparte y rechaza cambios o condiciones', () => {
+  for (const message of ['Esta ok el pedido', 'Ok con el pedido, ¿tienen queso de cabra?']) {
+    assert.equal(agent.isOrderConfirmed('', message, draft()), true, message);
+  }
+  for (const message of ['Sí, ¿tienen queso de cabra?', 'Ok si tienen queso de cabra',
+    'Ok con el pedido si tienen queso', 'Ok con el pedido, agrega un queso', '¿Está ok el pedido?']) {
+    assert.equal(agent.isOrderConfirmed('', message, draft()), false, message);
+  }
+});
+
 test('acepta confirmaciones completas sin limitar la longitud', () => {
   for (const message of ['Siiii , por supuesto los espero', 'Si por supuesto, acá estoy',
     'Sí, todo correcto, muchas gracias', 'Dale, por favor, los espero', '👍🏽', 'ok', 'correcto', 'Sí, confirmo el pedido', 'Confirmo el resumen',

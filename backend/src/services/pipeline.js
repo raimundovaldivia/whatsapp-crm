@@ -3240,6 +3240,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   };
   if (orderInputPolicy.isRepeatedSummaryComplaint(userMessage)) return handoffCheckout();
   const asksPrice = orderDraft.items.length > 0 && orderInputPolicy.isCheckoutPriceQuestion(userMessage);
+  const cheeseQuestion = orderDraft.items.length && orderInputPolicy.checkoutCheeseQuestion(userMessage);
+  const cheeseAnswer = cheeseQuestion && checkout.cheeseAvailability(products, cheeseQuestion);
   const legacyPickup = !orderDraft.fulfillment_mode && orderInputPolicy.isPickupRequest(orderDraft.notes);
   if (orderInputPolicy.requestsDispatchInstead(userMessage) && (legacyPickup || orderDraft.fulfillment_mode === 'pickup')) {
     orderDraft.fulfillment_mode = 'delivery';
@@ -3310,7 +3312,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   // new order data for the model to reinterpret. Mixed corrections still extract.
   const preservesReviewedDraft = Boolean(orderDraft._reviewed_order)
     && ordersAgent.hasRequiredData(orderDraft) && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
-      || orderInputPolicy.isApprovalFragment(userMessage) || orderInputPolicy.isCheckoutPaymentQuestion(userMessage));
+      || orderInputPolicy.isApprovalFragment(userMessage) || orderInputPolicy.isCheckoutPaymentQuestion(userMessage) || cheeseQuestion);
   // Un teléfono de contacto por sí solo no modifica la selección del pedido.
   const phoneOnly = String(userMessage || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .match(/^(?:y\s+)?(?:(?:mi|el)\s+)?(?:telefono|celular)(?:\s+de\s+contacto)?(?:\s+es\s+|\s*:\s*|\s+)(\+?[\d ()-]+)\s*[.!]?$/iu);
@@ -3727,10 +3729,17 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   }
   if (ready && !(acceptedReview && ordersAgent.isOrderConfirmed('', userMessage, updatedDraft))) {
     if (acceptedReview) {
+      if (cheeseAnswer) {
+        return { response: cheeseAnswer + '\n\n' + checkout.QUESTION_REVIEW_SUFFIX,
+          agentType: 'orders', newState: 'collecting_order' };
+      }
       const lastOutbound = [...history].reverse().find(m => m.direction === 'outbound');
       if (orderInputPolicy.isCheckoutPaymentQuestion(userMessage)) {
         const response = orderCtx.hasTransferInstructions ? checkout.PAYMENT_REVIEW_REPLY : checkout.TRANSFER_UNAVAILABLE_REPLY;
         if (lastOutbound?.content !== response) return { response, agentType: 'orders', newState: 'collecting_order' };
+      } else if (/[¿?]/u.test(userMessage)) {
+        return { response: 'No tengo una respuesta segura a esa consulta.\n\n' + checkout.QUESTION_REVIEW_SUFFIX,
+          agentType: 'orders', newState: 'collecting_order' };
       } else if (!checkout.isReviewFollowup(lastOutbound?.content)) {
         return { response: checkout.REVIEW_REMINDER, agentType: 'orders', newState: 'collecting_order' };
       }
@@ -3919,7 +3928,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           ? `✅ ¡Pedido confirmado! ${crmOrderLabel(order.id)}\n\n${summary}\n${who}\n\nComo comenzaste antes del cierre, estoy confirmando con el equipo si alcanza a salir hoy. Te respondemos por aquí; no necesitas volver a enviar los datos 😊`
           : `✅ ¡Pedido confirmado! ${crmOrderLabel(order.id)}\n\n${summary}\n${who}\n\n${updatedDraft.delivery_requested_today ? 'Mantuvimos tu solicitud de despacho para hoy. ' : ''}El pago es al momento del despacho. ¡Te avisamos cuando esté en camino! 🚀`;
         return {
-          response: successMsg, agentType: 'orders', newState: 'confirmed', orderCreated: { orderId: order.id },
+          response: cheeseAnswer ? successMsg + '\n\n' + cheeseAnswer : successMsg, agentType: 'orders', newState: 'confirmed', orderCreated: { orderId: order.id },
           ...(updatedDraft.pending_same_day_review ? {
             switchToHuman: true,
             escalationReason: `Pedido #${order.id} iniciado antes del cierre y completado después de la hora límite; confirmar si alcanza despacho hoy`,
@@ -3952,7 +3961,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
         ? `✅ ¡Pedido creado!\n\n${summary}\n👤 ${updatedDraft.customer_name}\n\n💳 Completa tu pago aquí:\n${result.invoiceUrl}\n\nComo comenzaste antes del cierre, estoy confirmando con el equipo si alcanza a salir hoy. Te respondemos por aquí 😊`
         : `✅ ¡Pedido creado!\n\n${summary}\n👤 ${updatedDraft.customer_name}\n\n💳 Completa tu pago aquí:\n${result.invoiceUrl}\n\n${updatedDraft.delivery_requested_today ? 'Mantuvimos tu solicitud de despacho para hoy. ' : ''}¡Te avisamos cuando esté en camino! 🚀`;
       return {
-        response: successMsg, agentType: 'orders', newState: 'awaiting_payment', orderCreated: result,
+        response: cheeseAnswer ? successMsg + '\n\n' + cheeseAnswer : successMsg, agentType: 'orders', newState: 'awaiting_payment', orderCreated: result,
         ...(updatedDraft.pending_same_day_review ? {
           switchToHuman: true,
           escalationReason: 'Pedido Shopify iniciado antes del cierre y completado después de la hora límite; confirmar si alcanza despacho hoy',
