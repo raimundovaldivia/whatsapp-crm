@@ -22,6 +22,36 @@ test('la ventana requiere una compra expresa y se detiene con una consulta o una
   assert.equal(canOfferAutoConfirmation({ ...draft, editing_order_id: 5 }, 'Quiero 2', [], now), false);
 });
 
+test('activa el plazo para pedidos claros sin fecha de entrega', () => {
+  const now = new Date('2026-12-29T23:32:00Z');
+  const inbound = content => ({ direction: 'inbound', content, created_at: now.toISOString() });
+  const draft = {};
+  const cases = [
+    ['Necesito huevos para la casa\n1 bandeja mixta\nCalle Uno 4182 Milagro 2', [], true],
+    ['Calle Dos 1526 Colina El Pino La Serena', [
+      inbound('Que precio sale la bandeja de 30 huebo'),
+      inbound('2 de 30 grandes L $7992'),
+      inbound('Mixtos'),
+    ], true],
+    ['Necesito una bandeja mixta', [], true],
+    ['Dos bandejas XL cafés por favor', [], true],
+    ['1 bandeja mixta\nCalle Uno 42', [], true],
+    ['2 de 30 XL $10990', [], true],
+    ['1 bandeja mixta cuánto sale', [], false],
+    ['2 bandejas es mucho para mí', [], false],
+    ['Necesito huevos para la casa', [], false],
+    ['1 bandeja mixta, quizás', [], false],
+    ['Solo estoy consultando', [inbound('1 bandeja mixta')], false],
+    ['No.', [inbound('2 de 30 grandes L $7992')], false],
+    ['Calle Uno 123', [inbound('¿Me cotizas 2 bandejas?')], false],
+  ];
+  for (const [message, history, expected] of cases) {
+    assert.equal(canOfferAutoConfirmation(draft, message, history, now), expected, message);
+  }
+  assert.equal(canOfferAutoConfirmation({ pending_same_day_review: true }, '1 bandeja mixta', [], now), false);
+  assert.equal(canOfferAutoConfirmation({ additional_order_for_id: 5 }, '1 bandeja mixta', [], now), false);
+});
+
 test('Postgres aplica el plazo desde el envío y comprueba de nuevo el chat y el borrador al tomar el pedido', async () => {
   const engine = new PGlite();
   class Pool {
