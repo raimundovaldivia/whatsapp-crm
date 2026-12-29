@@ -187,8 +187,9 @@ router.post('/test-bot', require('../middleware/commercial-access').requireSolut
     const quantityPricing = require('../services/quantity-pricing');
     const xlPricing = require('../services/xl-welcome-pricing');
     const holiday = require('../services/holiday-whatsapp-offer');
-    const customerPricing = xlPricing.forStore(await xlPricing.context(db.getPool(), req.orgId));
-    const enabled = customerPricing.enabled && (await db.getSetting(req.orgId, 'promotions_enabled')) !== 'false';
+    const org = await db.getOrgById(req.orgId);
+    const enabled = org?.slug === xlPricing.STORE_SLUG && (await db.getSetting(req.orgId, 'promotions_enabled')) !== 'false';
+    const customerPricing = xlPricing.forStore({ enabled });
     const holidayRules = holiday.discountsFor({ isDiezRios: enabled, conversation: {}, products });
     const campaignDiscounts = holidayRules.map(({ scope }) => ({
       id: scope.holiday_format, pct: scope.discount_pct, productIds: scope.product_ids,
