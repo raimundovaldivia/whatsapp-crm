@@ -1685,9 +1685,10 @@ REGLAS ABSOLUTAS:
         }
       }
     }
-    if (quotedTray && acceptsTray && !activeOrder && !orderDraft?.items?.length) {
+    if (quotedTray && (acceptsTray || quotedTray.quantityChosen) && !activeOrder && !orderDraft?.items?.length) {
+      const { quantityChosen, ...trayDraft } = quotedTray;
       return handleOrderCollection(orgId, conversationId, conversation, userMessage, history,
-        { ...orderDraft, ...quotedTray }, productosTexto, { ...orderCtx, acceptedTrayQuote: true });
+        { ...orderDraft, ...trayDraft }, productosTexto, { ...orderCtx, acceptedTrayQuote: true });
     }
   }
   const adOpening = activeOrder || currentState === 'collecting_order' ? null : boxCampaign.openingReply(userMessage, boxOffer);
@@ -3384,8 +3385,14 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     .match(/^(?:y\s+)?(?:(?:mi|el)\s+)?(?:telefono|celular)(?:\s+de\s+contacto)?(?:\s+es\s+|\s*:\s*|\s+)(\+?[\d ()-]+)\s*[.!]?$/iu);
   const contactPhone = phoneOnly && ordersAgent.normalizeCustomerPhone(phoneOnly[1]);
   const hasContactPhoneUpdate = orderDraft.items?.length && contactPhone && ordersAgent.isValidCustomerPhone(contactPhone);
+  const genericTray = orderDraft.items.length === 1 && orderDraft.items[0];
+  const trayUnits = genericTray && folded(genericTray.product_name || genericTray.name).match(/^bandeja(?: de)? (20|30)(?: huevos?)?$/u);
+  const trayGrade = trayUnits && folded(userMessage).trim().match(/^(?:(?:tamano|calibre) )?(jumbo|xl|l|m|s)[.!]*$/u);
   let extractedDraft;
-  if (hasContactPhoneUpdate) {
+  if (trayGrade) {
+    extractedDraft = { ...orderDraft, items: [{ product_name: `Huevos ${trayGrade[1].toUpperCase()} · Bandeja de ${trayUnits[1]}`,
+      quantity: genericTray.quantity }] };
+  } else if (hasContactPhoneUpdate) {
     extractedDraft = { ...orderDraft, customer_phone: contactPhone };
   } else if (preservesReviewedDraft || correctsEggColor || paymentOptions || asksPrice || orderCtx.comboDeliveryPreference || orderCtx.acceptedTrayQuote) {
     extractedDraft = JSON.parse(JSON.stringify(orderDraft));

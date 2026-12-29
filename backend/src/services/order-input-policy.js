@@ -81,21 +81,23 @@ function instructionClauses(value = '') {
   return text.split(/[.;,!]+/u).map(part => part.trim()).filter(Boolean);
 }
 
-const orderApproval = /^(?:(?:esta )?ok(?:ay|ey|a)? (?:con )?(?:el|mi|este) pedido|(?:el|mi|este) pedido esta ok(?:ay|ey|a)?|confirmo (?:el|mi|este) pedido)(?:[,. ]+(?:muchas )?gracias)?[.!]*$/u;
+const orderApproval = /^(?:(?:esta )?ok(?:ay|ey|a)? (?:con )?(?:el|mi|este) pedido|(?:el|mi|este) pedido esta ok(?:ay|ey|a)?|confirmo (?:(?:el|mi|este) )?pedido)(?:[,. ]+(?:muchas )?gracias)?[.!]*$/u;
 
 function checkoutCheeseQuestion(value = '') {
   const text = normalize(value);
-  const question = text.match(/(?:^|[,.;]\s*)[¿\s]*(?:(?:y|consulta|de paso|tambien)[ :,]+)*(?:tienen|hay|venden) quesos?( de cabra)?[?!.]*$/u);
+  const question = text.match(/(?:^|[,.;]\s*)[¿\s]*(?:(?:y|consulta|de paso|tambien)[ :,]+)*(?:tienen|hay|venden) (quesos?( de cabra)?(?: (?:o|y) aceitunas)?|aceitunas(?: (?:o|y) quesos?( de cabra)?)?)[?!.]*$/u);
   if (!question) return null;
   const prefix = text.slice(0, question.index).trim();
   if (prefix && !isBareAffirmative(prefix) && !orderApproval.test(prefix)) return null;
-  return { goat: Boolean(question[1]), confirms: orderApproval.test(prefix) };
+  return { cheese: /queso/u.test(question[1]), olives: /aceitunas/u.test(question[1]),
+    goat: Boolean(question[2] || question[3]), confirms: orderApproval.test(prefix) };
 }
 
 function isReviewedAffirmative(value = '', draft = {}) {
   if (isBareAffirmative(value)) return true;
   if (orderApproval.test(normalize(value)) || checkoutCheeseQuestion(value)?.confirms || checkoutPaymentOptions(value)?.accepts) return true;
   const text = normalize(value);
+  if (/^(?:si[, .]+)?(?:los |mis )?datos (?:estan (?:bien|correctos)|son correctos)[.!]*$/u.test(text)) return true;
   if (/^(?:(?:el|mi) )?pedido(?: realizado)? (?:esta bien|esta correcto|es correcto)(?:[,. ]+nada que cambiar)?(?:[,. ]+(?:muchas )?gracias)?[.!]*$/u.test(text)) return true;
   if (!draft._reviewed_order || String(value).length > 1000 || /[¿?]/u.test(value)) return false;
   let reviewed;

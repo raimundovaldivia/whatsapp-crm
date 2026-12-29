@@ -73,6 +73,15 @@ function catalogIssue(priced, products) {
   }
   for (const item of items) {
     if (!item.matched) {
+      const trayVariants = item.ambiguous ? item.alternatives.map(title =>
+        key(title).match(/^huevos (jumbo|xl|l|m|s) (?:blancos|mixtos|cafes) · bandeja de (20|30)$/u)) : [];
+      if (trayVariants?.length && trayVariants.every(Boolean) && new Set(trayVariants.map(match => match[2])).size === 1) {
+        const grades = [...new Set(trayVariants.map(match => match[1].toUpperCase()))];
+        if (grades.length > 1) {
+          const options = grades.length === 2 ? grades.join(' o ') : grades.slice(0, -1).join(', ') + ' o ' + grades.at(-1);
+          return `Para tu bandeja de ${trayVariants[0][2]} huevos, ¿qué tamaño prefieres: ${options}?`;
+        }
+      }
       return item.ambiguous
         ? `Para "${item.name}", ¿cuál prefieres: ${item.alternatives.join(' o ')}?`
         : `Necesito confirmar un producto: "${item.name}" no está disponible en el catálogo actual. El pedido todavía no está creado. ¿Quieres consultar otra opción?`;
@@ -131,14 +140,19 @@ function matchesReview(previous, current, priced, history = []) {
     && ['customer_name', 'city', 'customer_phone', 'delivery_date', 'address2', 'addressDescription'].every(field => key(previous[field]) === key(current[field])));
 }
 
-function cheeseAvailability(products, { goat }) {
+function cheeseAvailability(products, { cheese = true, goat, olives }) {
   const catalog = pricing.flattenCatalog(products.filter(p => p && p.active !== false
-    && p.available !== false && p.stock !== 0));
-  const names = [...new Set(catalog.filter(item => item.available
-    && /\bquesos?\b/u.test(key(item.title)) && (!goat || /\bcabra\b/u.test(key(item.title))))
-    .map(item => item.product_title))];
-  return names.length ? 'Tenemos disponible: ' + names.join(', ') + '.'
-    : goat ? 'Por ahora no tenemos queso de cabra disponible.' : 'Por ahora no tenemos quesos disponibles.';
+    && p.available !== false && p.stock !== 0 && p.inventoryQuantity !== 0));
+  const available = (pattern, unavailable) => {
+    const names = [...new Set(catalog.filter(item => item.available && pattern.test(key(item.title)))
+      .map(item => item.product_title))];
+    return names.length ? 'Tenemos disponible: ' + names.join(', ') + '.' : unavailable;
+  };
+  return [
+    cheese && available(goat ? /\bquesos?\b.*\bcabra\b/u : /\bquesos?\b/u,
+      goat ? 'Por ahora no tenemos queso de cabra disponible.' : 'Por ahora no tenemos quesos disponibles.'),
+    olives && available(/\baceitunas?\b/u, 'Por ahora no tenemos aceitunas disponibles.'),
+  ].filter(Boolean).join(' ');
 }
 
 function priceReply(priced, products, { includeSummary = true } = {}) {

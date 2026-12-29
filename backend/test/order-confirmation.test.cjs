@@ -1425,3 +1425,71 @@ for (const question of ['¿Te lo pido?', '¿Te la preparo?', '¿Te lo reservo?']
     assert.equal(f.calls.orders.length, 0);
   });
 }
+
+for (const [quantity, question, approval, count] of [
+  ['Una bandeja de treinta.', '¿Tienen queso o aceitunas?', 'Si, los datos estan correctos.', 1],
+  ['Una de 30', '¿Hay aceitunas y queso de cabra?', 'Confirmo pedido.', 1],
+  ['Dos bandejas de 30 huevos', '¿Venden queso y aceitunas?', 'Los datos son correctos.', 2],
+]) test(`conserva la cotización al elegir «${quantity}» y confirma con «${approval}»`, async () => {
+  const now = '2026-12-29T22:40:00Z';
+  const history = [{ direction: 'outbound', content: 'Anotado: XL mixto, bandeja de 30 a $9.592. ¿Te preparo una o dos?', created_at: now }];
+  const f = fixture({ history, state: 'interested', trackState: true, webPricing: true,
+    draft: { ...draft(), items: [] },
+    products: [
+      { id: 71, sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', price: 9592, stock: 10 },
+      { id: 72, sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30', price: 10392, stock: 10 },
+      { id: 73, title: 'Queso de cabra', price: 10000, stock: 10 },
+      { id: 74, title: 'Aceitunas verdes', price: 2000, stock: 0 },
+    ],
+  });
+  const turn = async content => {
+    history.push({ direction: 'inbound', content, created_at: now });
+    const result = await f.pipeline.processMessage(7, 91, content, null, { now });
+    history.push({ direction: 'outbound', content: result.response, created_at: now });
+    return result;
+  };
+  const review = await turn(quantity);
+  assert.match(review.response, new RegExp(`${count}x Huevos XL mixtos`));
+  assert.match(review.response, /¿Todo correcto\?/);
+  const availability = await turn(question);
+  assert.match(availability.response, /Tenemos disponible: Queso de cabra/i);
+  assert.match(availability.response, /no tenemos aceitunas disponibles/i);
+  assert.equal(f.calls.orders.length, 0);
+  const result = await turn(approval);
+  assert.equal(result.orderCreated.orderId, 812);
+  assert.equal(result.switchToHuman, undefined);
+  assert.equal(f.calls.orders.length, 1);
+});
+
+for (const [text, grade, qty] of [
+  ['¡Hola! Quiero más información.quiero una bandeja de 30\nCalle de prueba 231 serena centro\nCelular 911111111', 'XL', 1],
+  ['Quiero dos bandejas de 30. Mi dirección es Calle de prueba 231, La Serena.', 'Tamaño M', 2],
+]) test(`pregunta primero el tamaño y conserva datos con «${grade}»`, async () => {
+  const now = '2026-12-29T22:40:00Z';
+  const history = [];
+  const item = { product_name: 'Bandeja 30 huevos', quantity: qty };
+  const original = { ...draft(), address: 'Calle de prueba 231', customer_phone: '56911111111', items: [item] };
+  const f = fixture({ history, state: 'interested', trackState: true, draft: {}, webPricing: true,
+    extract: () => original, products: [...mediumTrayProducts,
+      { id: 71, sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', price: 9592, stock: 10 },
+      { id: 72, sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30', price: 10392, stock: 10 },
+    ],
+  });
+  const turn = async content => {
+    history.push({ direction: 'inbound', content, created_at: now });
+    const result = await f.pipeline.processMessage(7, 91, content, null, { now });
+    history.push({ direction: 'outbound', content: result.response, created_at: now });
+    return result;
+  };
+  const size = await turn(text);
+  assert.match(size.response, /tamaño prefieres: M o XL/i);
+  assert.doesNotMatch(size.response, /Huevos [MX].*Bandeja/);
+  const color = await turn(grade);
+  assert.match(color.response, /mixtas.*café/i);
+  const review = await turn('Mixtas');
+  assert.match(review.response, new RegExp(`${qty}x Huevos (?:M|XL) mixtos`));
+  const saved = f.calls.states.at(-1)[2];
+  assert.equal(saved.address, original.address);
+  assert.equal(saved.customer_phone, original.customer_phone);
+  assert.equal(f.calls.orders.length, 0);
+});

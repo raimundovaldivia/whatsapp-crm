@@ -219,7 +219,9 @@ function recentTrayQuote(history, products, message, now) {
   const text = normalize(content).replace(/[*_]/g, '');
   const formats = variants(products);
   const [details, ...questions] = text.split(/\n\s*\n|¿/u);
-  if (!questions.some(question => /\b(?:te (?:la|lo) (?:pido|preparo|reservo|anoto)|a cual de tus direcciones)\b/u.test(question))
+  const asksQuantity = questions.some(question => /\bte preparo una o dos\?/u.test(question));
+  const quantityReply = asksQuantity && normalize(message).trim().match(/^(?:solo )?(una|un|dos|1|2)(?: bandejas?)?(?: de (20|30|veinte|treinta)(?: huevos?)?)?[.!]*$/u);
+  if ((!quantityReply && !questions.some(question => /\b(?:te (?:la|lo) (?:pido|preparo|reservo|anoto)|a cual de tus direcciones)\b/u.test(question)))
       || !/\$\s*\d/u.test(details) || /\b(?:cajas?|pack|combo)\b/u.test(details)) return null;
   const grades = new Set(details.match(/\b(?:jumbo|xl|l|m|s)\b/g));
   const units = new Set([...details.matchAll(/\bbandejas? de (20|30)\b|\b(20|30)\s+(?:huevos?|unidades?)\b/gu)]
@@ -228,11 +230,13 @@ function recentTrayQuote(history, products, message, now) {
   if (grades.size !== 1 || units.size !== 1 || selected.length !== 1) return null;
   const quantityMatch = details.split(/\.\s+(?:y\s+)?con\s+/u)[0].match(/\b(una|un|dos|tres|[1-9]\d*)\s+bandejas?\b/u);
   if (!quantityMatch && (!/\b(?:la bandeja|bandeja de (?:20|30))\b/u.test(details) || /\bbandejas\b/u.test(details))) return null;
-  const quantity = quantityMatch ? ({ un: 1, una: 1, dos: 2, tres: 3 }[quantityMatch[1]] ?? Number(quantityMatch[1])) : 1;
+  const selectedUnits = quantityReply && ({ veinte: '20', treinta: '30' }[quantityReply[2]] || quantityReply[2]);
+  if (selectedUnits && !units.has(selectedUnits)) return null;
+  const quantity = quantityReply ? (/^(?:dos|2)$/u.test(quantityReply[1]) ? 2 : 1) : quantityMatch ? ({ un: 1, una: 1, dos: 2, tres: 3 }[quantityMatch[1]] ?? Number(quantityMatch[1])) : 1;
   const key = [...grades][0].toUpperCase() + '-' + [...units][0];
   const product = formats.get(key)?.options[selected[0]];
   if (!product) return null;
-  return { items: [{ product_name: product.title, product_id: product.id, quantity }], _egg_color_choices: { [key]: selected } };
+  return { items: [{ product_name: product.title, product_id: product.id, quantity }], _egg_color_choices: { [key]: selected }, ...(quantityReply ? { quantityChosen: true } : {}) };
 }
 
 function pendingTrayColor(history, products, message, now, affirmative) {
