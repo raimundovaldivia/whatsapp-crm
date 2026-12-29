@@ -184,6 +184,23 @@ router.post('/test-bot', require('../middleware/commercial-access').requireSolut
     const productosTexto = shopifyApi.formatProductsForAI(products, ds?.config?.storeUrl);
     const pricing = require('../services/order-pricing');
     const checkout = require('../services/order-checkout');
+    const quantityPricing = require('../services/quantity-pricing');
+    const xlPricing = require('../services/xl-welcome-pricing');
+    const holiday = require('../services/holiday-whatsapp-offer');
+    const customerPricing = xlPricing.forStore(await xlPricing.context(db.getPool(), req.orgId));
+    const enabled = customerPricing.enabled && (await db.getSetting(req.orgId, 'promotions_enabled')) !== 'false';
+    const holidayRules = holiday.discountsFor({ isDiezRios: enabled, conversation: {}, products });
+    const campaignDiscounts = holidayRules.map(({ scope }) => ({
+      id: scope.holiday_format, pct: scope.discount_pct, productIds: scope.product_ids,
+    }));
+    const holidayPricing = { customerPricing, campaignDiscounts };
+    const holidayTrays = holiday.priceOptions(products, holidayPricing);
+    const holidayBoxes = holiday.priceOptions(products, holidayPricing, quantityPricing.isHolidayBox);
+    const holidayPrompt = holidayRules.length ? [
+      'Promoción de fiestas vigente hasta el 1 de enero inclusive. Los precios a continuación ya incluyen el descuento.',
+      '20% en bandejas XL, L y M y 10% en cajas elegibles. Usa el precio correspondiente al formato solicitado.',
+      ...[...holidayTrays, ...holidayBoxes].map(({ title, price }) => `${title}: ${pricing.fmt(price)}`),
+    ].join('\n') : '';
 
     const storeContext = await db.getSetting(req.orgId, 'store_context') || '';
     const extraPrompt  = await db.getSetting(req.orgId, 'ai_system_prompt_extra') || '';
@@ -205,7 +222,7 @@ router.post('/test-bot', require('../middleware/commercial-access').requireSolut
     const botRules = (await db.getSetting(req.orgId, 'bot_improvement_rules')) || '';
     const currentSalesState = await salesStateContext(db, req.orgId);
     const storeCustomPrompt = [deliverySection, storeContext, extraPrompt, paymentInfo, botRules,
-      paymentMode === 'cod' ? 'Pago al recibir. No generar enlaces de pago.' : 'Pago mediante enlace.', currentSalesState].filter(Boolean).join('\n\n---\n\n');
+      paymentMode === 'cod' ? 'Pago al recibir. No generar enlaces de pago.' : 'Pago mediante enlace.', currentSalesState, holidayPrompt].filter(Boolean).join('\n\n---\n\n');
 
     // Convertir historial al formato interno del pipeline
     const convHistory = history.map(m => ({
@@ -220,8 +237,7 @@ router.post('/test-bot', require('../middleware/commercial-access').requireSolut
     // ── Agente de órdenes (recopilando datos) ─────────────────────
     if (pipelineState === 'collecting_order') {
       newOrderDraft = await ordersAgent.extractOrderData(convHistory, orderDraft);
-      const quantityPricing = require('../services/quantity-pricing');
-      const priced = quantityPricing.withShipping(pricing.priceItems(newOrderDraft.items || [], products), await quantityPricing.loadShipping(db, req.orgId));
+      const priced = quantityPricing.withShipping(pricing.priceItems(newOrderDraft.items || [], products, holidayPricing), await quantityPricing.loadShipping(db, req.orgId));
       const issue = checkout.catalogIssue(priced, products);
       const salesEnabled = (await db.getSetting(req.orgId, 'bot_sales_enabled')) !== 'false';
       const ready = ordersAgent.hasRequiredData(newOrderDraft);
@@ -253,7 +269,10 @@ router.post('/test-bot', require('../middleware/commercial-access').requireSolut
     // ── Agente de ventas + orquestador ───────────────────────────
     } else {
       const { intent } = await orchestrator.classifyIntent(message, convHistory, pipelineState);
-      const salesResponse = await salesAgent.generateSalesResponse(convHistory, message, productosTexto, storeCustomPrompt);
+      const boxQuote = holidayBoxes.length && !require('../services/promotion-context').isFuturePromotionQuestion(message)
+        ? require('../services/egg-box-price-menu').boxPriceReply(message, products, holidayPricing, {}, holidayTrays, new Set(['boxes']))
+        : null;
+      const salesResponse = boxQuote || await salesAgent.generateSalesResponse(convHistory, message, productosTexto, storeCustomPrompt);
       response  = salesResponse;
       agentType = 'sales';
       newState  = intent === 'wants_to_order' || salesAgent.isReadyToOrder(salesResponse) ? 'collecting_order' : pipelineState;

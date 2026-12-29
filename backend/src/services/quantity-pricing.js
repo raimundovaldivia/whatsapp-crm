@@ -2,7 +2,8 @@
 
 // One organization-owned catalog configuration, shared by web and bot.
 const SETTING = 'catalog_quantity_prices';
-const HOLIDAY_OFFER = { percent: 20, endsAt: '2027-01-02T00:00:00-03:00' };
+const BOX_DISCOUNT_PCT = 10;
+const HOLIDAY_OFFER = { percent: 20, boxPercent: BOX_DISCOUNT_PCT, endsAt: '2027-01-02T00:00:00-03:00' };
 function parseConfig(raw) {
   let config;
   try { config = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return {}; }
@@ -103,16 +104,25 @@ function isHolidayTray(item) {
     && /\b(?:xl|l|m)\b/i.test(item.title || '')
     && !/\b(?:combo|pack|promo|promoci[oó]n)\b/i.test(item.title || '');
 }
+function isHolidayBox(item) {
+  const title = require('./product-identity').fold(item.title);
+  if (!/\bcajas?\b/u.test(title) || !/\bhuevos?\b/u.test(title)
+      || /\b(?:combo|pack|promo|promocion|regalo)\b/u.test(title)) return false;
+  const units = Number(title.match(/\bcaja(?: (?:m|l|xl|jumbo|de)){0,2} (\d{2,3})\b/u)?.[1]
+    || title.match(/\b(\d{3}) huevos?\b/u)?.[1]);
+  return units >= 100 && !(units === 100 && /\b(?:xl|jumbo)\b/u.test(title));
+}
 function storePrices(items, products, context, now = Date.now()) {
   const xlPricing = require('./xl-welcome-pricing');
   const priced = apply(xlPricing.apply(items, xlPricing.forStore(context)), products);
   const offer = holidayOffer(context?.enabled, now);
   if (!offer) return priced;
   return priced.map(item => {
-    if (!isHolidayTray(item)) return item;
+    const percent = isHolidayTray(item) ? offer.percent : isHolidayBox(item) ? offer.boxPercent : 0;
+    if (!percent || item.free_gift || item.matched === false) return item;
     const lineTotal = Math.round(item.price * item.quantity);
-    const discount = Math.round(lineTotal * offer.percent / 100);
+    const discount = Math.round(lineTotal * percent / 100);
     return { ...item, price: (lineTotal - discount) / item.quantity, holiday_discount: discount };
   });
 }
-module.exports = { storePrices, holidayOffer, isHolidayTray, SETTING, parseConfig, loadConfig, decorate, totalFor, apply, aiText, parseShipping, loadShipping, shippingForStore, isPurchasedEggTray, withShipping };
+module.exports = { storePrices, holidayOffer, isHolidayTray, isHolidayBox, BOX_DISCOUNT_PCT, SETTING, parseConfig, loadConfig, decorate, totalFor, apply, aiText, parseShipping, loadShipping, shippingForStore, isPurchasedEggTray, withShipping };

@@ -10,7 +10,6 @@ const store = require('../src/services/campaign-offers-store');
 const context = {
   orgId: 1, conversationId: 10, now: new Date('2026-12-19T13:00:00Z'), isDiezRios: true,
   conversation: { source_channel: 'whatsapp' },
-  attribution: { message_id: 55, adset_id: '120252587156480010' },
   products: [
     { id: 51, title: 'Huevos XL blancos · Bandeja de 30' },
     { id: 52, title: 'Huevos L mixtos · Bandeja de 30' },
@@ -25,32 +24,39 @@ const context = {
   ],
 };
 
-test('separa bandejas y cajas navideñas y exige atribución exacta de WhatsApp', () => {
+test('aplica Navidad en WhatsApp sin atribución y respeta el corte de Chile', () => {
   const [trays, boxes] = holiday.discountsFor(context);
   assert.deepEqual(trays.scope.product_ids, ['51', '52', '53']);
   assert.equal(trays.scope.discount_pct, 20);
   assert.deepEqual(boxes.scope.product_ids, ['55', '57']);
   assert.equal(boxes.scope.discount_pct, 10);
-  for (const source_url of [
-    'https://instagram.com/p/DgEINepgqsx/',
-    'https://www.instagram.com/reel/DgJbm7lAJ05/?igsh=example',
-    'https://fb.me/8A19dQxuH',
-  ]) {
-    assert.ok(holiday.discountsFor({ ...context, attribution: { message_id: 55, source_url, source_id: 'unrelated-post-id' } }).length);
-  }
-  for (const id of ['120252587156500010', '120252587156520010', '120252587156530010']) {
-    assert.ok(holiday.discountsFor({ ...context, attribution: { message_id: 55, source_id: id } }).length);
-  }
+
   for (const change of [
     { conversation: { source_channel: 'instagram' } },
     { isDiezRios: false },
-    { attribution: { ...context.attribution, source_type: 'manual_recovery' } },
-    { attribution: { message_id: 55, adset_id: '120252587156490010', source_url: 'https://fb.me/8A19dQxuH' } },
-    { attribution: { message_id: 55, source_url: 'https://fb.me/some-other-ad' } },
-    { attribution: { ...context.attribution, message_id: null } },
     { now: new Date('2027-01-02T03:00:00Z') },
   ]) assert.deepEqual(holiday.discountsFor({ ...context, ...change }), []);
-  assert.ok(holiday.discountsFor({ ...context, now: new Date('2027-01-02T02:59:59Z') }).length);
+  assert.equal(holiday.discountsFor({ ...context, now: new Date('2027-01-02T02:59:59.999Z') }).length, 2);
+});
+
+test('la cotización web aplica la promoción sobre la escala y sobre las cajas vigentes', () => {
+  const { storePrices } = require('../src/services/quantity-pricing');
+  const products = [
+    { id: 1, title: 'Huevos M mixtos · Bandeja de 30', price: 8990, quantity_prices: [8990, 16255] },
+    { id: 2, title: 'Huevos L mixtos · Bandeja de 30', price: 9990, quantity_prices: [9990] },
+    { id: 3, title: 'Huevos XL mixtos · Bandeja de 30', price: 11990, quantity_prices: [11990] },
+    { id: 4, title: 'Huevos XL mixtos · Caja de 180', price: 55000 },
+    { id: 5, title: 'Huevos Jumbo blancos · Caja de 120', price: 44400 },
+    { id: 6, title: 'Huevos Jumbo blancos · Bandeja de 20', price: 9490 },
+    { id: 7, title: 'Huevos XL mixtos · Caja de 100', price: 32550 },
+  ];
+  const items = products.map(product => ({ ...product, quantity: product.id === 1 ? 2 : 1 }));
+  const price = (enabled, date) => storePrices(items, products, { enabled, eligible: false }, new Date(date))
+    .map(item => Math.round(item.price * item.quantity));
+  const regular = [16255, 9990, 11990, 55000, 44400, 9490, 32550];
+  assert.deepEqual(price(true, '2027-01-02T02:59:59.999Z'), [13004, 7992, 9592, 49500, 39960, 9490, 32550]);
+  assert.deepEqual(price(true, '2027-01-02T03:00:00Z'), regular);
+  assert.deepEqual(price(false, '2027-01-02T02:59:59.999Z'), regular);
 });
 
 test('agrega cajas a los chats con la oferta anterior y el pedido canjea ambos descuentos', async t => {
@@ -96,8 +102,7 @@ test('cotiza XL cafés como a Faviola con el precio rebajado y deja fuera las ac
     { id: '1', title: 'Huevos XL cafés · Bandeja de 30', price: 12990 },
     { id: '2', title: 'Aceitunas moradas · 500 g', price: 5000 },
   ];
-  const attribution = { message_id: 55, source_url: 'https://fb.me/8A19dQxuH' };
-  const [discount] = holiday.discountsFor({ ...context, attribution, products });
+  const [discount] = holiday.discountsFor({ ...context, products });
   const promotion = offers.toPromotionContextMany([{ id: 88, status: 'sent', scope: discount.scope, expires_at: discount.expiresAt }], context.now);
   assert.deepEqual(holiday.priceOptions(products, promotion), [{ title: 'Huevos XL cafés · Bandeja de 30', price: 10392 }]);
   const items = offers.applyCampaignDiscounts([
