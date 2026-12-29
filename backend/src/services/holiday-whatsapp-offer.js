@@ -30,7 +30,7 @@ function priceOptions(products, options, eligible = isHolidayTray) {
 const TRAY_GRADES = { m: 'MEDIANOS (M)', l: 'GRANDES (L)', xl: 'EXTRAGRANDES (XL)' };
 const COLOR_LABELS = { blancos: '⚪ Blancos', mixtos: '🟠 Mixtos', cafes: '🟤 Cafés' };
 
-function priceMenu(options, { productsTotal } = {}) {
+function priceMenu(options, { productsTotal, boxSection } = {}) {
   const formats = new Map();
   const otherLines = [];
   for (const { title, price } of options) {
@@ -65,9 +65,12 @@ function priceMenu(options, { productsTotal } = {}) {
     });
 
   return [
-    '🎄 *NAVIDAD EN DIEZ RÍOS*\n🎁 *20% DE DESCUENTO*\nHasta el 1 de enero inclusive.',
+    boxSection
+      ? '🎄 *NAVIDAD EN DIEZ RÍOS*\nHasta el 1 de enero inclusive. Precios finales por bandeja o caja.\n🎁 *BANDEJAS CON 20% DE DESCUENTO*'
+      : '🎄 *NAVIDAD EN DIEZ RÍOS*\n🎁 *20% DE DESCUENTO*\nHasta el 1 de enero inclusive.',
     ...sections,
     otherLines.join('\n'),
+    boxSection,
     productsTotal != null ? `Total de productos: *${pricing.fmt(productsTotal)}*` : '',
     '¿Cuáles te gustaría llevar? 😊',
   ].filter(Boolean).join('\n\n');

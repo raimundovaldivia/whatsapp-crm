@@ -526,6 +526,11 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
     : null;
 
   let currentState = conversation.pipeline_state || 'exploring';
+  const originQuestion = folded(userMessage).trim();
+  if (previousXlContext.enabled &&
+      /^(?:[¿¡!.,\s]*(?:hola|consulta)[¿¡!.,\s]+)?[¿\s]*(?:(?:los|estos) huevos (?:son |vienen )?de |(?:son |tienen )?(?:huevos de )?)(?:gallinas? libres?|gallinas? de libre pastoreo)[?!.\s]*$/u.test(originQuestion)) {
+    return { response: 'Sí, nuestros huevos son de gallinas libres que criamos en nuestro campo en Altovalsol.', agentType: 'sales', newState: currentState };
+  }
   const eggWeightReply = previousXlContext.enabled && postSaleResolution.eggWeightReply(userMessage, history);
   if (eggWeightReply) {
     L.step('egg_weight_question', 'peso individual por calibre');
@@ -682,6 +687,8 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
     })
     : [];
   const holidayBoxOfferIds = new Set(sentCampaignOffers.filter(holidayWhatsappOffer.isBoxOffer).map(offer => String(offer.id)));
+  const eggOriginGuidance = previousXlContext.enabled
+    && 'Dato confirmado de Diez Ríos: nuestros huevos son de gallinas libres que criamos en un campo en Altovalsol. Si preguntan por su origen o si las gallinas son libres, responde con ese dato.';
   const promotionSection = [promotions.promptSection(promotionContext),
     holidayBoxOfferIds.size && `Las cajas elegibles tienen ${holidayWhatsappOffer.BOX_DISCOUNT_PCT}% navideño hasta el 1 de enero inclusive. Usa los precios que calcula el pedido.`,
     holidayPrices.length && [
@@ -1254,7 +1261,7 @@ Reglas estrictas:
       return { response: answer.response, agentType: 'sales', newState: answer.close ? 'exploring' : currentState };
     }
   }
-  const storeCustomPrompt = [deliveryAuthority, dateSection, whatsappReplyGuidance, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
+  const storeCustomPrompt = [deliveryAuthority, dateSection, whatsappReplyGuidance, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, eggOriginGuidance, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
   orderCtx.storeContext = storeCustomPrompt;
   if (newEggBoxes) orderCtx.storeContext += '\n\n' + eggBoxTransition.GUIDANCE;
 
@@ -1607,8 +1614,7 @@ REGLAS ABSOLUTAS:
     return { response: keywordOffers.reply(triggeredKeyword, salesOpen), agentType: 'sales', newState: nextState };
   }
   if ((conversation.source_channel || 'whatsapp') === 'whatsapp' && !activeOrder && !orderDraft?.items?.length
-      && previousXlContext.enabled && /\bcajas?\b/iu.test(userMessage)
-      && /\b(?:precios?|valor(?:es)?|cu[aá]nto|cuestan?|cotiz\w*|descuento)\b/iu.test(userMessage)
+      && previousXlContext.enabled
       && !eggBoxTransition.isLegacyRequest(userMessage) && !promotions.isFuturePromotionQuestion(userMessage)) {
     const boxQuote = boxPriceReply(userMessage, products, {
       specialPrices,

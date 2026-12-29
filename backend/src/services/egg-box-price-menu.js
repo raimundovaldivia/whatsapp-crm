@@ -56,9 +56,19 @@ function boxMenu(text, products, pricingOptions, basePricingOptions, holidayBoxO
 
 function boxPriceReply(message, products, pricingOptions, basePricingOptions, holidayPrices, holidayBoxOfferIds = new Set()) {
   const text = fold(message);
-  if (!/\bcajas?\b/u.test(text) || !/\b(?:precios?|valor(?:es)?|cuanto|cuestan?|cotiz\w*|descuento)\b/u.test(text)
+  const allFormats = holidayPrices.length > 0 && holidayBoxOfferIds.size > 0
+    && /\b(?:tod[oa]s? (?:los |las )?(?:precios?|valores|opciones|formatos)|(?:precios?|valores) (?:de )?tod[oa]s?)\b/u.test(text)
+    && !/\b(?:bandejas?|cajas?|m|l|xl|jumbo|blancos?|mixtos?|cafes?|despacho|reparto)\b/u.test(text);
+  const asksBoxPrices = /\bcajas?\b/u.test(text)
+    && /\b(?:precios?|valor(?:es)?|cuanto|cuestan?|cotiz\w*|descuento|vend\w*|tienen?|hay)\b/u.test(text);
+  if ((!allFormats && !asksBoxPrices)
       || /\b(?:ques\w*|aceitunas?|manjar|factura|por mayor|mayorista)\b/u.test(text)
       || /\b(?:[2-9]|\d{2,}|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez) (?:cajas?|bandejas?)\b/u.test(text)) return null;
+
+  if (allFormats) {
+    const menu = boxMenu('', products, pricingOptions, basePricingOptions, holidayBoxOfferIds);
+    return menu && holiday.priceMenu(holidayPrices, { boxSection: menu.sections });
+  }
 
   const mixed = /\bbandejas?\b/u.test(text);
   if (mixed && !holidayPrices.length) return null;
