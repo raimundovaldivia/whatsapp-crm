@@ -202,4 +202,51 @@ function chooseColors({ products, previous, draft, message, affirmative, history
   return null;
 }
 
-module.exports = { chooseColors, splitJoinedColor, isColorOnlyReply };
+function recentTrayQuote(history, products, message, now) {
+  const turns = history.slice(-8);
+  if (turns.at(-1)?.direction === 'inbound' && turns.at(-1).content === message) turns.pop();
+  const offer = turns.at(-1);
+  if (offer?.direction !== 'outbound' || !offer.created_at
+      || !(new Date(now) - new Date(offer.created_at) >= 0 && new Date(now) - new Date(offer.created_at) <= 2 * 60 * 60 * 1000)) return null;
+  const text = normalize(offer.content).replace(/[*_]/g, '');
+  const formats = variants(products);
+  const [details, ...questions] = text.split(/\n\s*\n|¿/u);
+  if (!questions.some(question => /\b(?:te la pido|te la preparo|te la reservo|te la anoto|a cual de tus direcciones)\b/u.test(question))
+      || !/\$\s*\d/u.test(details) || /\b(?:cajas?|pack|combo)\b/u.test(details)) return null;
+  const grades = new Set(details.match(/\b(?:jumbo|xl|l|m|s)\b/g));
+  const units = new Set(details.match(/\b(?:20|30)\s+(?:huevos?|unidades?)\b/g)?.map(match => match.split(/\s+/u)[0]));
+  const selected = requestedColors(details);
+  if (grades.size !== 1 || units.size !== 1 || selected.length !== 1) return null;
+  const quantityMatch = details.match(/\b(una|un|dos|tres|[1-9]\d*)\s+bandejas?\b/u);
+  if (!quantityMatch && (!/\bla bandeja\b/u.test(details) || /\bbandejas\b/u.test(details))) return null;
+  const quantity = quantityMatch ? ({ un: 1, una: 1, dos: 2, tres: 3 }[quantityMatch[1]] ?? Number(quantityMatch[1])) : 1;
+  const key = [...grades][0].toUpperCase() + '-' + [...units][0];
+  const product = formats.get(key)?.options[selected[0]];
+  if (!product) return null;
+  return { items: [{ product_name: product.title, product_id: product.id, quantity }], _egg_color_choices: { [key]: selected } };
+}
+
+function trayAvailability(message, products, draft) {
+  const text = normalize(message).trim();
+  const inquiry = text.match(/^[¿\s]*(?:tienes?|tienen|hay|queda[n]?|venden)\s+(?:huevos?\s+|bandejas?\s+de\s+)?(jumbo|xl|l|m|s)(?:\s+(blanc[oa]s?|mixt[oa]s?|cafes?))?[?!.\s]*$/u);
+  if (!inquiry) return null;
+  const formats = variants(products);
+  const [, grade, color] = inquiry;
+  const item = draft?.items?.length === 1 ? draft.items[0] : null;
+  const current = item && itemFormat(item, formats);
+  const [currentGrade, currentUnits] = current?.split('-') || [];
+  const selection = draft?._egg_color_choices?.[current];
+  const existingColor = selection?.length === 1 ? selection[0] : availableColor(item, formats.get(current));
+  const options = [...formats.values()].filter(format => format.grade === grade.toUpperCase() && (!currentUnits || format.units === currentUnits))
+    .flatMap(format => (color ? [format.options[colorCode(color)]] : Object.values(format.options)).filter(Boolean));
+  const sameColor = !color && existingColor && options.filter(product => product.sku.endsWith('-' + existingColor));
+  return { grade: grade.toUpperCase(), options: sameColor?.length ? sameColor : options, canChange: Boolean(currentGrade && currentGrade !== grade.toUpperCase()) };
+}
+
+function availableColor(item, format) {
+  if (!item || !format) return null;
+  return Object.keys(format.options).find(color => String(format.options[color].id) === String(item.product_id)
+    || normalize(format.options[color].title) === normalize(itemName(item)));
+}
+
+module.exports = { chooseColors, splitJoinedColor, isColorOnlyReply, recentTrayQuote, trayAvailability };

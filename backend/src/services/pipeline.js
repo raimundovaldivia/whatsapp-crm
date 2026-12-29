@@ -1599,6 +1599,31 @@ REGLAS ABSOLUTAS:
     return supplement && !supplement.includes('[NO_RESPONSE]') ? answer + '\n' + supplement : answer;
   }
 
+  if (previousXlContext.enabled && !options.autoConfirmReview && !triggeredKeyword) {
+    const eggOrderColor = require('./egg-order-color');
+    const quotedTray = eggOrderColor.recentTrayQuote(history, products, userMessage, nowCl);
+    const availability = eggOrderColor.trayAvailability(userMessage, products, orderDraft?.items?.length ? orderDraft : quotedTray);
+    if (availability) {
+      const { grade, options: available, canChange } = availability;
+      const lines = available.map(product => {
+        const quote = pricing.priceItems([{ product_name: product.title, product_id: product.id, quantity: 1 }], products, {
+          specialPrices, customerPricing: orderCtx.xlContext,
+          campaignDiscounts: promotionContext?.active ? promotionContext.campaignDiscounts : [],
+        });
+        return `• ${product.title}: ${pricing.fmt(quote.total)}`;
+      });
+      const response = lines.length
+        ? [`Sí, tenemos ${grade}:`, ...lines, canChange ? '¿Quieres cambiar tu bandeja por una de estas?' : '¿Cuál te interesa?'].join('\n')
+        : `Por ahora no tengo una bandeja ${grade} disponible en esa presentación.`;
+      return { response, agentType: 'sales', newState: currentState };
+    }
+    const acceptsTray = orderInputPolicy.isBareAffirmative(userMessage)
+      || /^(?:si[,!\s]+)?(?:porfi|porfa|por favor)[!.\s]*$/u.test(folded(userMessage).trim());
+    if (quotedTray && acceptsTray && !activeOrder && !orderDraft?.items?.length) {
+      return handleOrderCollection(orgId, conversationId, conversation, userMessage, history,
+        { ...orderDraft, ...quotedTray }, productosTexto, { ...orderCtx, acceptedTrayQuote: true });
+    }
+  }
   const adOpening = activeOrder || currentState === 'collecting_order' ? null : boxCampaign.openingReply(userMessage, boxOffer);
   const adPriceReply = promotionContext?.templateName === campaignOffers.TEMPLATE
     ? null : boxCampaign.directPriceReply(userMessage, customerPrices);
@@ -3268,7 +3293,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   let extractedDraft;
   if (hasContactPhoneUpdate) {
     extractedDraft = { ...orderDraft, customer_phone: contactPhone };
-  } else if (preservesReviewedDraft || correctsEggColor || asksPrice || orderCtx.comboDeliveryPreference) {
+  } else if (preservesReviewedDraft || correctsEggColor || asksPrice || orderCtx.comboDeliveryPreference || orderCtx.acceptedTrayQuote) {
     extractedDraft = JSON.parse(JSON.stringify(orderDraft));
   } else {
     extractedDraft = await ordersAgent.extractOrderData(extractHistory, orderDraft,
@@ -3468,6 +3493,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const deliveryFollowup = confirmsAddress || orderInputPolicy.isStandaloneDeliveryPreference(userMessage)
     || Boolean(deliveryReply && orderInputPolicy.isBareAffirmative(deliveryReply[1])
       && orderInputPolicy.isStandaloneDeliveryPreference(deliveryReply[2]));
+  if (deliveryFollowup && orderDraft.items.length && !orderCtx.keywordSelection) {
+    updatedDraft.items = orderDraft.items;
+  }
   const colorQuestion = eggOrderColor.chooseColors({
     products, previous: orderDraft, draft: updatedDraft, message: userMessage, history, deliveryFollowup, now: orderNow,
     affirmative: orderInputPolicy.isBareAffirmative(userMessage) || promotions.isBareAffirmative(userMessage) || orderInputPolicy.isApprovalFragment(userMessage),
