@@ -92,6 +92,22 @@ function folded(value) {
   return String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
+function asksStoreLocation(message) {
+  const question = folded(message)
+    .replace(/[¿?¡!.,;:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:(?:hola|buenas|buenos dias|buenas tardes|consulta|una consulta|disculpa|disculpe) )+/, '')
+    .replace(/ (?:por favor|porfa|gracias)$/, '');
+  return [
+    /^(?:de donde|de que (?:comuna|sector|parte|ciudad)) (?:son(?: ustedes)?|es (?:la tienda|el campo|diez rios))$/,
+    /^(?:en )?donde (?:esta[ns]?|quedan?|se (?:ubican?|encuentran?))(?: (?:ubicad[oa]s?|ustedes|la tienda|el local|el campo|la granja|diez rios))*$/,
+    /^(?:en )?que (?:comuna|sector|parte|ciudad) (?:estan|quedan|se ubican)(?: ustedes)?$/,
+    /^(?:(?:me (?:pueden?|podrian?) (?:dar|mandar|enviar|decir)|cual es) )?(?:su|la) (?:direccion|ubicacion)(?: (?:de la tienda|del local|del campo|de diez rios))?$/,
+    /^(?:direccion|ubicacion)(?: (?:de la tienda|del local|del campo|de diez rios))?$/,
+  ].some(pattern => pattern.test(question));
+}
+
 function requestedDeliveryDay(message, now = new Date()) {
   const text = folded(message);
   let date = null;
@@ -526,10 +542,14 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
     : null;
 
   let currentState = conversation.pipeline_state || 'exploring';
+  if (previousXlContext.enabled && asksStoreLocation(userMessage)) {
+    L.step('store_location', 'ubicación de Diez Ríos');
+    return { response: 'Estamos en Altovalsol, La Serena.', agentType: 'sales', newState: currentState };
+  }
   const originQuestion = folded(userMessage).trim();
   if (previousXlContext.enabled &&
       /^(?:[¿¡!.,\s]*(?:hola|consulta)[¿¡!.,\s]+)?[¿\s]*(?:(?:los|estos) huevos (?:son |vienen )?de |(?:son |tienen )?(?:huevos de )?)(?:gallinas? libres?|gallinas? de libre pastoreo)[?!.\s]*$/u.test(originQuestion)) {
-    return { response: 'Sí, nuestros huevos son de gallinas libres que criamos en nuestro campo en Altovalsol.', agentType: 'sales', newState: currentState };
+    return { response: 'Sí, nuestros huevos son de gallinas libres que criamos en nuestro campo en Altovalsol, La Serena.', agentType: 'sales', newState: currentState };
   }
   const eggWeightReply = previousXlContext.enabled && postSaleResolution.eggWeightReply(userMessage, history);
   if (eggWeightReply) {
@@ -688,7 +708,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
     : [];
   const holidayBoxOfferIds = new Set(sentCampaignOffers.filter(holidayWhatsappOffer.isBoxOffer).map(offer => String(offer.id)));
   const eggOriginGuidance = previousXlContext.enabled
-    && 'Dato confirmado de Diez Ríos: nuestros huevos son de gallinas libres que criamos en un campo en Altovalsol. Si preguntan por su origen o si las gallinas son libres, responde con ese dato.';
+    && 'Diez Ríos está en Altovalsol, La Serena. Responde con esa ubicación si preguntan dónde estamos o de dónde somos, aunque también consulten por precios o despacho. La ubicación del campo y la cobertura de despacho son datos distintos. Nuestros huevos son de gallinas libres criadas en ese campo.';
   const promotionSection = [promotions.promptSection(promotionContext),
     holidayBoxOfferIds.size && `Las cajas elegibles tienen ${holidayWhatsappOffer.BOX_DISCOUNT_PCT}% navideño hasta el 1 de enero inclusive. Usa los precios que calcula el pedido.`,
     holidayPrices.length && [
