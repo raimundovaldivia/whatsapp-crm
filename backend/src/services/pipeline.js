@@ -3248,7 +3248,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   // the existing update path and never creates another order.
   const existingOrder = await db.getActiveOrderForBot(conversationId);
   if (autoConfirmReview && (existingOrder || !orderDraft._reviewed_order || orderDraft.editing_order_id
-      || orderDraft.additional_order_for_id || !reviewDeliveryDate || reviewDeliveryDate < todayISOChile(orderNow)
+      || orderDraft.additional_order_for_id || (orderDraft.delivery_date && (!reviewDeliveryDate || reviewDeliveryDate < todayISOChile(orderNow)))
       || String(checkout.pendingReview(history)?.id) !== String(autoConfirmReview.messageId))) {
     return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
   }
@@ -3724,7 +3724,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const ready = ordersAgent.hasRequiredData(updatedDraft);
   const acceptedReview = checkout.matchesReview(orderDraft, updatedDraft, priced, history);
   if (autoConfirmReview && (productIssue || !ready || !acceptedReview
-      || updatedDraft.pending_same_day_review || !toISODate(updatedDraft.delivery_date))) {
+      || updatedDraft.pending_same_day_review)) {
     return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
   }
   if (productIssue) {
