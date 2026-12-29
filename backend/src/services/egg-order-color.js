@@ -250,4 +250,16 @@ function availableColor(item, format) {
     || normalize(format.options[color].title) === normalize(itemName(item)));
 }
 
-module.exports = { chooseColors, splitJoinedColor, isColorOnlyReply, recentTrayQuote, trayAvailability };
+function trayColorPriceOptions(message, products, draft) {
+  const text = normalize(message).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim();
+  const generic = /^(?:y )?(?:cambia (?:el )?(?:precio|valor)|(?:el )?(?:precio|valor) cambia|cuestan? (?:lo )?mismo|(?:es|son) (?:el )?mismo (?:precio|valor))(?: (?:segun|por|dependiendo de) (?:el )?color)?$/u.test(text);
+  const byColor = /\b(?:precio|valor|cuestan?)\b.*\b(?:(?:segun|por) (?:el )?color|dependiendo de(?:l)? color)\b/u.test(text)
+    && !/\b(?:cajas?|agrega\w*|cambia(?:la|lo)|quiero|necesito)\b/u.test(text);
+  if (!generic && !byColor || !draft?._egg_color_pending && !byColor) return [];
+  const formats = variants(products);
+  const key = draft._egg_color_pending || (draft.items?.length === 1 && itemFormat(draft.items[0], formats));
+  const format = formats.get(key);
+  return format ? Object.values(format.options) : [];
+}
+
+module.exports = { chooseColors, splitJoinedColor, isColorOnlyReply, recentTrayQuote, trayAvailability, trayColorPriceOptions };

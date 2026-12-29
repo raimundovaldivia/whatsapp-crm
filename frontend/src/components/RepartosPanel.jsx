@@ -696,7 +696,7 @@ function NuevoReparto({ colors }) {
     }
   }
 
-  async function handleSend() {
+  async function handleSend(notifyDriver) {
     setSending(true);
     setError(null);
     const sentVehicles = [];
@@ -725,6 +725,7 @@ function NuevoReparto({ colors }) {
           driverPhone:    drv?.whatsapp_phone || null,
           driverUserId:   drvId,
           send:           true,
+          notifyDriver,
         }, { timeout: 60000 });
         if (Array.isArray(data?.skipped)) skippedAll = skippedAll.concat(data.skipped);
         sentCount++;
@@ -1314,7 +1315,11 @@ function NuevoReparto({ colors }) {
                 style={{ padding: '14px 18px', borderRadius: '10px', border: `1px solid ${colors.border}`, background: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '14px', fontWeight: 600 }}>
                 Volver
               </button>
-              <button onClick={handleSend} disabled={sending} style={{ ...s.btn, flex: 1, gap: '8px', fontSize: '15px', padding: '14px' }}>
+              <button onClick={() => handleSend(false)} disabled={sending}
+                style={{ padding: '14px 18px', borderRadius: '10px', border: `1px solid ${colors.border}`, background: 'none', color: colors.textSecondary, cursor: 'pointer', fontSize: '14px', fontWeight: 600 }}>
+                Asignar sin notificar
+              </button>
+              <button onClick={() => handleSend(true)} disabled={sending} style={{ ...s.btn, flex: 1, gap: '8px', fontSize: '15px', padding: '14px' }}>
                 <Send size={16} />
                 {sending ? 'Enviando...' : optRoutes.length > 1 ? `Enviar ${optRoutes.length} rutas` : 'Enviar al repartidor'}
               </button>

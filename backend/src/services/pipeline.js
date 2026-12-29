@@ -1601,6 +1601,32 @@ REGLAS ABSOLUTAS:
 
   if (previousXlContext.enabled && !options.autoConfirmReview && !triggeredKeyword) {
     const eggOrderColor = require('./egg-order-color');
+    const colorOptions = eggOrderColor.trayColorPriceOptions(userMessage, products, orderDraft);
+    if (colorOptions.length) {
+      const promoApplies = promotions.appliesToDelivery(promotionContext, orderDraft?.delivery_date);
+      const colorPrices = colorOptions.map(product => {
+        const quote = pricing.priceItems([{ product_name: product.title, product_id: product.id, quantity: 1 }], products, {
+          specialPrices: promoApplies ? specialPrices : baseSpecialPrices,
+          customerPricing: orderCtx.xlContext,
+          campaignDiscounts: promoApplies ? promotionContext.campaignDiscounts : [],
+          categoryDiscounts: promoApplies ? promotionContext.categoryDiscounts : [],
+          secondUnitDiscounts: promoApplies ? promotionContext.secondUnitDiscounts : [],
+          discountPct: promoApplies ? promotionContext.discountPct : 0,
+          maxDiscountPct: promoApplies && promotionContext.discountPct ? 100 : undefined,
+        });
+        return { title: product.title, price: quote.items[0]?.matched ? quote.total : 0 };
+      }).filter(({ price }) => price > 0);
+      if (colorPrices.length) {
+        const varies = new Set(colorPrices.map(({ price }) => price)).size > 1;
+        const intro = colorPrices.length === 1 ? 'Este es el color disponible y su precio:'
+          : varies ? 'Sí, el precio cambia según el color:' : 'No, los colores disponibles tienen el mismo precio:';
+        return {
+          response: [intro, ...colorPrices.map(({ title, price }) => `• ${title}: ${pricing.fmt(price)}`),
+            ...(colorPrices.length > 1 ? ['¿Qué color prefieres?'] : [])].join('\n'),
+          agentType: 'sales', newState: currentState,
+        };
+      }
+    }
     const quotedTray = eggOrderColor.recentTrayQuote(history, products, userMessage, nowCl);
     const availability = eggOrderColor.trayAvailability(userMessage, products, orderDraft?.items?.length ? orderDraft : quotedTray);
     if (availability) {

@@ -2629,7 +2629,7 @@ async function resolveDriver(pool, orgId, { driverUserId, driverName, driverPhon
 // ─── ADMIN: Crear ruta ───────────────────────────────────────────────────────
 
 router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
-  const { name, orders, optimizedRoute, totalDistance, totalDuration, mapsUrl, driverName, driverPhone, driverUserId, send, cashCollectionIds = [] } = req.body;
+  const { name, orders, optimizedRoute, totalDistance, totalDuration, mapsUrl, driverName, driverPhone, driverUserId, send, notifyDriver = true, cashCollectionIds = [] } = req.body;
   if (!Array.isArray(orders) || !Array.isArray(cashCollectionIds) || (!orders.length && !cashCollectionIds.length)
       || cashCollectionIds.some(id => typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
       || new Set(cashCollectionIds).size !== cashCollectionIds.length)
@@ -2687,7 +2687,7 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
     await client.query('COMMIT');
 
     if (skipped.length) console.log(`[Delivery/routes POST] ⏭️ ${skipped.length} pedido(s) ya entregados omitidos al enviar`);
-    if (send) notifyAssignedDriver(req.orgId, route, cashCollectionIds.length
+    if (send && notifyDriver !== false) notifyAssignedDriver(req.orgId, route, cashCollectionIds.length
       ? `${routeName} · ${finalOrders.length} entregas y ${cashCollectionIds.length} cobros` : null);
     res.json({ success: true, route, skipped, visitCount: groupDeliveryOrders(finalOrders).length });
   } catch (err) {
