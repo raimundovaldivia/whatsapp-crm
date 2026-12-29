@@ -3724,7 +3724,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const ready = ordersAgent.hasRequiredData(updatedDraft);
   const acceptedReview = checkout.matchesReview(orderDraft, updatedDraft, priced, history);
   if (autoConfirmReview && (productIssue || !ready || !acceptedReview
-      || updatedDraft.pending_same_day_review || !toISODate(updatedDraft.delivery_date))) {
+      || updatedDraft.pending_same_day_review)) {
     return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
   }
   if (productIssue) {
