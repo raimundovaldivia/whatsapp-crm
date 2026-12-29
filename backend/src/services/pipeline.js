@@ -1617,7 +1617,7 @@ REGLAS ABSOLUTAS:
         : `Por ahora no tengo una bandeja ${grade} disponible en esa presentación.`;
       return { response, agentType: 'sales', newState: currentState };
     }
-    const acceptsTray = orderInputPolicy.isBareAffirmative(userMessage)
+    const acceptsTray = orderInputPolicy.isBareAffirmative(userMessage.replace(/\bporfavor\b/giu, 'por favor'))
       || /^(?:si[,!\s]+)?(?:porfi|porfa|por favor)[!.\s]*$/u.test(folded(userMessage).trim());
     if (quotedTray && acceptsTray && !activeOrder && !orderDraft?.items?.length) {
       return handleOrderCollection(orgId, conversationId, conversation, userMessage, history,

@@ -214,11 +214,12 @@ function recentTrayQuote(history, products, message, now) {
   if (!questions.some(question => /\b(?:te la pido|te la preparo|te la reservo|te la anoto|a cual de tus direcciones)\b/u.test(question))
       || !/\$\s*\d/u.test(details) || /\b(?:cajas?|pack|combo)\b/u.test(details)) return null;
   const grades = new Set(details.match(/\b(?:jumbo|xl|l|m|s)\b/g));
-  const units = new Set(details.match(/\b(?:20|30)\s+(?:huevos?|unidades?)\b/g)?.map(match => match.split(/\s+/u)[0]));
+  const units = new Set([...details.matchAll(/\bbandejas? de (20|30)\b|\b(20|30)\s+(?:huevos?|unidades?)\b/gu)]
+    .map(([, afterTray, beforeEggs]) => afterTray || beforeEggs));
   const selected = requestedColors(details);
   if (grades.size !== 1 || units.size !== 1 || selected.length !== 1) return null;
-  const quantityMatch = details.match(/\b(una|un|dos|tres|[1-9]\d*)\s+bandejas?\b/u);
-  if (!quantityMatch && (!/\bla bandeja\b/u.test(details) || /\bbandejas\b/u.test(details))) return null;
+  const quantityMatch = details.split(/\.\s+(?:y\s+)?con\s+/u)[0].match(/\b(una|un|dos|tres|[1-9]\d*)\s+bandejas?\b/u);
+  if (!quantityMatch && (!/\b(?:la bandeja|bandeja de (?:20|30))\b/u.test(details) || /\bbandejas\b/u.test(details))) return null;
   const quantity = quantityMatch ? ({ un: 1, una: 1, dos: 2, tres: 3 }[quantityMatch[1]] ?? Number(quantityMatch[1])) : 1;
   const key = [...grades][0].toUpperCase() + '-' + [...units][0];
   const product = formats.get(key)?.options[selected[0]];
