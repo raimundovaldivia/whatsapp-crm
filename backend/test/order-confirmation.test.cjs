@@ -358,7 +358,7 @@ function fixture(options = {}) {
   const calls = { orders: [], states: [], claims: 0, extractions: 0, optOuts: [] };
   let current = options.draft || draft();
   const db = {
-    getConversationById: async () => ({ id: 91, organization_id: 7, whatsapp_channel_id: options.whatsappChannelId ?? (options.boxAd ? 4 : null), phone_number: options.channel ? null : '56911111111', source_channel: options.channel || 'whatsapp', pipeline_state: options.state || 'collecting_order', agent_mode: 'ai', order_draft: JSON.stringify(current) }),
+    getConversationById: async () => ({ id: 91, organization_id: 7, whatsapp_channel_id: options.whatsappChannelId ?? (options.boxAd ? 4 : null), phone_number: options.channel ? null : '56911111111', source_channel: options.channel || 'whatsapp', pipeline_state: (options.trackState && calls.states.at(-1)?.[1]) || options.state || 'collecting_order', agent_mode: 'ai', order_draft: JSON.stringify(current) }),
     getLatestWhatsappAttribution: async () => options.boxAd,
     getWhatsappChannel: async () => ({ phone_number: '56942876413' }),
     getLastMessages: async () => options.history || [{ direction: 'outbound', content: '📦 1x Huevos XL cafés · Bandeja de 30 — $12.990\n💰 Total: $12.990\n¿Todo correcto?' }],
@@ -1237,4 +1237,61 @@ test('WhatsApp conserva el menú de dos Jumbo al corregir a mixtas y reconoce Co
   assert.equal(calls.claims, 1);
   assert.equal(calls.orders.length, 0);
   assert.equal(calls.extractions, 0);
+});
+
+test('reproduce una compra por WhatsApp desde la oferta hasta la anulación, sin WhatsApp', async () => {
+  const now = '2026-12-29T21:02:00Z';
+  const history = [];
+  const record = (direction, content) => history.push({ direction, content, created_at: now });
+  const f = fixture({ history, state: 'exploring', trackState: true, webPricing: true, draft: {},
+    settings: { payment_info: 'Cuenta de prueba' },
+    products: [
+      { id: 21, sku: 'DR-EGG-V2-XL-30-BLANCO', title: 'Huevos XL blancos · Bandeja de 30', price: 8792, stock: 20, active: true },
+      { id: 22, sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', price: 9592, stock: 20, active: true },
+    ],
+  });
+  // Historical opening and quote. Replay actual subsequent inbound messages
+  // with newly generated responses in place of the incorrect ones.
+  record('inbound', '¡Hola! Quiero más información.');
+  record('outbound', '🎄 Tenemos 20% en bandejas XL, L y M y 10% en cajas de huevos hasta el 1 de enero inclusive.\n¿Qué formato te gustaría llevar?');
+  record('inbound', 'Solamente por caja ??');
+  record('outbound', 'No, el 20% es solo en bandejas (XL, L y M). Las cajas de 120 y 180 tienen 10% navideño.\n\n¿Te cotizo alguna caja en particular?');
+  record('inbound', 'Caja no es mucho para mi solo bandeja 30 por eso consulto.');
+  record('outbound', 'Te entiendo, una bandeja de 30 es más manejable. Van con 20%:\n\nM cafés o mixtos: $7.192\nL blancos: $7.592\nXL blancos: $8.792\n\n¿Cuál te sirve?');
+  record('inbound', 'Los blancos XL$ 8.792 me imagino fresquito ???');
+  record('outbound', 'Sí, fresquitos y de gallinas libres de nuestro campo en Altovalsol 🐔. Esa es la bandeja de 30 XL blancos a $8.792, con despacho gratis en La Serena y Coquimbo.\n\n¿Te la pido?');
+  const turn = async message => {
+    record('inbound', message);
+    const result = await f.pipeline.processMessage(7, 91, message, null, { now });
+    record('outbound', result.response);
+    return result;
+  };
+  const accepted = await turn('Si por favor se paga al entregar o tranferencia');
+  assert.match(accepted.response, /XL blancos.*8\.792/);
+  assert.match(accepted.response, /efectivo al recibir o por transferencia/);
+  assert.equal(f.calls.states.at(-1)[2].items[0].quantity, 1);
+  const changed = await turn('Puede ser mixtas para probar');
+  assert.match(changed.response, /XL mixtos.*9\.592/);
+  await turn('Le puse mixta');
+  assert.equal(f.calls.states.at(-1)[2].items[0].product_id, '22');
+  assert.equal(f.calls.states.at(-1)[2].items[0].quantity, 1);
+  const cancelled = await turn('No se preocupe déjemelo nulo.');
+  assert.equal(cancelled.newState, 'exploring');
+  assert.equal(Object.keys(f.calls.states.at(-1)[2]).length, 0);
+  assert.equal(f.calls.orders.length, 0);
+  assert.equal(f.calls.claims, 0);
+});
+
+test('el OK al resumen con una consulta de pago registra una sola orden y responde ambas cosas', async () => {
+  const history = [];
+  const f = fixture({ history, settings: { payment_info: 'Cuenta de prueba' } });
+  const review = await f.pipeline.processMessage(7, 91, 'Estos son mis datos');
+  history.push({ direction: 'outbound', content: review.response });
+  const message = 'Sí, por favor, ¿se paga al recibir o por transferencia?';
+  history.push({ direction: 'inbound', content: message });
+  const result = await f.pipeline.processMessage(7, 91, message);
+  assert.match(result.response, /Pedido confirmado/);
+  assert.match(result.response, /efectivo al recibir o por transferencia/);
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.extractions, 1);
 });

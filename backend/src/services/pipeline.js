@@ -1643,7 +1643,8 @@ REGLAS ABSOLUTAS:
         : `Por ahora no tengo una bandeja ${grade} disponible en esa presentación.`;
       return { response, agentType: 'sales', newState: currentState };
     }
-    const acceptsTray = orderInputPolicy.isBareAffirmative(userMessage.replace(/\bporfavor\b/giu, 'por favor'))
+    const acceptsTray = orderInputPolicy.checkoutPaymentOptions(userMessage)?.accepts
+      || orderInputPolicy.isBareAffirmative(userMessage.replace(/\bporfavor\b/giu, 'por favor'))
       || /^(?:si[,!\s]+)?(?:porfi|porfa|por favor)[!.\s]*$/u.test(folded(userMessage).trim());
     if (quotedTray && acceptsTray && !activeOrder && !orderDraft?.items?.length) {
       return handleOrderCollection(orgId, conversationId, conversation, userMessage, history,
@@ -3241,6 +3242,10 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   if (orderInputPolicy.isRepeatedSummaryComplaint(userMessage)) return handoffCheckout();
   const asksPrice = orderDraft.items.length > 0 && orderInputPolicy.isCheckoutPriceQuestion(userMessage);
   const cheeseQuestion = orderDraft.items.length && orderInputPolicy.checkoutCheeseQuestion(userMessage);
+  const paymentOptions = orderDraft.items.length && orderInputPolicy.checkoutPaymentOptions(userMessage);
+  const paymentAnswer = paymentOptions && (orderCtx.hasTransferInstructions
+    ? 'Puedes pagar en efectivo al recibir o por transferencia.'
+    : 'Puedes pagar en efectivo al recibir. La opción de transferencia está pendiente de verificar.');
   const cheeseAnswer = cheeseQuestion && checkout.cheeseAvailability(products, cheeseQuestion);
   const legacyPickup = !orderDraft.fulfillment_mode && orderInputPolicy.isPickupRequest(orderDraft.notes);
   if (orderInputPolicy.requestsDispatchInstead(userMessage) && (legacyPickup || orderDraft.fulfillment_mode === 'pickup')) {
@@ -3321,7 +3326,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   let extractedDraft;
   if (hasContactPhoneUpdate) {
     extractedDraft = { ...orderDraft, customer_phone: contactPhone };
-  } else if (preservesReviewedDraft || correctsEggColor || asksPrice || orderCtx.comboDeliveryPreference || orderCtx.acceptedTrayQuote) {
+  } else if (preservesReviewedDraft || correctsEggColor || paymentOptions || asksPrice || orderCtx.comboDeliveryPreference || orderCtx.acceptedTrayQuote) {
     extractedDraft = JSON.parse(JSON.stringify(orderDraft));
   } else {
     extractedDraft = await ordersAgent.extractOrderData(extractHistory, orderDraft,
@@ -3647,6 +3652,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   }
   // Validar el catálogo vigente antes de pedir o aceptar una confirmación.
   const productIssue = checkout.catalogIssue(priced, products);
+  const allMatched = priced.items.length > 0 && priced.items.every(it => it.matched);
   const ready = ordersAgent.hasRequiredData(updatedDraft);
   const acceptedReview = checkout.matchesReview(orderDraft, updatedDraft, priced, history);
   if (autoConfirmReview && (productIssue || !ready || !acceptedReview
@@ -3715,6 +3721,17 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       : `PROMOCIÓN APLICADA: ${promotionContext.templateName}. Usa estos importes y no el precio normal. Conserva TODOS los productos promocionados que pidió el cliente; no elimines ninguno por una marca de stock del catálogo.\n`)
     : '';
   const pricingText   = promoPricing + pricing.pricingContext(priced);
+  const changesEggColor = correctsEggColor && updatedDraft.items.some((item, index) =>
+    String(item.product_id) !== String(orderDraft.items[index]?.product_id));
+  if (!ready && allMatched && (paymentAnswer || changesEggColor)) {
+    const missing = ordersAgent.missingFields(updatedDraft);
+    return {
+      response: [updatedDraft.city ? pricing.summaryBlock(priced) : pricing.itemLines(priced.items), paymentAnswer,
+        missing.length ? `Para completar el pedido me falta ${joinNatural(missing)}. ¿Me lo puedes indicar?` : '¿Está todo correcto?']
+        .filter(Boolean).join('\n\n'),
+      agentType: 'orders', newState: 'collecting_order',
+    };
+  }
   if (asksPrice && (acceptedReview || !ready)) {
     const nextStep = acceptedReview ? '¿Confirmas el pedido del resumen anterior?' : '';
     return { response: [checkout.priceReply(priced, products), nextStep].filter(Boolean).join('\n\n'),
@@ -3729,8 +3746,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   }
   if (ready && !(acceptedReview && ordersAgent.isOrderConfirmed('', userMessage, updatedDraft))) {
     if (acceptedReview) {
-      if (cheeseAnswer) {
-        return { response: cheeseAnswer + '\n\n' + checkout.QUESTION_REVIEW_SUFFIX,
+      if (paymentAnswer || cheeseAnswer) {
+        return { response: (paymentAnswer || cheeseAnswer) + '\n\n' + checkout.QUESTION_REVIEW_SUFFIX,
           agentType: 'orders', newState: 'collecting_order' };
       }
       const lastOutbound = [...history].reverse().find(m => m.direction === 'outbound');
@@ -3747,9 +3764,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     }
     updatedDraft._reviewed_order = checkout.signature(updatedDraft, priced);
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
-    const autoConfirm = !asksPrice && orderCtx.autoConfirmEnabled
+    const autoConfirm = !asksPrice && !changesEggColor && orderCtx.autoConfirmEnabled
       && checkout.canOfferAutoConfirmation(updatedDraft, userMessage, history, orderNow);
-    const review = checkout.reviewReply(updatedDraft, priced, autoConfirm);
+    const review = [paymentAnswer, checkout.reviewReply(updatedDraft, priced, autoConfirm)].filter(Boolean).join('\n\n');
     const response = asksPrice ? `${checkout.priceReply(priced, products, { includeSummary: false })}\n\n${review}` : review;
     return { response, agentType: 'orders', newState: 'collecting_order',
       ...(autoConfirm ? { promptVersion: checkout.AUTO_CONFIRM_REVIEW } : {}) };
@@ -3783,7 +3800,6 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   // modelo anuncia un cierre sin confirmación, se muestra un resumen pendiente.
   const claimed = ordersAgent.claimsRegistered(agentResponse);
   const confirmed = ordersAgent.isOrderConfirmed(agentResponse, userMessage, updatedDraft);
-  const allMatched = priced.items.length > 0 && priced.items.every(it => it.matched);
 
   if (confirmed && acceptedReview && ready && allMatched) {
     if (await db.getSetting(orgId, 'ai_enabled_global') === 'false') return { response: null, skipped: true, reason: 'AI_DISABLED' };
@@ -3928,7 +3944,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           ? `✅ ¡Pedido confirmado! ${crmOrderLabel(order.id)}\n\n${summary}\n${who}\n\nComo comenzaste antes del cierre, estoy confirmando con el equipo si alcanza a salir hoy. Te respondemos por aquí; no necesitas volver a enviar los datos 😊`
           : `✅ ¡Pedido confirmado! ${crmOrderLabel(order.id)}\n\n${summary}\n${who}\n\n${updatedDraft.delivery_requested_today ? 'Mantuvimos tu solicitud de despacho para hoy. ' : ''}El pago es al momento del despacho. ¡Te avisamos cuando esté en camino! 🚀`;
         return {
-          response: cheeseAnswer ? successMsg + '\n\n' + cheeseAnswer : successMsg, agentType: 'orders', newState: 'confirmed', orderCreated: { orderId: order.id },
+          response: [successMsg, paymentAnswer || cheeseAnswer].filter(Boolean).join('\n\n'), agentType: 'orders', newState: 'confirmed', orderCreated: { orderId: order.id },
           ...(updatedDraft.pending_same_day_review ? {
             switchToHuman: true,
             escalationReason: `Pedido #${order.id} iniciado antes del cierre y completado después de la hora límite; confirmar si alcanza despacho hoy`,
@@ -3961,7 +3977,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
         ? `✅ ¡Pedido creado!\n\n${summary}\n👤 ${updatedDraft.customer_name}\n\n💳 Completa tu pago aquí:\n${result.invoiceUrl}\n\nComo comenzaste antes del cierre, estoy confirmando con el equipo si alcanza a salir hoy. Te respondemos por aquí 😊`
         : `✅ ¡Pedido creado!\n\n${summary}\n👤 ${updatedDraft.customer_name}\n\n💳 Completa tu pago aquí:\n${result.invoiceUrl}\n\n${updatedDraft.delivery_requested_today ? 'Mantuvimos tu solicitud de despacho para hoy. ' : ''}¡Te avisamos cuando esté en camino! 🚀`;
       return {
-        response: cheeseAnswer ? successMsg + '\n\n' + cheeseAnswer : successMsg, agentType: 'orders', newState: 'awaiting_payment', orderCreated: result,
+        response: [successMsg, paymentAnswer || cheeseAnswer].filter(Boolean).join('\n\n'), agentType: 'orders', newState: 'awaiting_payment', orderCreated: result,
         ...(updatedDraft.pending_same_day_review ? {
           switchToHuman: true,
           escalationReason: 'Pedido Shopify iniciado antes del cierre y completado después de la hora límite; confirmar si alcanza despacho hoy',

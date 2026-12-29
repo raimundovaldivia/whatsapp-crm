@@ -94,7 +94,7 @@ function checkoutCheeseQuestion(value = '') {
 
 function isReviewedAffirmative(value = '', draft = {}) {
   if (isBareAffirmative(value)) return true;
-  if (orderApproval.test(normalize(value)) || checkoutCheeseQuestion(value)?.confirms) return true;
+  if (orderApproval.test(normalize(value)) || checkoutCheeseQuestion(value)?.confirms || checkoutPaymentOptions(value)?.accepts) return true;
   const text = normalize(value);
   if (/^(?:(?:el|mi) )?pedido(?: realizado)? (?:esta bien|esta correcto|es correcto)(?:[,. ]+nada que cambiar)?(?:[,. ]+(?:muchas )?gracias)?[.!]*$/u.test(text)) return true;
   if (!draft._reviewed_order || String(value).length > 1000 || /[¿?]/u.test(value)) return false;
@@ -113,6 +113,16 @@ function isReviewedAffirmative(value = '', draft = {}) {
     return instructions.length > 0 && instructions.every(part => approved.has(part));
   }
   return false;
+}
+
+// Separate a complete payment question from a preceding approval.
+function checkoutPaymentOptions(value = '') {
+  const text = normalize(value).replace(/\btranferencia\b/gu, 'transferencia');
+  const match = text.match(/(?:^|[\s,.;])[¿\s]*(?:y\s+)?(?:(?:se|puedo|puede) pag(?:a|ar) (?:en efectivo )?(?:al (?:entregar|recibir|momento de la entrega)|contra entrega)(?: o (?:por |con )?transferencia)?|(?:como se paga|cuales son los medios de pago))[?!.]*$/u);
+  if (!match) return null;
+  const prefix = text.slice(0, match.index).trim().replace(/[,.;]+$/u, '');
+  const accepts = isBareAffirmative(prefix) || orderApproval.test(prefix);
+  return !prefix || accepts ? { accepts } : null;
 }
 
 // Solo consultas de pago completas: una corrección añadida debe ir al extractor.
@@ -212,6 +222,7 @@ module.exports = {
   checkoutCheeseQuestion,
   isApprovalFragment,
   isCheckoutPaymentQuestion,
+  checkoutPaymentOptions,
   isPickupRequest,
   requestsDispatchInstead,
   isCheckoutPriceQuestion,

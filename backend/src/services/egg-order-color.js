@@ -64,6 +64,8 @@ function colorReplyText(message) {
     .replace(/([*_~]+)([^*_~\r\n]+)\1/g, '$2')
     .replace(/[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]+/gu, ' ')
     .trim()
+    .replace(/^(?:puede ser|le puse)\s+(?=(?:mixt[oa]s?|cafes?|blanc[oa]s?)\b)/u, '')
+    .replace(/\s+para probar([.!]?)$/u, '$1')
     .replace(/^(?:perdon(?:a|ame|e)?|disculp(?:a|ame|e)|me equivoque|mejor(?!\s+si\b))\b[\s,:.]+/, '');
 }
 
