@@ -152,8 +152,9 @@ function canOfferAutoConfirmation(draft, message, history, now) {
   const texts = [...recent.map(m => m.content), message];
   for (const value of texts.reverse()) {
     const text = key(value);
-    if (!text || /[?¿]/u.test(text) || /\b(?:cotiz\w*|precio|cuanto|link|enlace|si (?:hay|llega|pueden)|no (?:lo |las? )?(?:quiero|mand(?:en|es)|envi(?:en|es)|confirm\w*)|cancel\w*|anul\w*|te aviso)\b/u.test(text)) return false;
-    if (/^(?:(?:si+|ok|ya|dale)[ ,.!]+)?(?:quiero|dame|deme|manda(?:me|nos)|envia(?:me|nos)|anota(?:me|nos)|me llevo|voy a llevar)\s+(?:(?:las?|los?)\s+)?(?:un[ao]?|dos|tres|cuatro|cinco|\d+)\b/u.test(text)) return true;
+    if (!text || /[?¿]/u.test(text) || /\b(?:cotiz\w*|precio|cuanto|link|enlace|pero|depende|si (?:hay|llega|pueden)|no (?:lo |las? )?(?:quiero|mand(?:en|es)|envi(?:en|es)|confirm\w*)|cancel\w*|anul\w*|te aviso)\b/u.test(text)) return false;
+    const quantity = text.match(/^(?:(?:si+|ok|ya|dale)[ ,.!]+)?(?:quiero|dame|deme|manda(?:me|nos)|envia(?:me|nos)|anota(?:me|nos)|me llevo|voy a llevar)\s+(?:(?:las?|los?)\s+)?(?:un[ao]?|dos|tres|cuatro|cinco|\d+)\b[ ,.!]*(.*)$/u);
+    if (quantity && /^(?:$|(?:bandejas?|cajas?|packs?|docenas?|huevos?|jumbo|xl|l|m|s|cafes?|blanc[oa]s?|mixt[oa]s?|por ?favor|porfa|gracias|para (?:hoy|manana)|mas adelante compro mas)\b)/u.test(quantity[1])) return true;
   }
   return false;
 }

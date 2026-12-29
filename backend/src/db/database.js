@@ -1346,17 +1346,19 @@ async function claimOrderCreation(conversationId, { orgId = null, additionalOrde
   // AI classification sends delivery coordination back into order collection.
   // An explicitly requested additional purchase may coexist with ONE known
   // active order; a newer order created by another turn still blocks it.
+  const params = [conversationId, orgId, additionalOrderId];
+  const reviewGuard = autoConfirmReview ? `
+    AND c.agent_mode = 'ai' AND NOT c.campaign_manual_hold AND c.order_draft = $5
+    AND EXISTS (
+      SELECT 1 FROM messages m WHERE m.id = $4 AND ${dueOrderReview.replace('$REVIEW_VERSION', '$6')}
+    )` : '';
+  if (autoConfirmReview) params.push(autoConfirmReview.messageId, autoConfirmReview.draft, autoConfirmReview.version);
   const { rowCount } = await pool.query(
     `UPDATE conversations c
      SET pipeline_state = 'done', updated_at = NOW()
      WHERE c.id = $1 AND ($2::integer IS NULL OR c.organization_id = $2)
        AND c.pipeline_state = 'collecting_order'
-       AND ($4::int IS NULL OR (
-         c.agent_mode = 'ai' AND NOT c.campaign_manual_hold AND c.order_draft = $5
-         AND EXISTS (
-           SELECT 1 FROM messages m WHERE m.id = $4 AND ${dueOrderReview.replace('$REVIEW_VERSION', '$6')}
-         )
-       ))
+       ${reviewGuard}
        AND NOT EXISTS (
          SELECT 1 FROM orders o
           WHERE o.organization_id = c.organization_id
@@ -1368,8 +1370,7 @@ async function claimOrderCreation(conversationId, { orgId = null, additionalOrde
                 AND (COALESCE(o.updated_at, o.created_at) > NOW() - INTERVAL '7 days'
                   OR o.delivery_date >= (NOW() AT TIME ZONE 'America/Santiago')::date)))
        )`,
-    [conversationId, orgId, additionalOrderId, autoConfirmReview?.messageId || null,
-      autoConfirmReview?.draft || null, autoConfirmReview?.version || null]
+    params
   );
   return rowCount > 0; // true = ganamos el lock, false = ya lo creó otro proceso
 }

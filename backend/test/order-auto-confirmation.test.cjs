@@ -13,6 +13,7 @@ test('la ventana requiere una compra expresa y se detiene con una consulta o una
   for (const content of [
     '¿Tienen 2 bandejas?', 'Quiero 2, no confirmes el pedido', 'Quiero 2, pero te aviso',
     'Me mandas el enlace de la tienda', 'Por ahora solo quiero cotizar',
+    'Quiero 2 días para pensarlo', 'Quiero 2 fotos',
   ]) {
     assert.equal(canOfferAutoConfirmation(draft, 'Calle Uno 123', [inbound(content)], now), false, content);
   }
