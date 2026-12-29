@@ -3,7 +3,12 @@
 // One organization-owned catalog configuration, shared by web and bot.
 const SETTING = 'catalog_quantity_prices';
 const BOX_DISCOUNT_PCT = 10;
-const HOLIDAY_OFFER = { percent: 20, boxPercent: BOX_DISCOUNT_PCT, endsAt: '2027-01-02T00:00:00-03:00' };
+const HOLIDAY_OFFER = {
+  percent: 20,
+  boxPercent: BOX_DISCOUNT_PCT,
+  startsAt: '2026-12-19T00:00:00-03:00',
+  endsAt: '2027-01-02T00:00:00-03:00',
+};
 function parseConfig(raw) {
   let config;
   try { config = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return {}; }
@@ -97,7 +102,7 @@ function withShipping(quote, rule) {
   return { ...quote, productsTotal, deliveryFee, total: productsTotal + deliveryFee };
 }
 function holidayOffer(isDiezRios, now = Date.now()) {
-  return isDiezRios && now < Date.parse(HOLIDAY_OFFER.endsAt) ? HOLIDAY_OFFER : null;
+  return isDiezRios && now >= Date.parse(HOLIDAY_OFFER.startsAt) && now < Date.parse(HOLIDAY_OFFER.endsAt) ? HOLIDAY_OFFER : null;
 }
 function isHolidayTray(item) {
   return isPurchasedEggTray(item)

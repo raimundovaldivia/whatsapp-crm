@@ -345,6 +345,7 @@ function fixture(options = {}) {
     './order-quote': require('../src/services/order-quote'),
     './promotion-context': require('../src/services/promotion-context'),
     './tray-menu-offer': require('../src/services/tray-menu-offer'),
+    './holiday-whatsapp-offer': { ...require('../src/services/holiday-whatsapp-offer'), enroll: async () => {} },
     './xl-welcome-pricing': options.webPricing
       ? { ...require('../src/services/xl-welcome-pricing'), context: async () => require('../src/services/xl-welcome-pricing').forStore({ enabled: true, overrides: options.overrides }) }
       : { context: async () => ({ enabled: false, eligible: false }), forStore: value => value, prompt: () => '', applyQuote: value => value },

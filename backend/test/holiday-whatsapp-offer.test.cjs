@@ -34,6 +34,7 @@ test('aplica Navidad en WhatsApp sin atribución y respeta el corte de Chile', (
   for (const change of [
     { conversation: { source_channel: 'instagram' } },
     { isDiezRios: false },
+    { now: new Date('2026-12-19T02:59:59.999Z') },
     { now: new Date('2027-01-02T03:00:00Z') },
   ]) assert.deepEqual(holiday.discountsFor({ ...context, ...change }), []);
   assert.equal(holiday.discountsFor({ ...context, now: new Date('2027-01-02T02:59:59.999Z') }).length, 2);
