@@ -34,6 +34,7 @@ const { customerPausedFollowUp, pausedSalesReply } = require('./outbound-policy'
 const { recordMarketingOptOut } = require('./marketing-opt-out');
 const outboundPolicy = require('./outbound-text-policy');
 const orderInputPolicy = require('./order-input-policy');
+const checkout = require('./order-checkout');
 const adFollowUp = require('./ad-follow-up-reply');
 const { requestsAdditionalOrder } = require('./order-creation-policy');
 const deliveryCoverage = require('./delivery-coverage');
@@ -233,11 +234,13 @@ async function processMessage(orgId, conversationId, userMessage, log = null, op
   if (await db.getSetting(orgId, 'ai_enabled_global') === 'false') {
     return { response: null, skipped: true, reason: 'AI_DISABLED' };
   }
-  try {
-    await require('./referrals').captureInboundReferral(orgId, conversationId, userMessage);
-  } catch (error) {
-    // La atribución nunca debe impedir que el cliente reciba atención.
-    console.warn('[Pipeline] No se pudo registrar el referido:', error.message);
+  if (!options.autoConfirmReview) {
+    try {
+      await require('./referrals').captureInboundReferral(orgId, conversationId, userMessage);
+    } catch (error) {
+      // La atribución nunca debe impedir que el cliente reciba atención.
+      console.warn('[Pipeline] No se pudo registrar el referido:', error.message);
+    }
   }
   const deliveryTiming = {};
   let result = await processMessageInternal(orgId, conversationId, userMessage, log, options, deliveryTiming);
@@ -323,7 +326,13 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   const L = log || noop;
   const conversation = await db.getConversationById(conversationId, orgId);
   if (!conversation) return { response: null, skipped: true, reason: 'CONVERSATION_NOT_FOUND' };
-  if (typeof customerFeedback.handleInboundFeedback === 'function') {
+  const autoConfirmReview = options.autoConfirmReview;
+  if (autoConfirmReview && (conversation.pipeline_state !== 'collecting_order'
+      || conversation.agent_mode !== 'ai' || conversation.campaign_manual_hold
+      || conversation.order_draft !== autoConfirmReview.draft)) {
+    return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
+  }
+  if (!autoConfirmReview && typeof customerFeedback.handleInboundFeedback === 'function') {
     const feedback = await customerFeedback.handleInboundFeedback(orgId, conversationId, userMessage).catch(error => {
       console.warn('[Pipeline] No se pudo registrar feedback:', error.message);
       return { skipped: true };
@@ -716,7 +725,8 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     campaignProductOffers: sentCampaignOffers,
     limitedCampaignOffers: sentOffers.filter(offer => offer.scope?.shipping?.max_units != null),
     products, specialPrices, baseSpecialPrices, sentCampaignCombos, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
-    newEggBoxes, promotionsEnabled, recoveryHistory: options.recoveryHistory,
+    newEggBoxes, promotionsEnabled, recoveryHistory: options.recoveryHistory, autoConfirmReview,
+    autoConfirmEnabled: previousXlContext.enabled && (conversation.source_channel || 'whatsapp') === 'whatsapp',
     xlContext: personalOffer ? { ...xlContext, enabled: false, eligible: false } : xlContext,
     shippingRule: await require('./quantity-pricing').loadShipping(db, orgId, previousXlContext.enabled),
     personalOffer, boxOffer, customerPrices, now: nowCl,
@@ -1060,7 +1070,10 @@ Reglas estrictas:
     };
   }
 
-  if (!activeOrder && !chargeOrder && !['scheduled', 'confirmed', 'awaiting_payment', 'opted_out'].includes(currentState)) {
+  const approvesPendingReview = currentState === 'collecting_order' && orderDraft?._reviewed_order
+    && orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft) && checkout.pendingReview(history);
+  if (!approvesPendingReview && !activeOrder && !chargeOrder
+      && !['scheduled', 'confirmed', 'awaiting_payment', 'opted_out'].includes(currentState)) {
     const paused = currentState === 'future_interest' || customerPausedFollowUp(history);
     const reply = pausedSalesReply(userMessage, paused);
     if (reply !== null) {
@@ -2205,7 +2218,12 @@ REGLAS ABSOLUTAS:
     };
   }
 
-  // ── Agente de escalación — corre en paralelo con la clasificación ──
+  if (approvesPendingReview && !activeOrder && !chargeOrder) {
+    return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto, orderCtx);
+  }
+  if (autoConfirmReview) return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
+
+  // ── Agente de escalación - corre en paralelo con la clasificación ──
   const effectiveState = isTemplateReply ? 'interested' : currentState;
   const [escalationResult, intentResult] = await Promise.all([
     orchestrator.checkEscalation(userMessage, history, effectiveState, orgId),
@@ -3104,11 +3122,18 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   let { products = [], specialPrices = {}, baseSpecialPrices = specialPrices, isLead = false, promotionContext = null, personalOffer = null } = orderCtx;
   const requestedOrderNow = orderCtx.now ? new Date(orderCtx.now) : null;
   const orderNow = requestedOrderNow && !Number.isNaN(requestedOrderNow.getTime()) ? requestedOrderNow : new Date();
+  const autoConfirmReview = orderCtx.autoConfirmReview;
   orderDraft = pricing.normalizeDraft(orderDraft || {});
+  const reviewDeliveryDate = toISODate(orderDraft.delivery_date);
   // A persisted active order outranks stale collection state. Only a customer
   // request for another order can authorize a separate purchase. Editing uses
   // the existing update path and never creates another order.
   const existingOrder = await db.getActiveOrderForBot(conversationId);
+  if (autoConfirmReview && (existingOrder || !orderDraft._reviewed_order || orderDraft.editing_order_id
+      || orderDraft.additional_order_for_id || !reviewDeliveryDate || reviewDeliveryDate < todayISOChile(orderNow)
+      || String(checkout.pendingReview(history)?.id) !== String(autoConfirmReview.messageId))) {
+    return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
+  }
   if (existingOrder && !orderDraft.editing_order_id) {
     if (requestsAdditionalOrder(userMessage)) {
       orderDraft.additional_order_for_id = existingOrder.id;
@@ -3124,7 +3149,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
 
   if (['facebook', 'instagram'].includes(conversation.source_channel)) orderDraft.requires_customer_phone = true;
   if (promotionContext) orderDraft.promotion = promotions.snapshot(promotionContext);
-  const persistedClosing = db.beginSalesClosing
+  const persistedClosing = !autoConfirmReview && db.beginSalesClosing
     ? await db.beginSalesClosing(orgId, conversationId).catch(() => null)
     : null;
   const closingConversation = { ...conversation, ...(persistedClosing || {}) };
@@ -3223,7 +3248,6 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       '. Incluye únicamente los productos que pidió el cliente. Conserva sus elecciones salvo que las cambie: ' +
       JSON.stringify((orderDraft.items || []).map(item => [item.product_name || item.name, item.quantity]))
     : '';
-  const checkout = require('./order-checkout');
   const eggOrderColor = require('./egg-order-color');
   const correctsEggColor = !comboSelection && !orderCtx.keywordSelection && orderDraft.items.length
     && eggOrderColor.isColorOnlyReply(userMessage);
@@ -3563,6 +3587,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   }
   // Validar el catálogo vigente antes de pedir o aceptar una confirmación.
   const productIssue = checkout.catalogIssue(priced, products);
+  const ready = ordersAgent.hasRequiredData(updatedDraft);
+  const acceptedReview = checkout.matchesReview(orderDraft, updatedDraft, priced, history);
+  if (autoConfirmReview && (productIssue || !ready || !acceptedReview
+      || updatedDraft.pending_same_day_review || !toISODate(updatedDraft.delivery_date))) {
+    return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
+  }
   if (productIssue) {
     delete updatedDraft._reviewed_order;
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
@@ -3585,7 +3615,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   updatedDraft.delivery_fee = priced.deliveryFee;
   updatedDraft.products_total = priced.productsTotal;
   if (priced.unmatched.length) console.log(`[Pipeline] 🛒 Ítems sin match en catálogo: ${priced.unmatched.join(' | ')}`);
-  await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+  if (!autoConfirmReview) await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
 
   // El pedido ya alcanza el mínimo, pero todavía falta elegir la variedad del
   // regalo. Detener la confirmación aquí evita que el agente cierre el pedido
@@ -3625,8 +3655,6 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       : `PROMOCIÓN APLICADA: ${promotionContext.templateName}. Usa estos importes y no el precio normal. Conserva TODOS los productos promocionados que pidió el cliente; no elimines ninguno por una marca de stock del catálogo.\n`)
     : '';
   const pricingText   = promoPricing + pricing.pricingContext(priced);
-  const ready = ordersAgent.hasRequiredData(updatedDraft);
-  const acceptedReview = checkout.matchesReview(orderDraft, updatedDraft, priced, history);
   if (asksPrice && (acceptedReview || !ready)) {
     const nextStep = acceptedReview ? '¿Confirmas el pedido del resumen anterior?' : '';
     return { response: [checkout.priceReply(priced, products), nextStep].filter(Boolean).join('\n\n'),
@@ -3652,9 +3680,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     }
     updatedDraft._reviewed_order = checkout.signature(updatedDraft, priced);
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
-    const review = checkout.reviewReply(updatedDraft, priced);
+    const autoConfirm = !asksPrice && orderCtx.autoConfirmEnabled
+      && checkout.canOfferAutoConfirmation(updatedDraft, userMessage, history, orderNow);
+    const review = checkout.reviewReply(updatedDraft, priced, autoConfirm);
     const response = asksPrice ? `${checkout.priceReply(priced, products, { includeSummary: false })}\n\n${review}` : review;
-    return { response, agentType: 'orders', newState: 'collecting_order' };
+    return { response, agentType: 'orders', newState: 'collecting_order',
+      ...(autoConfirm ? { promptVersion: checkout.AUTO_CONFIRM_REVIEW } : {}) };
   }
   if (campaignApplies && priced.items.length && !ready) {
     const missing = ordersAgent.missingFields(updatedDraft)[0];
@@ -3783,6 +3814,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     }
     const claimed = await db.claimOrderCreation(conversationId, {
       orgId, additionalOrderId: currentActiveOrder?.id || null,
+      ...(autoConfirmReview ? { autoConfirmReview } : {}),
     });
     if (!claimed) {
       console.warn(`[Pipeline] ⚠️  Pedido duplicado bloqueado para conv ${conversationId}`);
