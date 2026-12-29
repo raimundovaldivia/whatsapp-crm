@@ -1368,3 +1368,60 @@ for (const message of [
   assert.equal(result.switchToHuman, undefined);
   assert.equal(f.calls.orders.length, 0);
 });
+
+const mediumTrayProducts = [
+  { id: 61, sku: 'DR-EGG-V2-M-30-CAFE', title: 'Huevos M cafés · Bandeja de 30', price: 8990, stock: 10 },
+  { id: 62, sku: 'DR-EGG-V2-M-30-MIXTO', title: 'Huevos M mixtos · Bandeja de 30', price: 8990, stock: 10 },
+];
+const mediumTrayOffer = {
+  id: 1, status: 'sent', sent_at: '2026-12-29T21:38:00Z', expires_at: '2027-01-02T03:00:00Z',
+  scope: { discount_target: 'selected', discount_pct: 20, product_ids: ['61', '62'],
+    meta_adset_id: '120252587156480010', holiday_format: 'trays' },
+};
+const trayChatNow = '2026-12-29T22:38:00Z';
+
+for (const [size, color, sku, acceptance] of [
+  ['M', 'Mixtos', 62, 'Si'],
+  ['tamaño M', 'Cafés', 61, 'Sí, por favor'],
+  ['Calibre M.', 'Puede ser mixtas para probar', 62, 'Sip'],
+  ['Sí', 'Cafés', 61, 'Dale'],
+]) test(`elige color después de «${size}» y conserva la bandeja con «${acceptance}»`, async () => {
+  const history = [
+    { direction: 'inbound', content: '30huevos M', created_at: trayChatNow },
+    { direction: 'outbound', content: 'La bandeja de 30 huevos M cafés o mixtos está a $7.192 con el 20% de descuento. Y desde una bandeja el despacho es gratis en La Serena y Coquimbo.\n\n¿Cafés o mixtos?', created_at: trayChatNow },
+  ];
+  const f = fixture({ history, state: 'interested', draft: {}, trackState: true, webPricing: true,
+    products: mediumTrayProducts, campaignOffers: [mediumTrayOffer] });
+  const turn = async content => {
+    history.push({ direction: 'inbound', content, created_at: trayChatNow });
+    const result = await f.pipeline.processMessage(7, 91, content, null, { now: trayChatNow });
+    history.push({ direction: 'outbound', content: result.response, created_at: trayChatNow });
+    return result;
+  };
+  const clarification = await turn(size);
+  assert.match(clarification.response, /30 huevos tamaño M.*cafés o mixtos/i);
+  assert.equal(f.calls.states.length, 0);
+  const quote = await turn(color);
+  assert.match(quote.response, /7\.192.*¿Te lo pido\?/);
+  const checkout = await turn(acceptance);
+  assert.match(checkout.response, /7\.192/);
+  assert.match(checkout.response, /dirección/);
+  assert.doesNotMatch(checkout.response, /caja|¿Qué producto/i);
+  const [item] = f.calls.states.at(-1)[2].items;
+  assert.equal(Number(item.product_id), sku);
+  assert.equal(item.quantity, 1);
+  assert.equal(f.calls.orders.length, 0);
+});
+
+for (const question of ['¿Te lo pido?', '¿Te la preparo?', '¿Te lo reservo?']) {
+  test(`conserva la oferta original al aceptar «${question}»`, async () => {
+    const history = [{ direction: 'outbound', content: `Huevos M mixtos, bandeja de 30 a $7.192. ${question}`, created_at: trayChatNow }];
+    const f = fixture({ history, state: 'interested', draft: {}, webPricing: true,
+      products: mediumTrayProducts, campaignOffers: [mediumTrayOffer] });
+    const result = await f.pipeline.processMessage(7, 91, 'Si', null, { now: trayChatNow });
+    assert.match(result.response, /M mixtos.*7\.192/);
+    assert.match(result.response, /dirección/);
+    assert.doesNotMatch(result.response, /caja|¿Qué producto/i);
+    assert.equal(f.calls.orders.length, 0);
+  });
+}

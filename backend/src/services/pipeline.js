@@ -1646,6 +1646,25 @@ REGLAS ABSOLUTAS:
     const acceptsTray = orderInputPolicy.checkoutPaymentOptions(userMessage)?.accepts
       || orderInputPolicy.isBareAffirmative(userMessage.replace(/\bporfavor\b/giu, 'por favor'))
       || /^(?:si[,!\s]+)?(?:porfi|porfa|por favor)[!.\s]*$/u.test(folded(userMessage).trim());
+    if (!activeOrder && !orderDraft?.items?.length) {
+      const pendingColor = eggOrderColor.pendingTrayColor(history, products, userMessage, nowCl, acceptsTray);
+      if (pendingColor?.response) return { response: pendingColor.response, agentType: 'sales', newState: currentState };
+      if (pendingColor?.product) {
+        const product = pendingColor.product;
+        const promoApplies = promotions.appliesToDelivery(promotionContext, orderDraft?.delivery_date);
+        const quote = pricing.priceItems([{ product_id: product.id, product_name: product.title, quantity: 1 }], products, {
+          specialPrices: promoApplies ? specialPrices : baseSpecialPrices,
+          customerPricing: orderCtx.xlContext,
+          campaignDiscounts: promoApplies ? promotionContext.campaignDiscounts : [],
+          categoryDiscounts: promoApplies ? promotionContext.categoryDiscounts : [],
+          discountPct: promoApplies ? promotionContext.discountPct : 0,
+          maxDiscountPct: promoApplies && promotionContext.discountPct ? 100 : undefined,
+        });
+        if (quote.items[0]?.matched && quote.total > 0) {
+          return { response: `${product.title} a ${pricing.fmt(quote.total)}. ¿Te lo pido?`, agentType: 'sales', newState: currentState };
+        }
+      }
+    }
     if (quotedTray && acceptsTray && !activeOrder && !orderDraft?.items?.length) {
       return handleOrderCollection(orgId, conversationId, conversation, userMessage, history,
         { ...orderDraft, ...quotedTray }, productosTexto, { ...orderCtx, acceptedTrayQuote: true });
@@ -3745,7 +3764,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const pricingText   = promoPricing + pricing.pricingContext(priced);
   const changesEggColor = correctsEggColor && updatedDraft.items.some((item, index) =>
     String(item.product_id) !== String(orderDraft.items[index]?.product_id));
-  if (!ready && allMatched && (paymentAnswer || changesEggColor)) {
+  if (!ready && allMatched && (paymentAnswer || changesEggColor || orderCtx.acceptedTrayQuote)) {
     const missing = ordersAgent.missingFields(updatedDraft);
     return {
       response: [updatedDraft.city ? pricing.summaryBlock(priced) : pricing.itemLines(priced.items), paymentAnswer,

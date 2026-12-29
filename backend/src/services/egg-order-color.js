@@ -204,16 +204,22 @@ function chooseColors({ products, previous, draft, message, affirmative, history
   return null;
 }
 
-function recentTrayQuote(history, products, message, now) {
+function recentTrayOffer(history, message, now) {
   const turns = history.slice(-8);
   if (turns.at(-1)?.direction === 'inbound' && turns.at(-1).content === message) turns.pop();
   const offer = turns.at(-1);
   if (offer?.direction !== 'outbound' || !offer.created_at
       || !(new Date(now) - new Date(offer.created_at) >= 0 && new Date(now) - new Date(offer.created_at) <= 2 * 60 * 60 * 1000)) return null;
-  const text = normalize(offer.content).replace(/[*_]/g, '');
+  return offer.content;
+}
+
+function recentTrayQuote(history, products, message, now) {
+  const content = recentTrayOffer(history, message, now);
+  if (!content) return null;
+  const text = normalize(content).replace(/[*_]/g, '');
   const formats = variants(products);
   const [details, ...questions] = text.split(/\n\s*\n|¿/u);
-  if (!questions.some(question => /\b(?:te la pido|te la preparo|te la reservo|te la anoto|a cual de tus direcciones)\b/u.test(question))
+  if (!questions.some(question => /\b(?:te (?:la|lo) (?:pido|preparo|reservo|anoto)|a cual de tus direcciones)\b/u.test(question))
       || !/\$\s*\d/u.test(details) || /\b(?:cajas?|pack|combo)\b/u.test(details)) return null;
   const grades = new Set(details.match(/\b(?:jumbo|xl|l|m|s)\b/g));
   const units = new Set([...details.matchAll(/\bbandejas? de (20|30)\b|\b(20|30)\s+(?:huevos?|unidades?)\b/gu)]
@@ -227,6 +233,31 @@ function recentTrayQuote(history, products, message, now) {
   const product = formats.get(key)?.options[selected[0]];
   if (!product) return null;
   return { items: [{ product_name: product.title, product_id: product.id, quantity }], _egg_color_choices: { [key]: selected } };
+}
+
+function pendingTrayColor(history, products, message, now, affirmative) {
+  const offer = recentTrayOffer(history, message, now);
+  if (!offer) return null;
+  const [details, question] = normalize(offer).replace(/[*_]/g, '').split(/¿(?=[^¿]*\?\s*$)/u);
+  const colorList = question?.match(/^(?:(?:que color prefieres|prefieres)[:,]?\s+)?((?:cafes?|mixt[oa]s?|blanc[oa]s?)(?:(?:,\s*| o )(?:cafes?|mixt[oa]s?|blanc[oa]s?)){1,2})\?\s*$/u)?.[1];
+  if (!colorList || /\b(?:cajas?|pack|combo)\b/u.test(details)) return null;
+  const grades = [...new Set(details.match(/\b(?:jumbo|xl|l|m|s)\b/gu))];
+  const units = [...new Set([...details.matchAll(/\bbandeja de (20|30)\b|\b(20|30)\s+huevos?\b/gu)].map(match => match[1] || match[2]))];
+  if (grades.length !== 1 || units.length !== 1 || !/\bbandeja\b/u.test(details)) return null;
+  const grade = grades[0].toUpperCase();
+  const format = variants(products).get(grade + '-' + units[0]);
+  if (!format) return null;
+  const choices = colorList.match(/cafes?|mixt[oa]s?|blanc[oa]s?/gu).map(colorCode)
+    .filter(color => format.options[color]);
+  if (choices.length < 2) return null;
+  const reply = normalize(message).trim().replace(/[.!]+$/u, '');
+  const repeatsGrade = reply.replace(/^(?:tamano|calibre|talla)\s+/u, '') === grades[0];
+  const selected = isColorOnlyReply(message) ? requestedColors(colorReplyText(message)) : [];
+  const labels = { CAFE: 'cafés', MIXTO: 'mixtos', BLANCO: 'blancos' };
+  if (selected.length === 1 && choices.includes(selected[0])) return { product: format.options[selected[0]] };
+  if (!repeatsGrade && !affirmative) return null;
+  const options = choices.map(color => labels[color]);
+  return { response: `Perfecto, una bandeja de ${units[0]} huevos tamaño ${grade}. ¿${options.slice(0, -1).join(', ')} o ${options.at(-1)}?` };
 }
 
 function trayAvailability(message, products, draft) {
@@ -264,4 +295,4 @@ function trayColorPriceOptions(message, products, draft) {
   return format ? Object.values(format.options) : [];
 }
 
-module.exports = { chooseColors, splitJoinedColor, isColorOnlyReply, recentTrayQuote, trayAvailability, trayColorPriceOptions };
+module.exports = { chooseColors, splitJoinedColor, isColorOnlyReply, recentTrayQuote, pendingTrayColor, trayAvailability, trayColorPriceOptions };
