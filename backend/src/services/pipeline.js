@@ -1285,6 +1285,16 @@ Reglas estrictas:
   orderCtx.storeContext = storeCustomPrompt;
   if (newEggBoxes) orderCtx.storeContext += '\n\n' + eggBoxTransition.GUIDANCE;
 
+  // Un cierre de cortesía después de ofrecer ayuda no cambia el pedido activo.
+  const closingReply = String(userMessage || '').trim();
+  const previousReply = history.slice().reverse().find(message => message?.direction === 'outbound');
+  if (activeOrder
+    && /^(?:no+(?:[\s,.!]+(?:muchas\s+)?gracias)?|nada\s+m[aá]s(?:[\s,.!]+gracias)?)[\s.!]*$/iu.test(closingReply)
+    && /(?:^|[¿\s])(?:algo\s+m[aá]s|(?:te|le)\s+(?:puedo\s+)?ayud[oa]r?\s+(?:con|en)\s+algo\s+m[aá]s)\s*\?\s*$/iu.test(String(previousReply?.content || ''))) {
+    L.step('active_order_polite_close', 'el cliente declinó ayuda adicional');
+    return { response: '¡De nada! 😊', agentType: 'orchestrator', newState: currentState };
+  }
+
   if (isSoftFutureIntent(userMessage) && !['scheduled', 'collecting_order', 'confirmed', 'awaiting_payment'].includes(currentState)) {
     if (currentState !== 'scheduled') await db.updatePipelineState(conversationId, 'future_interest');
     return { response: salesFunnel === 'lead' ? 'Está bien, gracias a ti 😊' : 'Claro, avísame cuando lo tengas decidido 😊', agentType: 'orchestrator', newState: currentState === 'scheduled' ? 'scheduled' : 'future_interest' };
