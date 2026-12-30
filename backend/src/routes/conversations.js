@@ -79,8 +79,20 @@ const { mergeConversations } = require('../services/merge-conversations');
  */
 router.get('/', async (req, res) => {
   try {
-    const { unread } = req.query;
-    res.json({ success: true, data: await db.getAllConversations(req.orgId, { unreadOnly: unread === 'true' }) });
+    const { unread, inboxLimit, inboxBefore } = req.query;
+    if (inboxLimit === undefined && inboxBefore === undefined) {
+      return res.json({ success: true, data: await db.getAllConversations(req.orgId, { unreadOnly: unread === 'true' }) });
+    }
+
+    const limit = typeof inboxLimit === 'string' ? Number(inboxLimit) : NaN;
+    const cursorFormat = /^[01]\|-?\d{1,18}\|-?\d{1,18}\|(?:phone:[1-9]\d{7,14}|conversation:\d{1,10})$/;
+    if (typeof inboxLimit !== 'string' || !/^\d{1,3}$/.test(inboxLimit) || limit < 1 || limit > 200
+        || (inboxBefore !== undefined && (typeof inboxBefore !== 'string' || !cursorFormat.test(inboxBefore)))) {
+      return res.status(400).json({ success: false, error: 'Paginación de conversaciones inválida.' });
+    }
+    const page = await db.getInboxPage(req.orgId, { limit, before: inboxBefore?.split('|') });
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ success: true, ...page });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

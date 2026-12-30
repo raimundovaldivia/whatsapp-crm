@@ -74,7 +74,12 @@ export default function App() {
   const [selectedId, setSelectedId]       = useState(null);
   const [messages, setMessages]           = useState({});
   const [messageLoad, setMessageLoad] = useState(null);
-  const [loadingConvs, setLoadingConvs]   = useState(false);
+  const [loadingConvs, setLoadingConvs] = useState(true);
+  const [inboxLoadFailed, setInboxLoadFailed] = useState(false);
+  const inboxRequest = useRef(null);
+  const inboxLoaded = useRef(false);
+  const conversationsRef = useRef(conversations);
+  useEffect(() => { conversationsRef.current = conversations; }, [conversations]);
   const [pendingOrders, setPendingOrders]   = useState(0);
   const [pendingProofs, setPendingProofs]   = useState(0);
   const [mailboxAccess, setMailboxAccess] = useState(null);
@@ -168,14 +173,58 @@ export default function App() {
   }, [appState]);
 
   // ── Cargar conversaciones ───────────────────────────────────────
-  const loadConversations = useCallback(async () => {
+  const loadConversations = useCallback(() => {
     if (appState !== 'crm') return;
-    setLoadingConvs(true);
-    try {
-      const data = await conversationsAPI.getAll();
-      setConversations(data);
-    } catch (err) { console.error(err); }
-    finally { setLoadingConvs(false); }
+    if (inboxRequest.current) return inboxRequest.current.promise;
+
+    const controller = new AbortController();
+    const initialLoad = !inboxLoaded.current;
+    const previousRows = new Map(conversationsRef.current.map(row => [row.id, row]));
+    if (initialLoad) setLoadingConvs(true);
+    setInboxLoadFailed(false);
+
+    const request = { controller, promise: null };
+    const readPages = async () => {
+      const rows = new Map();
+      let cursor = null;
+      do {
+        const page = await conversationsAPI.getInboxPage(cursor ? 160 : 40, cursor, controller.signal);
+        if (controller.signal.aborted) return;
+        page.data.forEach(row => rows.set(row.id, row));
+        if (initialLoad) {
+          setConversations(current => {
+            const merged = new Map(current.map(row => [row.id, row]));
+            for (const row of page.data) {
+              if (merged.get(row.id) === previousRows.get(row.id)) merged.set(row.id, row);
+            }
+            return [...merged.values()];
+          });
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+
+      // Preserve realtime updates and read states changed during the fetch.
+      setConversations(current => {
+        const merged = new Map(rows);
+        for (const row of current) {
+          if (row !== previousRows.get(row.id)) merged.set(row.id, row);
+        }
+        return [...merged.values()];
+      });
+      inboxLoaded.current = true;
+    };
+    inboxRequest.current = request;
+    request.promise = readPages().catch(error => {
+      if (!controller.signal.aborted) {
+        console.error('[Chats] No se pudo cargar la bandeja completa:', error.message);
+        if (initialLoad) setInboxLoadFailed(true);
+      }
+    }).finally(() => {
+      if (inboxRequest.current !== request) return;
+      inboxRequest.current = null;
+      if (initialLoad) setLoadingConvs(false);
+    });
+    return request.promise;
   }, [appState]);
 
   // Sincronización de respaldo: recupera eventos que pudieron ocurrir mientras
@@ -185,8 +234,7 @@ export default function App() {
     if (appState !== 'crm' || syncInFlight.current) return;
     syncInFlight.current = true;
     try {
-      const freshConversations = await conversationsAPI.getAll();
-      setConversations(freshConversations);
+      await loadConversations();
 
       const activeId = viewRef.current === 'chats' ? selectedIdRef.current : null;
       if (activeId) {
@@ -212,7 +260,7 @@ export default function App() {
     } finally {
       syncInFlight.current = false;
     }
-  }, [appState]);
+  }, [appState, loadConversations]);
 
   const loadOrderStats = useCallback(async () => {
     try {
@@ -360,7 +408,7 @@ export default function App() {
     // mientras el socket estaba caído o la conversación no estaba abierta.
     // Conservamos los mensajes que llegaron por socket mientras se cargaba el historial.
     try {
-      const { messages: msgs } = await conversationsAPI.getMessages(id);
+      const { messages: msgs, conversation } = await conversationsAPI.getMessages(id);
       if (messageRequest.current !== request) return;
       loadedConvIds.current.add(id);
       setMessages(prev => {
@@ -377,7 +425,10 @@ export default function App() {
         const merged = [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
         return { ...prev, [id]: merged };
       });
-      setConversations(prev => prev.map(c => c.id === id ? { ...c, unread_count: 0 } : c));
+      setConversations(prev => {
+        if (prev.some(c => c.id === id)) return prev.map(c => c.id === id ? { ...c, unread_count: 0 } : c);
+        return conversation ? [...prev, { ...conversation, unread_count: 0 }] : prev;
+      });
       setMessageLoad(null);
     } catch (err) {
       if (messageRequest.current !== request) return;
@@ -409,6 +460,9 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     authSession.clear();
+    inboxRequest.current?.controller.abort();
+    inboxRequest.current = null;
+    inboxLoaded.current = false;
     messageRequest.current = null;
     setMessageLoad(null);
     setSwitchingStore(false);
@@ -616,6 +670,7 @@ export default function App() {
               selectedId={selectedId}
               onSelect={handleSelectConversation}
               loading={loadingConvs}
+              inboxLoadFailed={inboxLoadFailed}
               onRefresh={loadConversations}
               canImportHistory={['owner', 'admin'].includes(userRole)}
               isMobile={isMobile}
@@ -647,8 +702,10 @@ export default function App() {
                 onDeleteMessages={async (convId) => {
                   await conversationsAPI.deleteMessages(convId);
                   setMessages(prev => ({ ...prev, [convId]: [] }));
-                  const updated = await conversationsAPI.getAll();
-                  setConversations(updated);
+                  setConversations(prev => prev.map(row => row.id === convId
+                    ? { ...row, last_message: null, last_message_direction: null, last_message_created_at: null, unread_count: 0 }
+                    : row));
+                  await loadConversations();
                 }}
                 onConversationUpdated={(updatedConv) => {
                   setConversations(prev => prev.map(c => c.id === updatedConv.id ? { ...c, ...updatedConv } : c));

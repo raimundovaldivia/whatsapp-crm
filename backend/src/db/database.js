@@ -568,7 +568,7 @@ async function upsertSocialConversation(orgId, channel, externalUserId, contactN
   return conversation;
 }
 
-async function getAllConversations(orgId, { unreadOnly = false } = {}) {
+async function getAllConversations(orgId, { unreadOnly = false, conversationIds = null } = {}) {
   const where = unreadOnly
     ? "c.organization_id = $1 AND c.unread_count > 0 AND c.source_channel = 'whatsapp'"
     : "c.organization_id = $1 AND c.source_channel = 'whatsapp'";
@@ -614,6 +614,7 @@ async function getAllConversations(orgId, { unreadOnly = false } = {}) {
        ) last_msg ON TRUE
        ${customerIdentityJoin()}
        WHERE ${where}
+         ${conversationIds ? 'AND c.id = ANY($2::int[])' : ''}
          AND NOT (
            COALESCE(wc.provider, cfg.provider, '') = 'evolution'
            AND NOT EXISTS (SELECT 1 FROM messages ghost_message WHERE ghost_message.conversation_id = c.id)
@@ -625,10 +626,52 @@ async function getAllConversations(orgId, { unreadOnly = false } = {}) {
        ORDER BY c.id, c.last_message_at DESC
      ) sub
      ORDER BY is_pinned DESC, pinned_at DESC NULLS LAST, last_message_at DESC`,
-    [orgId]
+    conversationIds ? [orgId, conversationIds] : [orgId]
   );
   const now = Date.now();
   return conversations.map(conversation => withAttentionState(conversation, now));
+}
+
+async function getInboxPage(orgId, { limit, before = null }) {
+  const phone = identityPhoneSql('c.phone_number');
+  // Rank customer keys before resolving names, notes and message previews.
+  const groups = await query(
+    `WITH eligible AS MATERIALIZED (
+       SELECT c.id,
+         CASE WHEN BTRIM(c.phone_number) ~ '^[+]?[0-9][0-9 ().-]*$' AND ${phone} ~ '^[1-9][0-9]{7,14}$'
+              THEN 'phone:' || ${phone} ELSE 'conversation:' || c.id END AS customer_key,
+         COALESCE(c.is_pinned, FALSE)::int AS pinned,
+         COALESCE((EXTRACT(EPOCH FROM c.pinned_at) * 1000000)::bigint, 0) AS pin_time,
+         COALESCE((EXTRACT(EPOCH FROM c.last_message_at) * 1000000)::bigint, 0) AS activity
+       FROM conversations c
+       WHERE c.organization_id = $1 AND c.source_channel = 'whatsapp'
+         AND (NULLIF(BTRIM(c.last_message), '') IS NOT NULL
+              OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id))
+     ), ranked AS (
+       SELECT DISTINCT ON (customer_key) customer_key, pinned, pin_time, activity
+       FROM eligible
+       ORDER BY customer_key, pinned DESC, pin_time DESC, activity DESC
+     ), page AS (
+       SELECT * FROM ranked
+       WHERE $3::int IS NULL OR (pinned, pin_time, activity, customer_key) < ($3, $4::bigint, $5::bigint, $6::text)
+       ORDER BY pinned DESC, pin_time DESC, activity DESC, customer_key DESC
+       LIMIT $2
+     )
+     SELECT page.*, ARRAY_AGG(eligible.id) AS ids
+     FROM page JOIN eligible USING (customer_key)
+     GROUP BY page.customer_key, page.pinned, page.pin_time, page.activity
+     ORDER BY page.pinned DESC, page.pin_time DESC, page.activity DESC, page.customer_key DESC`,
+    [orgId, limit + 1, ...(before || [null, null, null, null])]
+  );
+
+  const hasMore = groups.length > limit;
+  const selected = groups.slice(0, limit);
+  const last = selected.at(-1);
+  const data = last ? await getAllConversations(orgId, { conversationIds: selected.flatMap(row => row.ids) }) : [];
+  return {
+    data,
+    nextCursor: hasMore ? [last.pinned, last.pin_time, last.activity, last.customer_key].join('|') : null,
+  };
 }
 
 async function getConversationById(id, orgId = null) {
@@ -3339,7 +3382,7 @@ module.exports = {
   createAgent, getAgents, createDefaultAgents,
   // Conversations
   identityPhoneSql, whatsappChannelPhoneSql,
-  upsertConversation, upsertSocialConversation, getAllConversations, getConversationById, setConversationPinned, setCustomerNote,
+  upsertConversation, upsertSocialConversation, getAllConversations, getInboxPage, getConversationById, setConversationPinned, setCustomerNote,
   updateConversationLastMessage, markConversationAsRead, setAgentMode, claimHumanPendingNotification,
   updatePipelineState, calculateLeadQualification, applyLeadQualification, refreshLeadQualification, getOrderDraft, getDueOrderReviews, claimOrderCreation,
   // Scheduled orders
