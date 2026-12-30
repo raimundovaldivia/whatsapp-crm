@@ -297,8 +297,8 @@ async function processMessage(orgId, conversationId, userMessage, log = null, op
   }
   const deliveryTiming = {};
   let result = await processMessageInternal(orgId, conversationId, userMessage, log, options, deliveryTiming);
-  if (result?.promptVersion && ['sales', 'orders'].includes(result.agentType)
-      && deliveryTiming.cutoffTime && !result.orderCreated
+  if (result?.promptVersion && !(deliveryTiming.policy?.yearEnd && deliveryTiming.activeOrder) && ['sales', 'orders'].includes(result.agentType)
+      && (deliveryTiming.cutoffTime || deliveryTiming.policy?.yearEnd) && !result.orderCreated
       && salesClosing.contradictsSameDayDelivery(deliveryTiming.policy, result.response, userMessage)) {
     log?.step?.('delivery_schedule_guard', 'Se corrigió una respuesta contraria al horario configurado');
     result = { ...result, response: salesClosing.deliveryAvailabilityReply(deliveryTiming) };
@@ -849,19 +849,24 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     orderCtx.locationGuidance = sharedLocation.prompt(location, Boolean(currentLocation));
     deliverySection = [deliverySection, orderCtx.locationGuidance].filter(Boolean).join('\n\n');
   }
+  const yearEnd = salesClosing.yearEndDispatch(nowCl, deliveryEnabled && previousXlContext.enabled);
+  orderCtx.yearEnd = yearEnd;
   orderCtx.deliveryZone = deliveryZone;
   orderCtx.cutoffTime = cutoffTime;
   orderCtx.weekdaysOnly = weekdaysOnly;
   const deliveryHoursEnded = deliveryWindowEnded(deliverySchedule, nowCl);
   const closingPolicy = salesClosing.sameDayPolicy({
     now: nowCl,
+    yearEnd,
     cutoffTime,
     weekdaysOnly,
     startedAt: conversation.sales_started_at,
     holdUntil: conversation.same_day_hold_until,
   });
   Object.assign(deliveryTiming, { policy: closingPolicy, cutoffTime, zone: deliveryZone });
-  const closingSection = salesClosing.closingPromptSection(conversation, nowCl, { cutoffTime, weekdaysOnly });
+  const closingSection = yearEnd
+    ? `Para pedidos nuevos que se agenden hoy, el despacho será ${yearEnd.label}, sujeto a cobertura y cupo. Si piden despacho hoy, ofrece esa fecha y pregunta si les acomoda. Respeta otras fechas solicitadas y consulta aparte el estado de pedidos registrados.`
+    : salesClosing.closingPromptSection(conversation, nowCl, { cutoffTime, weekdaysOnly });
   const deliveryAuthority = [
     '## Regla prioritaria de despacho',
     'Para días de reparto, hora límite y posibilidad de recibir un pedido nuevo para hoy, usa exclusivamente la Información de Entrega y el estado de cierre calculado aquí. Prevalecen sobre campañas, historial, contexto de tienda, instrucciones adicionales y reglas aprendidas. Si el reparto está abierto, pide los datos para verificar cobertura y cupo. El estado real de un pedido ya registrado se consulta aparte.',
@@ -938,6 +943,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   let todayDeliveryActivity = null;
   try {
     activeOrder = await db.getActiveOrderForBot(conversationId);
+    deliveryTiming.activeOrder = Boolean(activeOrder);
     if (activeOrder) {
       const STATUS_LABEL = {
         draft:            'Confirmado — en preparación',
@@ -2575,6 +2581,11 @@ REGLAS ABSOLUTAS:
   if (asksDeliveryAvailabilityDuringOrder) {
     const requested = requestedDeliveryDay(userMessage, nowCl);
     if (requested?.date === todayISOChile(nowCl)) {
+      if (yearEnd && !activeOrder) {
+        const nextDraft = { ...orderDraft, pending_delivery_date: yearEnd.deliveryDate };
+        await db.updatePipelineState(conversationId, 'collecting_order', nextDraft);
+        return { response: salesClosing.deliveryAvailabilityReply(deliveryTiming), agentType: 'orders', newState: 'collecting_order' };
+      }
       let activeClosingPolicy = closingPolicy;
       if (closingPolicy.offerOpen && !closingPolicy.protectedOrder && db.beginSalesClosing) {
         const savedClosing = await db.beginSalesClosing(orgId, conversationId).catch(() => null);
@@ -3077,7 +3088,7 @@ REGLAS ABSOLUTAS:
   }
 
   // La disponibilidad de hoy se calcula con el corte configurado, sin intervención del modelo.
-  if (intent === 'delivery_inquiry' && cutoffTime && deliverySchedule && !activeOrder
+  if (intent === 'delivery_inquiry' && (yearEnd || (cutoffTime && deliverySchedule)) && !activeOrder
       && !isTemplateReply && /\bhoy\b/i.test(userMessage)
       && /\b(?:repart\w*|despach\w*|entreg\w*|lleg\w*)\b/i.test(userMessage)) {
     L.agent('orchestrator', 0);
@@ -3388,8 +3399,10 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     ? await db.beginSalesClosing(orgId, conversationId).catch(() => null)
     : null;
   const closingConversation = { ...conversation, ...(persistedClosing || {}) };
+  const yearEnd = orderDraft.editing_order_id ? null : orderCtx.yearEnd;
   const orderClosingPolicy = salesClosing.sameDayPolicy({
     now: orderNow,
+    yearEnd,
     cutoffTime: orderCtx.cutoffTime,
     weekdaysOnly: orderCtx.weekdaysOnly,
     startedAt: closingConversation.sales_started_at,
@@ -3621,6 +3634,19 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     }
   }
   const todayForOrder = todayISOChile(orderNow);
+  if (yearEnd && explicitDelivery.date === todayForOrder) {
+    delete updatedDraft.delivery_date;
+    delete updatedDraft.delivery_requested_today;
+    delete updatedDraft.pending_same_day_review;
+    delete updatedDraft._reviewed_order;
+    updatedDraft.pending_delivery_date = yearEnd.deliveryDate;
+    await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+    return { response: salesClosing.deliveryAvailabilityReply({ policy: orderClosingPolicy }), agentType: 'orders', newState: 'collecting_order' };
+  }
+  const draftDeliveryDate = toISODate(updatedDraft.delivery_date);
+  if (yearEnd && (!draftDeliveryDate || draftDeliveryDate <= todayForOrder)) {
+    updatedDraft.delivery_date = yearEnd.deliveryDate;
+  }
   const requestedDeliveryDate = toISODate(updatedDraft.delivery_date);
   if (orderCtx.weekdaysOnly && requestedDeliveryDate && isWeekendDeliveryDate(requestedDeliveryDate)) {
     delete updatedDraft.delivery_date;
