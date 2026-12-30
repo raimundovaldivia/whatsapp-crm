@@ -168,6 +168,11 @@ export async function resolveCashCollection(id, amount) {
   return res.data;
 }
 
+export async function reviewRouteLoadExtras(routeId, orders) {
+  const client = await getClient();
+  await client.patch(`/api/delivery/routes/${routeId}/load-extras`, { orders });
+}
+
 export async function updateLoadChecklist(routeId, itemName, checked) {
   const client = await getClient();
   const res = await client.patch(`/api/delivery/routes/${routeId}/load-checklist`, { itemName, checked });

@@ -26,6 +26,8 @@ const { saveMissingCustomerLocation } = require('../services/customer-delivery-l
  */
 
 const express = require('express');
+const { randomUUID } = require('node:crypto');
+const { addLoadExtras, reviewLoadExtras, routeLoadExtras } = require('../services/route-load-extras');
 const router  = express.Router();
 const axios   = require('axios');
 const db          = require('../db/database');
@@ -337,11 +339,11 @@ async function hydrateRouteItems(pool, route, orgId) {
   };
 }
 
-function buildLoadManifest(route) {
+function buildLoadManifest(route, extras = {}) {
   const totals = new Map();
   for (const stop of routeStops(route)) {
     const status = (route.stop_statuses || {})[orderKey(stop)] || 'pending';
-    if (status !== 'pending') continue;
+    if (status !== 'pending' || Object.hasOwn(extras, orderKey(stop))) continue;
     for (const item of (stop.items || [])) {
       if (item?.loadItem === false) continue;
       const name = String(item.name || item.title || item.product_name || '').trim();
@@ -1667,7 +1669,7 @@ router.patch('/routes/:id/load-checklist', requireRole('owner', 'admin', 'superv
   // Más abajo se exige que coincida exactamente con un producto de esta ruta.
   const itemName = typeof req.body?.itemName === 'string' ? req.body.itemName.trim() : '';
   const checked = req.body?.checked;
-  if (!itemName || typeof checked !== 'boolean') return res.status(400).json({ success: false, error: 'Falta producto o estado de carga' });
+  if (!itemName || itemName === '__routeLoadExtras' || typeof checked !== 'boolean') return res.status(400).json({ success: false, error: 'Falta producto o estado de carga' });
   const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
   const pool = getPool();
   try {
@@ -1695,6 +1697,49 @@ router.patch('/routes/:id/load-checklist', requireRole('owner', 'admin', 'superv
     res.json({ success: true, loadChecklist: updated.load_checklist || {} });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+router.patch('/routes/:id/load-extras', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
+  const orders = req.body?.orders;
+  if (!Array.isArray(orders) || !orders.length || orders.length > 500 ||
+      orders.some(order => typeof order?.key !== 'string' || order.key.length > 200 ||
+        typeof order.revision !== 'string' || order.revision.length > 64)) {
+    return res.status(400).json({ success: false, error: 'Faltan pedidos válidos para revisar' });
+  }
+  const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
+  let client;
+  try {
+    client = await getPool().connect();
+    await client.query('BEGIN');
+    const { rows: [route] } = await client.query(
+      `SELECT id, status, orders, stop_statuses, load_checklist FROM delivery_routes
+        WHERE id = $1 AND organization_id = $2
+          AND ($3::int IS NULL OR driver_user_id = $3 OR driver_user_id IS NULL)
+        FOR UPDATE`,
+      [Number(req.params.id), req.orgId, driverScope]
+    );
+    if (!route) throw Object.assign(new Error('Ruta no encontrada o no asignada a ti'), { status: 404 });
+    if (!['sent', 'in_progress'].includes(route.status)) {
+      throw Object.assign(new Error('La ruta ya no está activa'), { status: 409 });
+    }
+    const activeKeys = new Set(jsonList(route.orders).filter(order =>
+      (route.stop_statuses?.[orderKey(order)] || 'pending') === 'pending').map(orderKey));
+    const checklist = reviewLoadExtras(route.load_checklist, orders, activeKeys);
+    if (!checklist) {
+      throw Object.assign(new Error('Los pedidos adicionales cambiaron. Actualiza la ruta y vuelve a revisarlos.'), { status: 409 });
+    }
+    await client.query(
+      `UPDATE delivery_routes SET load_checklist = $3::jsonb WHERE id = $1 AND organization_id = $2`,
+      [route.id, req.orgId, JSON.stringify(checklist)]
+    );
+    await client.query('COMMIT');
+    res.json({ success: true });
+  } catch (err) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    res.status(err.status || 500).json({ success: false, error: err.status ? err.message : 'No se pudo guardar la revisión de carga' });
+  } finally {
+    client?.release();
   }
 });
 
@@ -1736,13 +1781,19 @@ router.patch('/routes/:id/start', requireRole('owner', 'admin', 'supervisor', 'c
         const allOrders = [...jsonList(route.orders), ...extra];
         const stops = filterStops(routeStops(route), allOrders);
         await reserveOrdersForRoute(client, req.orgId, extra, route.id, route.driver_user_id);
-        await client.query(`UPDATE delivery_routes SET orders = $3, optimized_route = $4, load_checklist = '{}'::jsonb
-          WHERE id = $1 AND organization_id = $2`, [route.id, req.orgId, JSON.stringify(allOrders), JSON.stringify(stops)]);
+        const checklist = addLoadExtras(route.load_checklist, extra.map(orderKey), randomUUID());
+        await client.query(`UPDATE delivery_routes SET orders = $3, optimized_route = $4, load_checklist = $5::jsonb
+          WHERE id = $1 AND organization_id = $2`, [route.id, req.orgId, JSON.stringify(allOrders), JSON.stringify(stops), JSON.stringify(checklist)]);
         await client.query('COMMIT');
         return res.status(409).json({ success: false, refreshRoute: true, error: 'Se agregaron pedidos nuevos a paradas existentes. Actualiza la ruta y revisa la carga antes de salir.' });
       }
       const checklist = route.load_checklist && typeof route.load_checklist === 'object' ? route.load_checklist : {};
-      const missingItems = buildLoadManifest(route).filter(item => checklist[item.name] !== true);
+      const extras = routeLoadExtras(checklist);
+      const unreviewed = pendingOrders.some(order => extras[orderKey(order)]?.reviewed === false);
+      if (unreviewed) {
+        throw Object.assign(new Error('Revisa y confirma los productos adicionales antes de iniciar el reparto.'), { status: 409 });
+      }
+      const missingItems = buildLoadManifest(route, extras).filter(item => checklist[item.name] !== true);
       if (missingItems.length) {
         throw Object.assign(new Error('Completa todo el checklist de carga antes de iniciar el reparto'), { status: 409, missingItems });
       }
@@ -3000,10 +3051,7 @@ router.post('/routes/:id/release', requireRole('owner', 'admin', 'supervisor', '
 //
 // POST /api/delivery/routes/:id/orders   body: { orders: [ {source,id,...} ] }
 //
-// Agrega paradas al final de una ruta abierta. Si ya fue enviada, reinicia el
-// checklist para consolidar nuevamente toda la carga. Si el reparto ya comenzó,
-// conserva el orden actual, deja la nueva parada al final e invalida el
-// checklist: ya no representa la carga con la que salió el vehículo.
+// Las adiciones a una ruta activa se revisan aparte del checklist inicial.
 router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const pool = getPool();
   let client;
@@ -3050,8 +3098,8 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
     const orderedStops = routeStarted ? [...baseStops, ...hydratedToAdd] : prioritizeOrders([...baseStops, ...hydratedToAdd]);
     const newStops = groupDeliveryOrders(orderedStops).flatMap((visit, index) =>
       visit.map(order => ({ ...order, stopNumber: index + 1 })));
-    const nextChecklist = routeStarted
-      ? { __invalidated: true, __invalidatedAt: new Date().toISOString() }
+    const nextChecklist = routeStarted || route.status === 'sent'
+      ? addLoadExtras(route.load_checklist, hydratedToAdd.map(orderKey), randomUUID())
       : {};
 
     await client.query(
@@ -3071,10 +3119,10 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
     await client.query('COMMIT');
     console.log(`[Delivery/routes ADD] ✅ ${toAdd.length} pedido(s) agregados a ruta ${route.id} (${route.status})`);
     if (['sent', 'in_progress'].includes(route.status)) {
-      const suffix = routeStarted ? '. El checklist de carga quedó desactivado' : '';
-      notifyAssignedDriver(req.orgId, updated, `${updated.name || 'Tu ruta'} fue actualizada con ${toAdd.length} parada${toAdd.length === 1 ? '' : 's'} nueva${toAdd.length === 1 ? '' : 's'}${suffix}`);
+      const added = hydratedToAdd.length;
+      notifyAssignedDriver(req.orgId, updated, `${updated.name || 'Tu ruta'} fue actualizada con ${added} pedido${added === 1 ? '' : 's'}. Revisa la carga adicional en Despachos.`);
     }
-    res.json({ success: true, added: hydratedToAdd.length, checklistInvalidated: routeStarted, route: updated });
+    res.json({ success: true, added: hydratedToAdd.length, checklistInvalidated: nextChecklist.__invalidated === true, route: updated });
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
     console.error('[Delivery/routes ADD]', err.message);
@@ -3098,12 +3146,12 @@ async function removeOrderFromDeliveryRoute(req, res) {
     await client.query('BEGIN');
     const { rows: [route, duplicate] } = routeId !== null
       ? await client.query(
-        `SELECT id, status, orders, optimized_route, stop_statuses
+        `SELECT id, status, orders, optimized_route, stop_statuses, load_checklist
            FROM delivery_routes WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
         [routeId, req.orgId]
       )
       : await client.query(
-        `SELECT id, status, orders, optimized_route, stop_statuses
+        `SELECT id, status, orders, optimized_route, stop_statuses, load_checklist
            FROM delivery_routes
           WHERE organization_id = $1 AND status = 'sent'
             AND EXISTS (
@@ -3139,12 +3187,17 @@ async function removeOrderFromDeliveryRoute(req, res) {
         throw Object.assign(new Error('El estado del pedido cambió. Actualiza la ruta e intenta nuevamente.'), { status: 409 });
       }
     }
+    const { [stopKey]: removedExtra, ...extras } = routeLoadExtras(route.load_checklist);
+    const checklist = removedExtra ? { ...route.load_checklist } : {};
+    if (Object.keys(extras).length) checklist.__routeLoadExtras = extras;
+    else delete checklist.__routeLoadExtras;
+
     await client.query(
       `UPDATE delivery_routes
-          SET orders = $3::jsonb, optimized_route = $4::jsonb, load_checklist = '{}'::jsonb,
+          SET orders = $3::jsonb, optimized_route = $4::jsonb, load_checklist = $5::jsonb,
               maps_url = NULL, total_distance = NULL, total_duration = NULL
         WHERE id = $1 AND organization_id = $2`,
-      [route.id, req.orgId, JSON.stringify(remainingOrders), JSON.stringify(optimized)]
+      [route.id, req.orgId, JSON.stringify(remainingOrders), JSON.stringify(optimized), JSON.stringify(checklist)]
     );
     await client.query('COMMIT');
     res.json({ success: true });
