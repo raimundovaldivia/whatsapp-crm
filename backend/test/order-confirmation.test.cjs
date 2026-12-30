@@ -98,7 +98,7 @@ test('Ok . aprueba un resumen vigente aunque el cliente compre más adelante una
 for (const { label, message, previous, quantity } of [
   {
     label: 'pedido en un mensaje con dirección',
-    message: 'Necesito huevos para la casa\n1 bandeja mixta\nCalle de prueba 123 Milagro 2',
+    message: 'Necesito huevos para la casa\n1 bandeja mixta L\nCalle de prueba 123 Milagro 2',
     previous: [], quantity: 1,
   },
   {
@@ -151,30 +151,52 @@ for (const message of ['Si confirmar', 'Sí, confirmar', 'Sí, por favor confirm
   });
 }
 
-test('un «Si confirmar» después del recordatorio conserva y aprueba el resumen de la bandeja L', async () => {
-  const initial = 'Necesito huevos para la casa\n1 bandeja mixta\nCalle de prueba 4182 Milagro 2';
-  const reviewTime = '2026-12-29T23:32:00Z';
-  const history = [{ direction: 'inbound', content: initial, created_at: reviewTime }];
-  const product = 'Huevos L mixtos · Bandeja de 30';
-  const f = fixture({ history, webPricing: true, draft: { ...draft(), delivery_date: undefined,
-    items: [{ product_name: product, quantity: 1 }] },
-    products: [{ id: 7, title: product, price: 7992, stock: 20, active: true }],
-    extract: (previous, count) => count === 1 ? previous : { ...previous, items: [] },
+for (const [initial, size, approved, quantity] of [
+  ['Necesito huevos para la casa\n1 bandeja mixta\nCalle de prueba 4182 Milagro 2', 'L', 'Si confirmar', 1],
+  ['Quiero una bandeja mixta de 30', 'Tamaño XL', 'Sí, confírmalo', 1],
+  ['Dos bandejas de 30 cafés', 'Medianos', 'Ok confirmar pedido', 2],
+  ['1 bandeja mixta', 'XL', 'Confirmo el pedido', 1],
+]) test(`pregunta el calibre antes del resumen y del plazo: ${size}, ${quantity} bandejas`, async () => {
+  const now = '2026-12-29T23:32:00Z';
+  const history = [];
+  const products = [
+    { id: 7, sku: 'DR-EGG-V2-L-30-MIXTO', title: 'Huevos L mixtos · Bandeja de 30', price: 7992, stock: 20 },
+    { id: 8, sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', price: 9592, stock: 20 },
+    { id: 9, sku: 'DR-EGG-V2-M-30-CAFE', title: 'Huevos M cafés · Bandeja de 30', price: 7192, stock: 20 },
+    { id: 10, sku: 'DR-EGG-V2-L-30-CAFE', title: 'Huevos L cafés · Bandeja de 30', price: 8792, stock: 20 },
+    { id: 11, sku: 'DR-EGG-V2-XL-20-MIXTO', title: 'Huevos XL mixtos · Bandeja de 20', price: 7192, stock: 20 },
+  ];
+  const f = fixture({ history, webPricing: true, state: 'interested', trackState: true, draft: {}, products,
+    extract: () => ({ ...draft(), delivery_date: undefined, items: [{ product_name: products[0].title, quantity }] }),
   });
-  const review = await f.pipeline.processMessage(7, 91, initial, null, { now: reviewTime });
-  assert.equal(review.promptVersion, 'order-review-auto-confirm-5min');
-  assert.match(review.response, /7\.992/);
+  const turn = async content => {
+    history.push({ direction: 'inbound', content, created_at: now });
+    const result = await f.pipeline.processMessage(7, 91, content, null, { now });
+    history.push({ direction: 'outbound', content: result.response, created_at: now });
+    return result;
+  };
+  const clarification = await turn(initial);
+  assert.match(clarification.response, /Que tamaño|Qué tamaño/i);
+  assert.equal(clarification.promptVersion, undefined);
+  assert.doesNotMatch(clarification.response, /Todo correcto|5 minutos/i);
+  assert.equal(f.calls.states.at(-1)[2].items.length, 0);
+  const earlyApproval = await turn('Sí confirmar');
+  assert.match(earlyApproval.response, /qué tamaño/i);
+  assert.equal(earlyApproval.promptVersion, undefined);
   assert.equal(f.calls.orders.length, 0);
-  history.push({ direction: 'outbound', content: review.response, created_at: reviewTime },
-    { direction: 'outbound', content: 'Tu pedido sigue pendiente. ¿Confirmas el pedido tal como aparece en el resumen? Si necesitas cambiar algo, dime qué cambiamos.' },
-    { direction: 'inbound', content: 'Si confirmar' });
-  const answer = await f.pipeline.processMessage(7, 91, 'Si confirmar', null, { now: '2026-12-30T00:34:00Z' });
-  assert.equal(answer.orderCreated.orderId, 812);
-  assert.equal(answer.switchToHuman, undefined);
-  assert.equal(f.calls.extractions, 1);
+  let review = await turn(size);
+  if (initial === '1 bandeja mixta') {
+    assert.match(review.response, /20 o la de 30/);
+    assert.equal(review.promptVersion, undefined);
+    review = await turn('30');
+  }
+  assert.match(review.response, /¿Todo correcto\?/);
+  assert.equal(review.promptVersion, 'order-review-auto-confirm-5min');
+  assert.equal(f.calls.orders.length, 0);
+  const confirmed = await turn(approved);
+  assert.equal(confirmed.orderCreated.orderId, 812);
+  assert.equal(f.calls.orders[0].items[0].quantity, quantity);
   assert.equal(f.calls.orders.length, 1);
-  assert.equal(f.calls.orders[0].items[0].quantity, 1);
-  assert.match(answer.response, /Huevos L mixtos.*7\.992/);
 });
 
 test('las nuevas afirmaciones no aceptan condiciones, preguntas ni cambios', () => {

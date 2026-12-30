@@ -3388,12 +3388,23 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const genericTray = orderDraft.items.length === 1 && orderDraft.items[0];
   const trayUnits = genericTray && folded(genericTray.product_name || genericTray.name).match(/^bandeja(?: de)? (20|30)(?: huevos?)?$/u);
   const trayGrade = trayUnits && folded(userMessage).trim().match(/^(?:(?:tamano|calibre) )?(jumbo|xl|l|m|s)[.!]*$/u);
+  const unspecifiedTray = !autoConfirmReview && !comboSelection && !orderCtx.keywordSelection && !orderDraft.editing_order_id
+    && eggOrderColor.trayColorWithoutGrade(userMessage);
+  const pendingTrayGrade = orderDraft._tray_grade_pending;
+  const previousTraySize = unspecifiedTray && [...history].reverse().find(entry => entry.direction === 'inbound'
+    && entry.content !== userMessage && orderNow - new Date(entry.created_at) >= 0
+    && orderNow - new Date(entry.created_at) <= 30 * 60 * 1000);
+  const resolvingTray = unspecifiedTray || pendingTrayGrade;
+  const trayChoice = resolvingTray && eggOrderColor.resolveTrayGrade(products, resolvingTray,
+    eggOrderColor.trayGradeChoice(previousTraySize?.content) ? previousTraySize.content : userMessage);
   let extractedDraft;
   if (trayGrade) {
     extractedDraft = { ...orderDraft, items: [{ product_name: `Huevos ${trayGrade[1].toUpperCase()} · Bandeja de ${trayUnits[1]}`,
       quantity: genericTray.quantity }] };
   } else if (hasContactPhoneUpdate) {
     extractedDraft = { ...orderDraft, customer_phone: contactPhone };
+  } else if (pendingTrayGrade && !unspecifiedTray && (trayChoice.product || orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft))) {
+    extractedDraft = { ...orderDraft };
   } else if (preservesReviewedDraft || correctsEggColor || paymentOptions || asksPrice || orderCtx.comboDeliveryPreference || orderCtx.acceptedTrayQuote) {
     extractedDraft = JSON.parse(JSON.stringify(orderDraft));
   } else {
@@ -3596,6 +3607,21 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       && orderInputPolicy.isStandaloneDeliveryPreference(deliveryReply[2]));
   if (deliveryFollowup && orderDraft.items.length && !orderCtx.keywordSelection) {
     updatedDraft.items = orderDraft.items;
+  }
+  if (resolvingTray) {
+    if (!trayChoice.product) {
+      updatedDraft.items = [];
+      delete updatedDraft._reviewed_order;
+      updatedDraft._tray_grade_pending = { ...resolvingTray, grade: trayChoice.grade || null };
+      await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+      return { response: trayChoice.response, agentType: 'orders', newState: 'collecting_order' };
+    }
+    const product = trayChoice.product;
+    delete updatedDraft._tray_grade_pending;
+    updatedDraft.items = [{ product_name: product.title, product_id: product.id, quantity: resolvingTray.quantity }];
+    orderDraft.items = updatedDraft.items;
+    delete orderDraft._egg_color_choices;
+    delete orderDraft._egg_color_pending;
   }
   const colorQuestion = eggOrderColor.chooseColors({
     products, previous: orderDraft, draft: updatedDraft, message: userMessage, history, deliveryFollowup, now: orderNow,

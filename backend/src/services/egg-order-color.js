@@ -17,6 +17,38 @@ function variants(products) {
   return formats;
 }
 
+function trayColorWithoutGrade(message) {
+  const text = normalize(message);
+  if (/[¿?]|\b(?:precio|cuanto|cotiz\w*|no quiero|cancela\w*|anula\w*|depende|pero|si (?:hay|llega))\b/u.test(text)) return null;
+  const matches = [...text.matchAll(/(?:^|\n)\s*(?:(?:quiero|necesito|deme|dame|me llevo|anotame)\s+)?(una|dos|tres|[1-9]\d*)\s+bandejas?(?:\s+de\s+(20|30)(?:\s+huevos?)?)?\s+(mixt[oa]s?|cafes?|blanc[oa]s?)(?:\s+de\s+(20|30)(?:\s+huevos?)?)?\s*(?:por favor)?[.!]?(?=\n|$)/gu)];
+  if (matches.length !== 1 || /\b(?:otra bandeja|cajas?|packs?|jumbo|xl|l|m|s|medianos?|grandes?|extragrandes?)\b/u.test(text)) return null;
+  const [, quantity, firstUnits, color, lastUnits] = matches[0];
+  return { quantity: ({ una: 1, dos: 2, tres: 3 }[quantity] || Number(quantity)), color: colorCode(color),
+    units: firstUnits || lastUnits || null };
+}
+
+function trayGradeChoice(message) {
+  return normalize(message).trim().match(/^(?:(?:tamano|calibre)\s+)?(jumbo|xl|l|m|s|median[oa]s?|grandes?|extragrandes?)(?:\s+de\s+(20|30))?(?:[, ]+por favor)?[.!]*$/u);
+}
+
+function resolveTrayGrade(products, selection, message, previousGrade) {
+  const choice = trayGradeChoice(message);
+  const gradeName = choice?.[1];
+  const grade = gradeName
+    ? (/^median/u.test(gradeName) ? 'M' : /^extra/u.test(gradeName) ? 'XL' : /^grande/u.test(gradeName) ? 'L' : gradeName.toUpperCase())
+    : selection.grade || previousGrade;
+  const units = selection.units || choice?.[2] || normalize(message).trim().match(/^(?:de )?(20|30)(?: huevos?)?[.!]*$/u)?.[1];
+  const options = [...variants(products).values()].filter(format => (!selection.units || format.units === selection.units)
+    && format.options[selection.color] && Number(format.options[selection.color].stock ?? -1) !== 0);
+  const formats = options.filter(format => format.grade === grade && (!units || format.units === units));
+  if (formats.length === 1) return { product: formats[0].options[selection.color] };
+  const sizes = [...new Set(options.map(format => format.grade))];
+  if (!sizes.length) return { response: 'Por ahora no tengo esa bandeja disponible en el color que pediste. ¿Te sirve otro color?' };
+  if (formats.length > 1) return { grade, response: `Para el tamaño ${grade}, ¿prefieres la bandeja de 20 o la de 30 huevos?` };
+  const availableSizes = sizes.length > 1 ? sizes.slice(0, -1).join(', ') + ' o ' + sizes.at(-1) : sizes[0];
+  return { response: `¿Qué tamaño prefieres para tu pedido: ${availableSizes}?` };
+}
+
 function itemFormat(item, formats) {
   const name = normalize(itemName(item));
   if (item.free_gift || /\b(?:cajas?|pack|combo)\b/.test(name)) return null;
@@ -299,4 +331,4 @@ function trayColorPriceOptions(message, products, draft) {
   return format ? Object.values(format.options) : [];
 }
 
-module.exports = { chooseColors, splitJoinedColor, isColorOnlyReply, recentTrayQuote, pendingTrayColor, trayAvailability, trayColorPriceOptions };
+module.exports = { chooseColors, trayColorWithoutGrade, trayGradeChoice, resolveTrayGrade, splitJoinedColor, isColorOnlyReply, recentTrayQuote, pendingTrayColor, trayAvailability, trayColorPriceOptions };
