@@ -53,27 +53,37 @@ function normalizeText(value = '') {
   return String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
 
+function isPriceFeedback(text) {
+  return /\b(?:precio|precios|car[oa]s?|costos?)\b/u.test(text)
+    && /\b(?:[bv]aj\w*|car[oa]s?|costos?[oa]s?|alto[s]?|elevado[s]?|economico[s]?|barat[oa]s?|mejor\w*|mas (?:bajo|accesible)|un poco menos)\b/u.test(text);
+}
+
 function parseFeedbackReply(message) {
   const raw = String(message || '').trim();
   if (!raw || raw.length > 500) return null;
   const text = normalizeText(raw);
-  if (/\b(bandejas?|cajas?|huevos?|queso|quiero|pedido\s+nuevo|mandame|enviame)\b/.test(text)) return null;
-
+  if (/\b(pague|transferi|comprobante|saldo|deuda|cobro|cuanto debo)\b/u.test(text)) return null;
+  // Las menciones a productos pueden describir la compra que se está evaluando.
+  const purchaseRequest = /\b(?:quiero|quisiera|necesito|voy a (?:pedir|encargar|llevar)|me gustaria (?:pedir|comprar|encargar|llevar)|mandame|enviame|dame|pedido nuevo)\b/u;
+  const catalogQuestion = /\b(?:cuanto (?:cuesta[n]?|vale[n]?|sale[n]?|queda[n]?)|que precio|cual es el precio|(?:en|a) cuanto|tienen|venden|hay stock|me (?:da|dan|dices|mandas|envias|puede[n]? dar) (?:el |los )?precios?)\b/u;
+  const productQuantity = /^(?:\d+|un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(?:bandejas?|cajas?|huevos?|quesos?|aceitunas?|packs?|xl|jumbo)\b/u;
   const rating = text
     .replace(/^(?:[¡¿]?\s*(?:hola|buen[oa]s?\s+(?:dias?|tardes?|noches?))[\s,.!¡?¿]+)+/, '')
     .replace(/^(?:(?:les?|te) (?:doy|pongo) )?(?:un )?/, '');
-  const scoreMatch = rating.match(/^([1-5])(?:\s*\/\s*5\b|\s+de\s+5\b|\s*estrellas?\b)?(?![.,]\d|\s+(?:\d|(?:mil|lucas|pesos)\b))(?=$|\s|[.,!?]|\p{Extended_Pictographic})/u);
+  if (purchaseRequest.test(text) || catalogQuestion.test(text) || productQuantity.test(rating)) return null;
+
+  const negative = /\b(mala?|pesim[oa]|regular|decepcionad[oa]|no\s+me\s+gust\w*|no\s+quede\s+conforme|podria\s+mejorar|llego\s+mal|venia\s+mal)\b/u.test(text);
+  const positive = /\b(excelente|muy\s+bien|todo\s+bien|buena\s+experiencia|me\s+(?:encant\w*|gust\w*)|estan\s+ric[oa]s?|feliz|conforme|impecable)\b/u.test(text);
+  const priceFeedback = isPriceFeedback(text);
+  const scoreMatch = rating.match(/^([1-5])(?:\s*\/\s*5\b|\s+de\s+5\b|\s*estrellas?\b)?(?![.,]\d|\s+(?:\d|(?:mil|lucas|pesos)\b))(?=$|\s|[.,!?]|\p{Extended_Pictographic})/u)
+    || ((positive || negative || priceFeedback) && text.match(/(?:[.!?,]\s*|\b(?:gracias|nota|doy|pongo)\s+)([1-5])(?:\s*(?:\/\s*5|de\s+5|estrellas?))?[\s.!]*(?:\p{Extended_Pictographic}[\s.!]*)*$/u));
   if (scoreMatch) {
     const score = Number(scoreMatch[1]);
     return { score, sentiment: score >= 4 ? 'positive' : 'negative', text: raw };
   }
-
-  if (/\b(pague|transferi|comprobante|saldo|deuda|cobro|cuanto debo)\b/.test(text)) return null;
-
-  const negative = /\b(mala?|pesim[oa]|regular|decepcionad[oa]|no\s+me\s+gusto|no\s+quede\s+conforme|podria\s+mejorar|llego\s+mal|venia\s+mal)\b/.test(text);
-  const positive = /\b(excelente|muy\s+bien|todo\s+bien|buena\s+experiencia|me\s+encanto|feliz|conforme|impecable)\b/.test(text);
   if (negative) return { score: null, sentiment: 'negative', text: raw };
   if (positive) return { score: null, sentiment: 'positive', text: raw };
+  if (priceFeedback) return { score: null, sentiment: null, text: raw };
   return null;
 }
 
@@ -219,7 +229,9 @@ async function handleInboundFeedback(orgId, conversationId, message, pool = db.g
     needsHuman: negative,
     response: negative
       ? 'Gracias por contarnos. Lamento que tu primera experiencia no haya sido la esperada. Le paso tu comentario al equipo para que lo revise contigo por aquí.'
-      : '¡Muchas gracias por contarnos! Nos alegra saber que tu primera experiencia fue buena 😊',
+      : isPriceFeedback(normalizeText(parsed.text))
+        ? '¡Muchas gracias por contarnos! Tendremos presente tu comentario sobre el precio. 🙏'
+        : '¡Muchas gracias por contarnos! Nos alegra saber que tu primera experiencia fue buena 😊',
   };
 }
 

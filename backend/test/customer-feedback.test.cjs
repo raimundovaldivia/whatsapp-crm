@@ -125,3 +125,43 @@ test('si falla el registro de la encuesta, el turno no se deriva a cobranza', as
   assert.equal(result.skipped, true);
 });
 
+
+test('agradece la evaluación de precio aunque mencione huevos y ponga la nota al final', async () => {
+  const variants = [
+    ['Buenas tardes me gustaron los huevos se ven frescos vajar un poquito el precio pero estan ricos gracias. 5', 5],
+    ['4/5, los huevos estaban buenos, podrían bajar un poquito el precio', 4],
+    ['Los huevos estaban ricos, pero encontré un poco caro el precio. Nota 4', 4],
+    ['Podrían bajar un poquito el precio', null],
+    ['Excelente el queso, aunque un poco caro', null],
+  ];
+  for (const [message, score] of variants) {
+    let values;
+    const customerFeedback = serviceWith(async (_sql, args) => {
+      values = args;
+      return { rows: [{ id: 42 }] };
+    });
+    const pipeline = load('src/services/pipeline.js', {
+      '../db/database': {
+        getConversationById: async () => ({ pipeline_state: 'done' }),
+        getLastMessages: async () => assert.fail('La encuesta llegó al flujo comercial'),
+      },
+      './commercial': { consumeBotTurn: async () => {} },
+      './customer-feedback': customerFeedback,
+    });
+    const answer = await pipeline.processMessage(7, 22, message);
+    assert.equal(values[0], score, message);
+    assert.equal(values[2], message);
+    assert.match(answer.response, /muchas gracias.*comentario sobre el precio/iu);
+    assert.doesNotMatch(answer.response, /promo|descuento|\$/iu);
+    assert.equal(answer.newState, 'done');
+  }
+});
+
+test('preserva consultas y cantidades nuevas mientras la encuesta está pendiente', () => {
+  const service = serviceWith(async () => ({ rows: [] }));
+  for (const message of ['5 bandejas de huevos', 'Quiero 3 bandejas XL', '¿Cuánto cuestan los huevos?',
+    '¿Me da el precio por favor?', '5, ¿tienen aceitunas?', '5 lucas', '5.000', '5, ya pagué']) {
+    assert.equal(service.parseFeedbackReply(message), null, message);
+  }
+  assert.equal(service.parseFeedbackReply('2, los huevos llegaron mal y el precio era alto').sentiment, 'negative');
+});

@@ -851,3 +851,43 @@ test('corrige un cierre de despacho inventado por la IA antes de responder', asy
   const late = await pipeline.processMessage(1, 71, '¿Alcanzo para el despacho?', null, { now: new Date('2026-12-12T18:01:00Z') });
   assert.match(late.response, /Ya cerraron los pedidos/);
 });
+
+test('cotiza aceitunas vigentes y descarta queso retirado en una consulta después de la entrega', async () => {
+  const stateUpdates = [];
+  const pipeline = buildPipeline(null, 'draft', {
+    activeOrder: false,
+    pipelineState: 'done',
+    history: [{ direction: 'outbound', content: 'Tenemos queso fresco de 700 g a $10.000.' }],
+    products: [
+      { id: '41', title: 'Aceitunas negras 500 g', priceMin: 4500, inventoryQuantity: 8 },
+      { id: '42', title: 'Aceitunas zajadas 500 g', priceMin: 4000, inventoryQuantity: 0 },
+      { id: '43', title: 'Queso fresco 700 g', priceMin: 10000, active: false },
+    ],
+    stateUpdates,
+    salesAgent: { generateSalesResponse: async () => assert.fail('La cotización debe salir del catálogo') },
+  });
+  const result = await pipeline.processMessage(1, 71,
+    'Gracias ustedes, el joven me dijo que tienen aceitunas y quesos me da el precio por favor 🙏');
+  assert.match(result.response, /no tenemos queso disponible/iu);
+  assert.match(result.response, /Aceitunas negras 500 g: \$4\.500/iu);
+  assert.doesNotMatch(result.response, /700 g|10\.000|zajadas/iu);
+  assert.equal(result.newState, 'done');
+  assert.deepEqual(stateUpdates, []);
+});
+
+test('las consultas de queso sin stock conservan el pedido activo y el queso activo sigue cotizable', async () => {
+  for (const [stock, expected] of [[0, /no tenemos queso de cabra disponible/iu], [8, /\$7\.500/u]]) {
+    const stateUpdates = [];
+    const pipeline = buildPipeline(null, 'por_despachar', {
+      pipelineState: 'confirmed',
+      products: [{ id: '43', title: 'Queso de cabra', priceMin: 7500, inventoryQuantity: stock }],
+      stateUpdates,
+      updatedOrder: () => assert.fail('Una consulta no modifica el pedido'),
+    });
+    const result = await pipeline.processMessage(1, 71, '¿Cuánto cuesta el queso de cabra?');
+    assert.match(result.response, expected);
+    assert.match(result.response, /#DR-88/);
+    assert.equal(result.newState, 'confirmed');
+    assert.deepEqual(stateUpdates, []);
+  }
+});
