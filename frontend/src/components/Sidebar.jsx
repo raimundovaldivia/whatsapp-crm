@@ -70,7 +70,7 @@ class ConversationList extends Component {
 }
 
 export default function Sidebar({
-  conversations, drafts, selectedId, onSelect, loading, onRefresh, isMobile,
+  conversations, drafts, selectedId, onSelect, loading, inboxLoadFailed, onRefresh, isMobile,
   inboundRange, setInboundRange, canImportHistory,
   providerFilter = 'all', setProviderFilter, evolutionPhone = '', setEvolutionPhone,
 }) {
@@ -998,7 +998,13 @@ export default function Sidebar({
         borderTop: `1px solid ${colors.border}`, fontSize: '11px',
         color: colors.textSecondary, textAlign: 'center',
       }}>
-        {customers.size} {customers.size === 1 ? 'cliente' : 'clientes'}
+        {inboxLoadFailed ? (
+          <button type="button" onClick={onRefresh} style={{ border: 0, background: 'none', color: colors.textSecondary, cursor: 'pointer' }}>
+            Reintentar carga de conversaciones
+          </button>
+        ) : loading && customers.size > 0 ? 'Cargando más conversaciones…' : (
+          <>{customers.size} {customers.size === 1 ? 'cliente' : 'clientes'}</>
+        )}
       </div>
     </div>
     </>
