@@ -59,12 +59,47 @@ function paymentStatus(order) {
   return 'pending';
 }
 
+function hasPendingTransfer(order) {
+  return !isCashOrder(order) && paymentStatus(order) === 'pending'
+    && Number(order.balance) > 0 && Number(order.transfer_amount) > 0;
+}
+
 function canSendReminder(order) {
   // Durante un despliegue, la API anterior todavía no comprueba los vouchers de todo el cliente.
-  return !isCashOrder(order) && Object.hasOwn(order, 'customer_reviewable_proof_id')
-    && paymentStatus(order) === 'pending' && Number(order.balance) > 0 && Number(order.transfer_amount) > 0
+  return hasPendingTransfer(order) && Object.hasOwn(order, 'customer_reviewable_proof_id')
     && !order.evidence?.bank_movement_id && !order.customer_reviewable_proof_id
     && !['verified', 'pending', 'pre_verified'].includes(order.evidence?.voucher_status);
+}
+
+function voucherPhone(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  return /^9\d{8}$/.test(digits) ? `56${digits}` : digits;
+}
+
+function voucherRequestDraft(order, name, accounts) {
+  if (!order.label || !hasPendingTransfer(order)) return '';
+
+  const recipient = voucherPhone(order.customer_phone);
+  const key = orderKey(order);
+  const account = recipient && accounts.find(customer => customer.orders.some(item => orderKey(item) === key));
+  const pending = new Map([[key, order]]);
+  for (const item of account?.orders || []) {
+    if (item.label && hasPendingTransfer(item) && voucherPhone(item.customer_phone) === recipient) {
+      pending.set(orderKey(item), item);
+    }
+  }
+
+  const customerName = name?.trim();
+  const greeting = customerName ? `Hola, ${customerName}.` : 'Hola.';
+  const request = 'Si ya hiciste la transferencia, ¿nos puedes enviar el comprobante por este chat para verificar el pago? ¡Gracias!';
+  if (pending.size === 1) {
+    return `${greeting} Tenemos un saldo pendiente de ${CLP(order.balance)} por el pedido ${order.label}. ${request}`;
+  }
+
+  const orders = [...pending.values()].sort((a, b) => compareDates(a.charge_date, b.charge_date, 1));
+  const total = orders.reduce((sum, item) => sum + Number(item.balance), 0);
+  const details = orders.map(item => `• ${item.label} — ${CLP(item.balance)}`).join('\n');
+  return `${greeting} Estos son tus pedidos con saldo pendiente por transferencia:\n\n${details}\n\nTotal pendiente: ${CLP(total)}.\n\n${request}`;
 }
 
 function paymentDescription(order) {
@@ -638,11 +673,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     <button type="button" style={{ ...inputStyle, cursor:'pointer', whiteSpace:'nowrap' }}
       aria-label={`Ver chat del pedido ${order.label}`}
       onClick={() => {
-        const customerName = name?.trim();
-        const greeting = customerName ? `Hola, ${customerName}.` : 'Hola.';
-        const voucherRequest = order.label && canSendReminder(order)
-          ? `${greeting} Tenemos un saldo pendiente de ${CLP(order.balance)} por el pedido ${order.label}. Si ya hiciste la transferencia, ¿nos puedes enviar el comprobante por este chat para verificar el pago? ¡Gracias!`
-          : '';
+        const voucherRequest = voucherRequestDraft(order, name, data?.accounts || []);
         onOpenConversation(order.conversation_id, name, phone, order.label, voucherRequest);
       }}>Ver chat</button>
   );
