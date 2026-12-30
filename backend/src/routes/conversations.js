@@ -24,7 +24,11 @@ const inboundPolicy = require('../services/inbound-message-policy');
 const { todayISOChile } = require('../services/business-date');
 
 let io;
-function setSocketIO(socketIO) { io = socketIO; }
+function setSocketIO(socketIO) {
+  io = socketIO;
+  require('../services/webhook-inbox').registerDivaResumeHandler((orgId, conversationId, messageId) =>
+    require('../services/inbound-text').resumePendingEvolutionReply(orgId, conversationId, messageId, io));
+}
 
 async function outboundConfig(orgId, conversation = null, requestedChannelId = null) {
   if (requestedChannelId === 'official' || requestedChannelId === 'legacy') {
@@ -597,7 +601,11 @@ router.patch('/:id/agent-mode', async (req, res) => {
       notifyAdminHandoff(req.orgId, conv, 'Cambio manual desde el CRM');
     }
 
-    res.json({ success: true, data: await db.getConversationById(conv.id) });
+    const current = await db.getConversationById(conv.id, req.orgId);
+    if (mode === 'ai' && current?.agent_mode === 'ai' && current.whatsapp_provider === 'evolution') {
+      await require('../services/webhook-inbox').enqueueDivaResume(req.orgId, current.id);
+    }
+    res.json({ success: true, data: current });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
