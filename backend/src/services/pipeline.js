@@ -92,6 +92,43 @@ function folded(value) {
   return String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
+function activeOrderRequest(message) {
+  const input = folded(message).trim();
+  const question = /[¿?]|\b(?:tienen|venden|hay|cuanto|que precio|esta disponible|aceptan|se puede pagar)\b/u.test(input);
+  const conditional = /\b(?:si hay|si tienen|si queda|si es que|cuanto (?:sale|cuesta|queda)|(?:saber|consultar|preguntar) si)\b/u.test(input);
+  const cancellation = !question && !/\b(?:no|nunca)\s+(?:lo\s+)?(?:cancel|anul)\w*/u.test(input)
+    && /\b(?:cancela(?:r|lo|me|n)?|cancelemos|anula(?:r|lo|me|n)?|anulemos|no\s+(?:me\s+)?(?:despach(?:es|en)|mand(?:es|en)|envi(?:es|en))|ya no quiero (?:el|mi) pedido)\b/u.test(input)
+    && !/\b(?:no me|no lo|no)\s+(?:mand|envi|despach)\w*\s+(?:hoy|manana|tan tarde|tan temprano|antes|despues)\b/u.test(input);
+  const edit = !cancellation && !conditional
+    && !/\b(?:no|nunca)\s+(?:me\s+)?(?:agreg|sum|anad|quit|sac|cambi|modific|reemplaz|aument|pas|reprogram)\w*/u.test(input)
+    && (/\b(?:agreg|sum|anad|quit|sac|cambi|modific|reemplaz|aument|reprogram)\w*\b/u.test(input)
+      && (!question || /\b(?:puedes|pueden|podrias|podrian)\b/u.test(input))
+      || !question && /\b(?:mejor\s+(?:xl|jumbo|l|m|cafes?|blancos?|mixt[oa]s?|de\s+\d+|para\s+)|mi\s+(?:nueva\s+)?direccion\s+es|mi\s+(?:nuevo\s+)?telefono\s+es)\b/u.test(input));
+  const category = /\bquesos?\b/u.test(input) ? /\bquesos?\b/u
+    : /\baceitunas?\b/u.test(input) ? /\baceitunas?\b/u
+    : /\bmanjar\b/u.test(input) ? /\bmanjar\b/u
+    : /\b(?:huevos?|bandejas?|cajas?|xl|jumbo)\b/u.test(input) ? /\bhuevos?\b/u : null;
+  const qualifiers = [...input.matchAll(/\b(cabra|vaca|verde[s]?|morad[ao]s?|cafe[s]?|blanc[oa]s?|mixt[oa]s?|jumbo|xl|l|m|bandejas?|cajas?|20|30|60|100|120|180)\b/gu)]
+    .map(([, word]) => word.replace(/s$/u, '').replace(/(morad|blanc|mixt)a$/u, '$1o'));
+  const availability = question && category && /\b(?:tienen|venden|hay|cuanto|precio|disponible|valor|cuesta)\b/u.test(input);
+  const quantity = /^(?:\d{1,3}|un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)(?:[\s,.]+(?:por\s+favor|porfa|gracias))?[\s.!]*$/u.test(input);
+  return { input, question, cancellation, edit, category, qualifiers, availability,
+    quantity,
+    summary: /\b(?:que (?:pedi|compre|incluye|trae)|(?:me\s+)?confirmas?(?:te)? (?:mi|el) pedido|(?:quedo|esta) confirmado|resumen (?:de )?(?:mi|del|el) pedido|cuanto (?:era|es mi pedido|debo|tengo que pagar)|total (?:de )?(?:mi|del) pedido|estado (?:de )?(?:mi|del) pedido)\b/u.test(input),
+  };
+}
+
+function activeCatalogOptions(request, products) {
+  return pricing.flattenCatalog(products.filter(product => product && product.active !== false
+    && product.available !== false && Number(product.stock ?? product.inventoryQuantity ?? 1) !== 0))
+    .filter(item => {
+      const title = folded(item.title).replace(/\b(cafes|verdes|bandejas|cajas)\b/gu, word => word.slice(0, -1))
+        .replace(/\b(morad|blanc|mixt)[ao]s?\b/gu, '$1o');
+      return item.available && request.category.test(title)
+        && request.qualifiers.every(word => new RegExp('\\b' + word + '\\b', 'u').test(title));
+    });
+}
+
 function asksStoreLocation(message) {
   const question = folded(message)
     .replace(/[¿?¡!.,;:]+/g, ' ')
@@ -762,7 +799,8 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   const extraPrompt   = await db.getSetting(orgId, 'ai_system_prompt_extra') || '';
   const currentSalesState = await salesStateContext(db, orgId);
   const cheeseWeight = await db.getSetting(orgId, 'goat_cheese_weight');
-  const catalogFacts = cheeseWeight ? `Ficha general confirmada: cada pieza de queso de cabra fresco pasteurizado pesa ${cheeseWeight}. Esta especificación prevalece sobre pesos antiguos del historial, catálogo importado o promociones. No afirmes que pesa 800 g ni que tiene un peso fijo. No extrapoles este dato al queso de vaca ni a presentaciones especiales acordadas con clientes.` : '';
+  const availableGoatCheese = activeCatalogOptions(activeOrderRequest('¿Tienen queso de cabra?'), products).length > 0;
+  const catalogFacts = cheeseWeight && availableGoatCheese ? `Ficha general confirmada: cada pieza de queso de cabra fresco pasteurizado pesa ${cheeseWeight}. Esta especificación prevalece sobre pesos antiguos del historial, catálogo importado o promociones. No afirmes que pesa 800 g ni que tiene un peso fijo. No extrapoles este dato al queso de vaca ni a presentaciones especiales acordadas con clientes.` : '';
 
   const botRulesRaw   = await db.getSetting(orgId, 'bot_improvement_rules');
   let botRulesSection = '';
@@ -1108,11 +1146,66 @@ Reglas estrictas:
     }
   }
 
+  const activeRequest = activeOrder ? activeOrderRequest(userMessage) : null;
+  const editingActiveOrder = activeOrder && String(orderDraft?.editing_order_id || '') === String(activeOrder.id);
+  if (activeRequest && !autoConfirmReview) {
+    const label = crmOrderLabel(activeOrder.id);
+    const reply = response => ({ response, agentType: 'orders', newState: currentState });
+    if (activeRequest.availability || (activeRequest.edit && activeRequest.category)) {
+      const options = activeCatalogOptions(activeRequest, products);
+      if (!options.length && (activeRequest.availability || /\b(?:agreg|sum|anad)\w*\b/u.test(activeRequest.input))) {
+        const name = /\bcabra\b/u.test(activeRequest.input) ? 'queso de cabra' : 'ese producto o formato';
+        return reply('Por ahora no tenemos ' + name + ' disponible en el catálogo. Tu pedido ' + label + ' sigue registrado.');
+      }
+      if (activeRequest.availability && !activeRequest.edit) {
+        const showPrice = /\b(?:cuanto|precio|valor|cuesta)\b/u.test(activeRequest.input);
+        const optionsText = options.slice(0, 6).map(item => {
+          const quote = pricing.priceItems([{ product_name: item.title, product_id: item.product_id,
+            variant_id: item.variant_id, quantity: 1 }], products, {
+            specialPrices, customerPricing: orderCtx.xlContext,
+            campaignDiscounts: promotionContext?.campaignDiscounts || [],
+            categoryDiscounts: promotionContext?.categoryDiscounts || [],
+            discountPct: promotionContext?.discountPct || 0,
+            maxDiscountPct: promotionContext?.discountPct ? 100 : undefined,
+          });
+          return showPrice && quote.items[0]?.matched ? item.title + ': ' + pricing.fmt(quote.total) + ' por unidad' : item.title;
+        });
+        return reply('Opciones del catálogo: ' + optionsText.join('; ') + '. Tu pedido ' + label + ' sigue registrado.');
+      }
+    }
+    if (!editingActiveOrder && /^(?:no+[,.!\s]*gracias|nada\s+mas(?:[,.!\s]+gracias)?)[.!]*$/u.test(activeRequest.input)) {
+      return reply('¡De nada! 😊');
+    }
+    if (!chargeOrder && /\b(?:ya\s+(?:pague|transferi|deposite)|te\s+(?:transferi|deposite)|(?:esta|quedo)\s+pagado|recibieron\s+(?:el|mi)\s+comprobante)\b/u.test(activeRequest.input)) {
+      return reply(activeOrder.status === 'payment_received'
+        ? 'El pago de tu pedido ' + label + ' figura recibido.'
+        : 'Todavía no tengo el pago verificado para ' + label + '. Si aún no enviaste el comprobante, puedes adjuntarlo por aquí.');
+    }
+    if (activeRequest.quantity && !editingActiveOrder && !orderDraft?.additional_order_for_id) {
+      return reply('¿A qué producto te refieres con esa cantidad? Tu pedido ' + label + ' sigue registrado.');
+    }
+    if (activeRequest.summary && !activeRequest.edit && !activeRequest.cancellation && !chargeOrder) {
+      return reply('Tu pedido ' + label + ' está registrado. ' + activeOrderSummary + '.');
+    }
+    const deliveryQuestion = activeRequest.question && !activeRequest.edit
+      && (looksLikeDeliveryDateConfirmation(userMessage, history)
+        || /\b(?:manana o (?:en |por )?la tarde|(?:en|por) la manana|(?:en|por) la tarde)\b/u.test(activeRequest.input))
+      && !DELIVERY_STATUS_PATTERNS.some(pattern => pattern.test(userMessage));
+    if (deliveryQuestion) {
+      const date = toISODate(activeOrder.delivery_date);
+      return reply('Tu pedido ' + label + (date ? ' tiene como fecha registrada el ' + formatDateEs(date)
+        : ' todavía no tiene fecha de entrega asignada') + '. ' + (activeOrder.status === 'en_camino'
+        ? 'Ya está en camino.' : 'Aún no tengo una hora de entrega confirmada.'));
+    }
+  }
+
   // ── Fecha de entrega confirmada después de crear el pedido ──────────────
   // Resuelve mensajes como "¿ya para el lunes?" con el calendario publicado,
   // persiste la fecha y retira el pedido de cualquier ruta aún no iniciada.
   if (activeOrder && EDITABLE_OR_ACTIVE(activeOrder.status)
-      && looksLikeDeliveryDateConfirmation(userMessage, history)) {
+      && activeRequest.edit
+      && (looksLikeDeliveryDateConfirmation(userMessage, history)
+        || (activeRequest.edit && /\b(?:fecha|dia|reprogram\w*|mejor para)\b/u.test(activeRequest.input)))) {
     const requested = resolveExplicitDeliveryDate(userMessage, todayISOChile());
     if (requested.explicit && requested.conflict) {
       L.agent('orchestrator', 0);
@@ -1281,7 +1374,8 @@ Reglas estrictas:
       return { response: answer.response, agentType: 'sales', newState: answer.close ? 'exploring' : currentState };
     }
   }
-  const storeCustomPrompt = [deliveryAuthority, dateSection, whatsappReplyGuidance, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, eggOriginGuidance, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
+  const activeCatalogAuthority = activeOrder && 'Responde solo a la consulta actual. Para disponibilidad o precio usa exclusivamente el catálogo vigente y las cotizaciones verificadas. El historial, anuncios y contexto de tienda no prueban disponibilidad. Conserva el pedido registrado al responder y no pidas de nuevo sus datos.';
+  const storeCustomPrompt = [activeCatalogAuthority, deliveryAuthority, dateSection, whatsappReplyGuidance, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, eggOriginGuidance, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
   orderCtx.storeContext = storeCustomPrompt;
   if (newEggBoxes) orderCtx.storeContext += '\n\n' + eggBoxTransition.GUIDANCE;
 
@@ -1963,7 +2057,7 @@ REGLAS ABSOLUTAS:
   // compra inequívoca. Resolverla antes del clasificador y del agente de
   // escalación evita que respuestas breves como "Quiero 100 jumbo" terminen
   // derivadas a una persona aunque el template ya contiene producto y precio.
-  const chosenImmediatePromotion = promotions.selectedOffer(userMessage, promotionContext);
+  const chosenImmediatePromotion = !activeOrder && promotions.selectedOffer(userMessage, promotionContext);
   if (chosenImmediatePromotion && !isFutureOrderIntent(userMessage)) {
     const latestOutbound = history.slice().reverse().find(message => message.direction === 'outbound');
     const correctsJustConfirmedOrder = activeOrder
@@ -2363,8 +2457,7 @@ REGLAS ABSOLUTAS:
   // flujo transaccional de cancelación antes que una escalación genérica.
   // Si el pedido ya salió a reparto, ese mismo flujo conserva la derivación
   // humana y no modifica el estado automáticamente.
-  const explicitActiveOrderCancellation = !!activeOrder
-    && ordersAgent.isCancelDuringCollection(userMessage);
+  const explicitActiveOrderCancellation = activeRequest?.cancellation;
 
   // ── Preferencia / restricción de horario de entrega ────────────────────
   // "a las 15:00", "no tan tarde", "temprano", "tengo restricción de horario",
@@ -2390,12 +2483,13 @@ REGLAS ABSOLUTAS:
   const isDropOffInstruction = /^(?:que\s+)?(?:d[eé]jen|dejar|entreguen)(?:los?|las?)?(?:\s+(?:los|las|el|la)\s+(?:huevos|huesos|pedido|caja|bandeja))?\s+(?:en|con)\s+(?:(?:la|el)\s+)?(?:conserjer[ií]a|porter[ií]a|conserje|portero)[.!\s]*$/iu.test(dropOffMessage);
   // Los cambios de productos y las cancelaciones siguen su propio flujo.
   const looksLikeProductChange = /\b(agrega|añade|anade|quita|saca|cambia|otra|otro|m[aá]s|bandeja|caja|docena|talla|xl|jumbo|huevos?|aceitunas?)\b/i.test(userMessage);
-  const looksLikeCancel = ordersAgent.isCancelDuringCollection(userMessage) || intentResult?.intent === 'cancel_order';
+  const looksLikeCancel = activeRequest ? activeRequest.cancellation
+    : ordersAgent.isCancelDuringCollection(userMessage) || intentResult?.intent === 'cancel_order';
   const isDeliveryPref = activeOrder
     && EDITABLE_OR_ACTIVE(activeOrder.status)
     && userMessage.length <= 500
     && !looksLikeCancel
-    && (isDropOffInstruction || (!looksLikeProductChange && DELIVERY_PREF_PATTERNS.some(p => p.test(userMessage))));
+    && (isDropOffInstruction || (!activeRequest.question && !looksLikeProductChange && DELIVERY_PREF_PATTERNS.some(p => p.test(userMessage))));
 
   if (isDeliveryPref) {
     const pref = userMessage.trim().slice(0, 200);
@@ -2602,14 +2696,19 @@ REGLAS ABSOLUTAS:
   const resumesReviewedOrder = orderDraft?._reviewed_order && orderDraft.items?.length
     && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
       || require('./egg-order-color').isColorOnlyReply(userMessage));
-  if (currentState === 'collecting_order' || (!activeOrder && resumesReviewedOrder)) {
+  if ((!activeOrder || editingActiveOrder || orderDraft?.additional_order_for_id)
+      && (currentState === 'collecting_order' || (!activeOrder && resumesReviewedOrder))
+      && !explicitActiveOrderCancellation) {
     L.agent('orders', 0);
     return await handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto, orderCtx);
   }
 
   // ── Paso 1: Orquestador clasifica la intención ──────────────────
   const classifiedIntent = intentResult || { intent: 'interested', confidence: 0.9 };
-  const intent = explicitActiveOrderCancellation ? 'cancel_order' : classifiedIntent.intent;
+  const intent = explicitActiveOrderCancellation ? 'cancel_order'
+    : activeRequest?.edit ? 'modify_order'
+    : activeOrder && ['cancel_order', 'modify_order'].includes(classifiedIntent.intent) ? 'interested'
+    : classifiedIntent.intent;
   const { confidence } = classifiedIntent;
   L.intent(intent, Math.round(confidence * 100), 0);
   console.log(`[Pipeline] Intent: ${intent} (${Math.round(confidence * 100)}%) | State: ${effectiveState}${isTemplateReply ? ' 🔥 WARM LEAD' : ''}`);
@@ -2879,6 +2978,8 @@ REGLAS ABSOLUTAS:
     const editDraft = {
       editing_order_id: activeOrder.id,
       customer_name: activeOrder.customer_name || undefined,
+      customer_phone: activeOrder.customer_phone || conversation.phone_number || undefined,
+      delivery_date: toISODate(activeOrder.delivery_date) || undefined,
       address: addr.address || addr.address1 || undefined,
       ...addressDetails(addr),
       city:    addr.city || undefined,
@@ -2904,6 +3005,7 @@ REGLAS ABSOLUTAS:
   const isStatusQuestion = /c[oó]mo\s+va|cu[aá]ndo\s+(llega|viene|sale|lo\s+mandan)|estado\s+de\s+mi\s+pedido|ya\s+(lo\s+)?(mandaron|enviaron|sali[oó]|despacharon)|d[oó]nde\s+(viene|est[aá])\s+mi\s+pedido/iu.test(userMessage);
   const recentActiveOrder = !!activeOrder && (Date.now() - new Date(activeOrder.created_at || 0).getTime()) < 24 * 3600 * 1000;
   const goesToOrders = (txt) => {
+    if (activeOrder && !editingActiveOrder && !requestsAdditionalOrder(userMessage)) return false;
     if (salesAgent.isReadyToOrder(txt)) return true;
     if (BUY_INTENTS.includes(intent) && !isStatusQuestion && !recentActiveOrder && ordersAgent.claimsRegistered(txt)) {
       console.warn(`[Pipeline] ⚠️  Ventas afirmó "pedido registrado" sin pedido — delegando al agente de pedidos (conv ${conversationId})`);
@@ -2928,7 +3030,7 @@ REGLAS ABSOLUTAS:
   // la vigencia de la promo, la selección posterior ("60 Jumbo") debe entrar
   // al pedido real aunque el clasificador no repita la intención de compra.
   const chosenFuturePromotion = promotions.selectedOffer(userMessage, promotionContext);
-  if (chosenFuturePromotion && (orderDraft?.delivery_date || isFutureOrderIntent(userMessage))) {
+  if (!activeOrder && chosenFuturePromotion && (orderDraft?.delivery_date || isFutureOrderIntent(userMessage))) {
     try {
       let deliveryDate = orderDraft?.delivery_date;
       if (!deliveryDate) {
@@ -2953,7 +3055,8 @@ REGLAS ABSOLUTAS:
   }
 
   // ── Intención futura EXPLÍCITA: "para el viernes", "la próxima semana" ──
-  if ((BUY_INTENTS.includes(intent) || isTemplateReply || currentState === 'future_interest') &&
+  if ((!activeOrder || requestsAdditionalOrder(userMessage))
+      && (BUY_INTENTS.includes(intent) || isTemplateReply || currentState === 'future_interest') &&
       isFutureOrderIntent(userMessage)) {
     try {
       return await scheduleExplicitFutureOrder();
@@ -3023,7 +3126,7 @@ REGLAS ABSOLUTAS:
   // desvío podía quitar productos del pedido (por ejemplo, declarar agotado un
   // queso que acabábamos de ofrecer en la campaña). Pedidos toma la lista
   // completa, la valoriza y muestra el resumen antes de confirmar.
-  if (intent === 'wants_to_order') {
+  if (intent === 'wants_to_order' && (!activeOrder || editingActiveOrder || requestsAdditionalOrder(userMessage))) {
     L.agent('orders', 0);
     return handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft || {}, productosTexto, orderCtx);
   }
@@ -3262,6 +3365,10 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       || String(checkout.pendingReview(history)?.id) !== String(autoConfirmReview.messageId))) {
     return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
   }
+  if (orderDraft.editing_order_id && (String(existingOrder?.id || '') !== String(orderDraft.editing_order_id)
+      || !['draft', 'nuevo', 'sent', 'payment_received', 'por_despachar'].includes(existingOrder?.status))) {
+    return { response: 'Ese pedido ya no está disponible para editar por este chat. El equipo puede revisarlo.', agentType: 'orders', newState: 'done', switchToHuman: true };
+  }
   if (existingOrder && !orderDraft.editing_order_id) {
     if (requestsAdditionalOrder(userMessage)) {
       orderDraft.additional_order_for_id = existingOrder.id;
@@ -3306,7 +3413,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const handoffCheckout = async () => {
     await db.setAgentMode(conversationId, 'coordinating');
     return {
-      response: 'Disculpa, no resolví tu consulta. Le paso al equipo el pedido y lo que nos escribiste para que te ayuden por aquí; no necesitas repetir tus datos. Todavía no he creado el pedido.',
+      response: 'Le paso al equipo tu consulta para que te ayuden por aquí; no necesitas repetir tus datos. ' + (existingOrder ? 'Tu pedido sigue registrado.' : 'Todavía no he creado el pedido.'),
       agentType: 'orders', newState: 'collecting_order', switchToHuman: true,
       escalationReason: 'Consulta pendiente durante la revisión del pedido; evitar repetir el resumen',
     };
@@ -3870,7 +3977,10 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
     const autoConfirm = !asksPrice && !changesEggColor && orderCtx.autoConfirmEnabled
       && checkout.canOfferAutoConfirmation(updatedDraft, userMessage, history, orderNow);
-    const review = [paymentAnswer, checkout.reviewReply(updatedDraft, priced, autoConfirm)].filter(Boolean).join('\n\n');
+    const reviewText = checkout.reviewReply(updatedDraft, priced, autoConfirm);
+    const review = [paymentAnswer, updatedDraft.editing_order_id ? reviewText
+      .replace('antes de crear tu pedido', 'antes de actualizar tu pedido')
+      .replace('El pedido todavía no está creado y la entrega está pendiente de confirmación.', 'Tu pedido sigue vigente con sus datos anteriores hasta que confirmes estos cambios.') : reviewText].filter(Boolean).join('\n\n');
     const response = asksPrice ? `${checkout.priceReply(priced, products, { includeSummary: false })}\n\n${review}` : review;
     return { response, agentType: 'orders', newState: 'collecting_order',
       ...(autoConfirm ? { promptVersion: checkout.AUTO_CONFIRM_REVIEW } : {}) };
@@ -3948,6 +4058,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
           items: JSON.stringify(itemsForDb),
           total_price: priced.total,
           customer_name: updatedDraft.customer_name,
+          ...(customerPhone ? { customer_phone: customerPhone } : {}),
           shipping_address: JSON.stringify(shippingAddress),
           customer_modified: true,
           ...(orderNote ? { delivery_note: orderNote } : {}),
