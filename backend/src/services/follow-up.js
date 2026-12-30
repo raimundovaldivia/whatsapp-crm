@@ -221,6 +221,15 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
         continue;
       }
       const delivery = candidate.delivery_info ? JSON.parse(candidate.delivery_info) : null;
+      const yearEnd = salesClosing.yearEndDispatch(now, true);
+      if (yearEnd) {
+        const { getPool } = require('../db/database');
+        const context = await require('./xl-welcome-pricing').context(getPool(), candidate.organization_id, null);
+        if (context.enabled) {
+          skipped++;
+          continue;
+        }
+      }
       const cutoffTime = salesClosing.deliveryCutoff(delivery, now);
       const weekdaysOnly = salesClosing.weekdaysOnlySchedule(delivery);
       const policy = salesClosing.sameDayPolicy({
