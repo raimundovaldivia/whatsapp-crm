@@ -312,7 +312,9 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
   const drawerCanReply = Boolean(onSendChatReply && drawerConversationId && !drawerLoading && !drawerError);
   const drawerSendDisabled = !drawerCanReply || drawerSending || drawerTransferLoading || !drawerDraft.trim();
   const drawerShortcutDisabled = !drawerCanReply || drawerSending || drawerTransferLoading || Boolean(drawerDraft.trim());
-  const drawerVoucherRequest = convDrawer?.accountsRefresh === accountsRefresh ? convDrawer.voucherRequest : '';
+  const currentVoucherRequest = convDrawer?.accountsRefresh === accountsRefresh ? convDrawer.voucherRequest : '';
+  const drawerVoucherRequest = currentVoucherRequest
+    || 'Si ya hiciste la transferencia, ¿nos puedes enviar el comprobante por este chat para revisarlo? ¡Gracias!';
 
   const insertDrawerReply = text => {
     setDrawerDrafts(drafts => drafts[drawerConversationId]?.trim() ? drafts : {
@@ -346,9 +348,9 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
   };
 
   const refreshDrawerAccounts = () => {
-    if (drawerVoucherRequest) {
+    if (currentVoucherRequest) {
       setDrawerDrafts(drafts => Object.fromEntries(
-        Object.entries(drafts).filter(([, text]) => text !== drawerVoucherRequest),
+        Object.entries(drafts).filter(([, text]) => text !== currentVoucherRequest),
       ));
     }
     setAccountsRefresh(value => value + 1);
@@ -1767,12 +1769,10 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
                   aria-busy={drawerTransferLoading} style={ui.btn(colors, 'secondary')}>
                   {drawerTransferLoading ? 'Cargando datos…' : 'Datos de transferencia'}
                 </button>
-                {drawerVoucherRequest && (
-                  <button type="button" onClick={() => insertDrawerReply(drawerVoucherRequest)}
-                    disabled={drawerShortcutDisabled} style={ui.btn(colors, 'secondary')}>
-                    Pedir comprobante
-                  </button>
-                )}
+                <button type="button" onClick={() => insertDrawerReply(drawerVoucherRequest)}
+                  disabled={drawerShortcutDisabled} style={ui.btn(colors, 'secondary')}>
+                  Pedir comprobante
+                </button>
               </div>
               <div style={{ display: 'flex', alignItems: 'flex-end', gap: '8px' }}>
                 <textarea
