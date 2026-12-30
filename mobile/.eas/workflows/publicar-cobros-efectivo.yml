@@ -1,4 +1,4 @@
-name: Publicar pin de cobros en Despachos
+name: Publicar acceso al mapa antes de iniciar el reparto
 jobs:
   publish_production:
     name: Publicar Despachos para Android
@@ -9,4 +9,4 @@ jobs:
     params:
       platform: android
       channel: production
-      message: 'Despachos: estado de transferencias en las visitas de cobro'
+      message: 'Despachos: ver mapa de la ruta con pedidos pendientes'
