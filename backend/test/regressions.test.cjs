@@ -380,7 +380,7 @@ test('assigned driver can correct an address without crossing route or organizat
     assert.equal(wrongOrg.code,404);
   } finally {await f.engine.close();}
 });
-test('admin can append a stop to an active route and invalidates the load checklist',async()=>{
+test('driver reviews a new stop on an active route while the initial checklist stays checked',async()=>{
   const f=await fixture();const sent=[];
   try {
     await f.engine.exec(`
@@ -403,12 +403,29 @@ test('admin can append a stop to an active route and invalidates the load checkl
     },res);
     assert.equal(res.code,200,JSON.stringify(res.body));
     assert.equal(res.body.added,1);
-    assert.equal(res.body.checklistInvalidated,true);
+    assert.equal(res.body.checklistInvalidated,false);
     const stored=(await f.query('SELECT orders,optimized_route,load_checklist FROM delivery_routes WHERE id=1')).rows[0];
     assert.deepEqual(stored.orders.map(order=>order.id),[1,5]);
     assert.deepEqual(stored.optimized_route.map(stop=>[stop.id,stop.stopNumber]),[[1,1],[5,2]]);
-    assert.equal(stored.load_checklist.__invalidated,true);
-    assert.equal(stored.load_checklist['Producto anterior'],undefined);
+    assert.equal(stored.load_checklist['Producto anterior'],true);
+    const extra=stored.load_checklist.__routeLoadExtras.bot_5;
+    assert.equal(extra.reviewed,false);
+    assert.equal(typeof extra.revision,'string');
+
+    const review=async(userId,orgId)=>{
+      const result=response();
+      await handler(router,'patch','/routes/1/load-extras')({
+        orgId,userId,role:'repartidor',params:{id:'1'},
+        body:{orders:[{key:'bot_5',revision:extra.revision}]},
+      },result);
+      return result;
+    };
+    assert.equal((await review(11,1)).code,404);
+    assert.equal((await review(10,2)).code,404);
+    assert.equal((await review(10,1)).code,200);
+    const reviewed=(await f.query('SELECT load_checklist FROM delivery_routes WHERE id=1')).rows[0].load_checklist;
+    assert.equal(reviewed['Producto anterior'],true);
+    assert.equal(reviewed.__routeLoadExtras.bot_5.reviewed,true);
     const added=(await f.query('SELECT status,dispatch_count FROM orders WHERE id=5')).rows[0];
     assert.equal(added.status,'en_camino');
     assert.equal(added.dispatch_count,1);
