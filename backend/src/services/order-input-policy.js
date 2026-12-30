@@ -81,7 +81,7 @@ function instructionClauses(value = '') {
   return text.split(/[.;,!]+/u).map(part => part.trim()).filter(Boolean);
 }
 
-const orderApproval = /^(?:(?:esta )?ok(?:ay|ey|a)? (?:con )?(?:el|mi|este) pedido|(?:el|mi|este) pedido esta ok(?:ay|ey|a)?|confirmo (?:(?:el|mi|este) )?pedido)(?:[,. ]+(?:muchas )?gracias)?[.!]*$/u;
+const orderApproval = /^(?:(?:esta )?ok(?:ay|ey|a)? (?:con )?(?:el|mi|este) pedido|(?:el|mi|este) pedido esta ok(?:ay|ey|a)?|confirmo (?:(?:el|mi|este) )?pedido|(?:si+|dale|ok(?:ay|ey|a)?)[, .]+(?:por favor[, .]+)?confirm(?:ar|a|alo)(?: (?:(?:el|mi|este) )?pedido)?(?:[, ]+por favor)?)(?:[,. ]+(?:muchas )?gracias)?[.!]*$/u;
 
 function checkoutCheeseQuestion(value = '') {
   const text = normalize(value);

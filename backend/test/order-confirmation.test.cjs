@@ -130,7 +130,9 @@ for (const { label, message, previous, quantity } of [
   });
 }
 
-for (const message of ['Todo bien', 'Todo ok', 'Esta correcto', 'Sí correcto', 'Si correcto\nGracias',
+for (const message of ['Si confirmar', 'Sí, confirmar', 'Sí, por favor confirma mi pedido',
+  'Sí, confírmalo por favor', 'Dale, confirma el pedido', 'Ok confirmar pedido', 'Sí confirmar, gracias',
+  'Todo bien', 'Todo ok', 'Esta correcto', 'Sí correcto', 'Si correcto\nGracias',
   'Si es correcto', 'Sí, es correcto.', 'Sí es correcto\nGracias', 'Bu\nBueno', 'Bu\r\nBueno, gracias',
   'Sí, necesito me lo envíen\nPor favor', 'Está todo correcto', 'Dale perfecto']) {
   test(`confirmación habitual cierra el resumen enviado sin reinterpretarlo: ${message}`, async () => {
@@ -149,11 +151,41 @@ for (const message of ['Todo bien', 'Todo ok', 'Esta correcto', 'Sí correcto', 
   });
 }
 
+test('un «Si confirmar» después del recordatorio conserva y aprueba el resumen de la bandeja L', async () => {
+  const initial = 'Necesito huevos para la casa\n1 bandeja mixta\nCalle de prueba 4182 Milagro 2';
+  const reviewTime = '2026-12-29T23:32:00Z';
+  const history = [{ direction: 'inbound', content: initial, created_at: reviewTime }];
+  const product = 'Huevos L mixtos · Bandeja de 30';
+  const f = fixture({ history, webPricing: true, draft: { ...draft(), delivery_date: undefined,
+    items: [{ product_name: product, quantity: 1 }] },
+    products: [{ id: 7, title: product, price: 7992, stock: 20, active: true }],
+    extract: (previous, count) => count === 1 ? previous : { ...previous, items: [] },
+  });
+  const review = await f.pipeline.processMessage(7, 91, initial, null, { now: reviewTime });
+  assert.equal(review.promptVersion, 'order-review-auto-confirm-5min');
+  assert.match(review.response, /7\.992/);
+  assert.equal(f.calls.orders.length, 0);
+  history.push({ direction: 'outbound', content: review.response, created_at: reviewTime },
+    { direction: 'outbound', content: 'Tu pedido sigue pendiente. ¿Confirmas el pedido tal como aparece en el resumen? Si necesitas cambiar algo, dime qué cambiamos.' },
+    { direction: 'inbound', content: 'Si confirmar' });
+  const answer = await f.pipeline.processMessage(7, 91, 'Si confirmar', null, { now: '2026-12-30T00:34:00Z' });
+  assert.equal(answer.orderCreated.orderId, 812);
+  assert.equal(answer.switchToHuman, undefined);
+  assert.equal(f.calls.extractions, 1);
+  assert.equal(f.calls.orders.length, 1);
+  assert.equal(f.calls.orders[0].items[0].quantity, 1);
+  assert.match(answer.response, /Huevos L mixtos.*7\.992/);
+});
+
 test('las nuevas afirmaciones no aceptan condiciones, preguntas ni cambios', () => {
-  for (const message of ['Todo bien pero cambia a dos', 'Todo ok pero cambia a dos', '¿Todo ok?', 'Está correcto?', 'Si correcto pero no lo envíes',
+  for (const message of ['¿Sí confirmar?', 'Sí confirmar si llega mañana',
+    'Sí confirmar pero agrega otra bandeja', 'No confirmar', 'Sí confirmar el teléfono',
+    'Sí confirmar. Cancela el pedido', 'Todo bien pero cambia a dos', 'Todo ok pero cambia a dos', '¿Todo ok?', 'Está correcto?', 'Si correcto pero no lo envíes',
     'Sí necesito que lo envíen mañana', 'Si esta dirección', 'Si necesito que llegue hoy',
     'Todo bien si llega mañana', 'Gracias', 'Por favor',
     '¿Sí es correcto?', 'Sí es correcto pero cambia la dirección',
+    '¿Sí confirmar?', 'Sí confirmar si llega mañana', 'Sí confirmar pero agrega otra bandeja',
+    'No confirmar', 'Sí confirmar el teléfono', 'Sí confirmar. Cancela el pedido',
     'Sí es correcto si llega mañana', 'Sí es correcto, agrega otra bandeja',
     'No, no es correcto', 'Sí es correcto el teléfono', 'Bu', 'Bu Bueno',
     'No\nBu\nBueno', 'Bu?\nBueno', 'Bu\n¿Bueno?', 'Bu\nBueno si llega mañana',
