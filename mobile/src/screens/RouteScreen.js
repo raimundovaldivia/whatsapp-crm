@@ -340,6 +340,10 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             <Text style={s.preStartText}>Revisa y marca cada producto antes de comenzar el reparto.</Text>
           </View>
 
+          <TouchableOpacity onPress={openRouteMap} style={s.mapsBtn} accessibilityRole="button">
+            <Text style={s.mapsBtnText}>Ver mapa de la ruta</Text>
+          </TouchableOpacity>
+
           {cashCollections.filter(visit => visit.status === 'transfer_review').map(visit => (
             <View key={visit.id} style={s.moneyCard}>
               <Text style={s.moneyTitle}>{visit.customer_name} · {visit.order_label}</Text>
@@ -352,12 +356,6 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             <View style={s.preStartStat}><Text style={s.preStartStatValue}>{loadCount(routeLoad.totalPackages)}</Text><Text style={s.preStartStatLabel}>Bultos/piezas</Text></View>
             <View style={s.preStartStat}><Text style={[s.preStartStatValue, loadComplete && { color: C.green }]}>{checkedLoad}/{manifest.length}</Text><Text style={s.preStartStatLabel}>Revisados</Text></View>
           </View>
-
-          {cashCollections.some(visit => ['pending', 'transfer_review'].includes(visit.status)) && (
-            <TouchableOpacity onPress={openRouteMap} style={s.mapsBtn} accessibilityRole="button">
-              <Text style={s.mapsBtnText}>Ver mapa de la ruta</Text>
-            </TouchableOpacity>
-          )}
 
           {priorityCount > 0 && (
             <View style={s.priorityNotice}>
