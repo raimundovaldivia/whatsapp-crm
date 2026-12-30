@@ -256,7 +256,7 @@ async function runCustomerFeedback(io = null, now = new Date()) {
   return summary;
 }
 
-async function handleInboundFeedback(orgId, conversationId, message, pool = db.getPool()) {
+async function handleInboundFeedback(orgId, conversationId, message, pool = db.getPool(), { followUpOnly = false } = {}) {
   const turn = splitFeedbackTurn(message);
   if (!turn) return null;
   const { parsed, remainingMessage } = turn;
@@ -265,7 +265,7 @@ async function handleInboundFeedback(orgId, conversationId, message, pool = db.g
        SELECT f.* FROM customer_feedback_requests f
         WHERE f.organization_id = $4 AND f.conversation_id = $5
           AND (
-            (f.status = 'sent' AND f.sent_at > NOW() - INTERVAL '7 days')
+            (NOT $10::boolean AND f.status = 'sent' AND f.sent_at > NOW() - INTERVAL '7 days')
             OR (f.status = 'replied' AND f.replied_at > NOW() - INTERVAL '5 minutes'
                 AND ($6::boolean OR (f.score IS NULL AND NOT EXISTS (
                   SELECT 1 FROM messages m WHERE m.conversation_id = f.conversation_id
@@ -292,7 +292,7 @@ async function handleInboundFeedback(orgId, conversationId, message, pool = db.g
             updated_at = NOW()
        FROM data d WHERE f.id = d.id
        RETURNING f.*, d.sentiment AS previous_sentiment, d.new_text`,
-    [parsed.score, parsed.sentiment, parsed.text, orgId, conversationId, parsed.hasComment, POSITIVE_ACK, PRICE_ACK, NEGATIVE_ACK]
+    [parsed.score, parsed.sentiment, parsed.text, orgId, conversationId, parsed.hasComment, POSITIVE_ACK, PRICE_ACK, NEGATIVE_ACK, followUpOnly]
   );
   if (!request) return null;
   const needsHuman = parsed.sentiment === 'negative' && request.previous_sentiment !== 'negative';
@@ -306,6 +306,16 @@ async function handleInboundFeedback(orgId, conversationId, message, pool = db.g
     needsHuman: needsHuman && !duplicate,
     response: duplicate ? null : needsHuman ? NEGATIVE_ACK : parsed.price ? PRICE_ACK : POSITIVE_ACK,
   };
+}
+
+async function recordFeedbackAfterHandoff(orgId, conversation, message) {
+  if (conversation.agent_mode !== 'coordinating'
+      || !conversation.last_escalation_reason?.startsWith('Feedback negativo de primera compra')) return;
+  try {
+    await handleInboundFeedback(orgId, conversation.id, message, db.getPool(), { followUpOnly: true });
+  } catch (error) {
+    console.warn('[CustomerFeedback] No se pudo completar la encuesta derivada:', error.message);
+  }
 }
 
 function startCustomerFeedbackJob(io = null) {
@@ -325,5 +335,6 @@ module.exports = {
   setRequestStatus,
   runCustomerFeedback,
   handleInboundFeedback,
+  recordFeedbackAfterHandoff,
   startCustomerFeedbackJob,
 };

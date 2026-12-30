@@ -202,7 +202,7 @@ test('fusiona atómicamente nota y comentario en ambos órdenes con una ventana 
       );
       CREATE TABLE messages (conversation_id INT, direction TEXT, created_at TIMESTAMPTZ, content TEXT);
       INSERT INTO customer_feedback_requests(organization_id, conversation_id, status, sent_at)
-        SELECT 7, generate_series(20, 28), 'sent', NOW();
+        SELECT 7, generate_series(20, 30), 'sent', NOW();
       INSERT INTO customer_feedback_requests(organization_id, conversation_id, status, sent_at)
         VALUES (8, 20, 'sent', NOW());
     `);
@@ -265,5 +265,45 @@ test('fusiona atómicamente nota y comentario en ambos órdenes con una ventana 
     assert.equal((await read(28)).score, 5);
     assert.equal((await read(28)).feedback_text, 'Les doy un 5\nPodrían bajar el precio');
 
+    const bad = await service.handleInboundFeedback(7, 29, '2');
+    assert.equal(bad.needsHuman, true);
+    const coordinating = { id: 29, agent_mode: 'coordinating',
+      last_escalation_reason: 'Feedback negativo de primera compra (2/5)' };
+    await service.recordFeedbackAfterHandoff(7, { ...coordinating, last_escalation_reason: 'Otro caso' }, 'Llegaron tarde');
+    assert.equal((await read(29)).feedback_text, '2');
+    await service.recordFeedbackAfterHandoff(7, coordinating, 'Llegaron tarde');
+    assert.equal((await read(29)).feedback_text, '2\nLlegaron tarde');
+    assert.equal((await read(29)).score, 2);
+    await service.recordFeedbackAfterHandoff(7, { ...coordinating, id: 30 }, 'Llegaron tarde');
+    assert.equal((await read(30)).status, 'sent');
+
   } finally { await engine.close(); }
+});
+
+test('Evolution completa una encuesta derivada mientras el equipo conserva el control', async () => {
+  const conversation = { id: 22, agent_mode: 'coordinating', pipeline_state: 'done',
+    last_escalation_reason: 'Feedback negativo de primera compra (2/5)', last_escalation_at: new Date() };
+  const calls = [];
+  const service = load('src/services/inbound-text.js', {
+    '../db/database': {
+      upsertConversation: async () => conversation,
+      saveMessage: async () => ({ id: 11 }),
+      updateConversationLastMessage: async () => {},
+      getConversationById: async () => conversation,
+      getLastMessages: async () => [],
+    },
+    './bot-execution': { createBotExecution: () => ({ run: fn => fn(), record: async (_state, data) => calls.push(data?.reason) }) },
+    './marketing-opt-out': { recordMarketingOptOut: async () => false },
+    './conversation-mode': { resumeDivaOnInbound: async () => false },
+    './customer-feedback': { recordFeedbackAfterHandoff: async (...args) => {
+      assert.deepEqual(args, [7, conversation, 'Llegaron tarde']);
+      calls.push('survey');
+    } },
+    './pipeline': { processMessage: async () => assert.fail('Diva no debe responder durante la atención del equipo') },
+  });
+  await service.processInboundText({
+    org: { id: 7 }, whatsappConfig: { provider: 'evolution' },
+    parsed: { from: '56900000000', messageId: 'mock-11', text: 'Llegaron tarde' },
+  });
+  assert.deepEqual(calls.filter(Boolean), ['survey', 'TEAM_HANDLING']);
 });

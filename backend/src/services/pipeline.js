@@ -364,8 +364,8 @@ async function processMessage(orgId, conversationId, userMessage, log = null, op
     };
   }
   if (surveyReply?.switchToHuman) {
-    await db.setAgentMode(conversationId, 'coordinating');
     await db.setLastEscalation(conversationId, surveyReply.feedbackText, surveyReply.escalationReason);
+    await db.setAgentMode(conversationId, 'coordinating');
     result = {
       ...result,
       switchToHuman: true,
