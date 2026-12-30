@@ -5,6 +5,7 @@ import ConversationItem from './ConversationItem.jsx';
 import { conversationsAPI, api } from '../utils/api.js';
 import { useTheme } from '../theme.js';
 import { comparablePhone } from '../utils/chat-channels.js';
+import { groupInboxCustomers, inboxCustomerKey } from '../utils/inbox-conversations.mjs';
 
 const recoveryReasons = {
   conversation_changed: 'El chat cambió durante la revisión',
@@ -229,14 +230,16 @@ export default function Sidebar({
   };
   const hotPriority = c => c.pipeline_state === 'collecting_order' ? 2 : c.pipeline_state === 'interested' ? 1 : 0;
 
-  const aiCount    = conversations.filter(c => c.agent_mode === 'ai').length;
-  const coordinatingCount = conversations.filter(c => c.agent_mode === 'coordinating' && c.attention_state === 'requires_human').length;
-  const humanCount = conversations.filter(c => c.agent_mode === 'human').length;
-  const humanUnread = conversations.filter(c => c.agent_mode === 'human' && c.unread_count > 0).length;
-  const unreadCount = conversations.filter(c => c.unread_count > 0).length;
-  const attentionCount = conversations.filter(c => ['requires_human', 'bot_unanswered'].includes(c.attention_state)).length;
-  const hotCount    = conversations.filter(c => HOT_TEMPERATURES.includes(c.lead_temperature) && !c.hot_lead_excluded && c.attention_state !== 'no_response_needed').length;
-  const stalledCount = conversations.filter(isStalled).length;
+  const customers = groupInboxCustomers(conversations);
+  const customerCount = predicate => new Set(conversations.filter(predicate).map(inboxCustomerKey)).size;
+  const aiCount    = customerCount(c => c.agent_mode === 'ai');
+  const coordinatingCount = customerCount(c => c.agent_mode === 'coordinating' && c.attention_state === 'requires_human');
+  const humanCount = customerCount(c => c.agent_mode === 'human');
+  const humanUnread = customerCount(c => c.agent_mode === 'human' && c.unread_count > 0);
+  const unreadCount = customerCount(c => c.unread_count > 0);
+  const attentionCount = customerCount(c => ['requires_human', 'bot_unanswered'].includes(c.attention_state));
+  const hotCount    = customerCount(c => HOT_TEMPERATURES.includes(c.lead_temperature) && !c.hot_lead_excluded && c.attention_state !== 'no_response_needed');
+  const stalledCount = customerCount(isStalled);
   const isEvolution = c => c?.whatsapp_provider === 'evolution';
   const isMeta = c => c?.whatsapp_provider === 'meta' || c?.whatsapp_provider === 'kapso';
   const matchesChannel = c => providerFilter === 'all'
@@ -252,8 +255,8 @@ export default function Sidebar({
     }
   }
   if (lineFilter && !evolutionLines.has(lineFilter)) evolutionLines.set(lineFilter, '');
-  const metaCount = conversations.filter(isMeta).length;
-  const evolutionCount = conversations.filter(isEvolution).length;
+  const metaCount = customerCount(isMeta);
+  const evolutionCount = customerCount(isEvolution);
 
   const matchesFilters = c => {
     if (!matchesChannel(c) || (inboundRange && !inboundIds?.has(String(c.id)))) return false;
@@ -298,8 +301,17 @@ export default function Sidebar({
   const visibleMessageResults = inboundRange
     ? msgResults.filter(r => matchingById.has(String(r.id)))
     : msgResults.filter(r => matchesChannel(conversations.find(c => String(c.id) === String(r.id)) || r));
-  const filteredIds = new Set(filtered.map(c => String(c.id)));
-  const additionalMessageResults = visibleMessageResults.filter(r => !filteredIds.has(String(r.id)));
+  const filteredCustomers = groupInboxCustomers(filtered);
+  const conversationById = new Map(conversations.map(c => [String(c.id), c]));
+  const selectedLine = conversationById.get(String(selectedId));
+  const selectedCustomerKey = selectedLine ? inboxCustomerKey(selectedLine) : null;
+  const shownCustomers = new Set(filteredCustomers.keys());
+  const additionalMessageResults = visibleMessageResults.filter(result => {
+    const key = inboxCustomerKey(conversationById.get(String(result.id)) || result);
+    if (shownCustomers.has(key)) return false;
+    shownCustomers.add(key);
+    return true;
+  });
   const visibleRangeConversations = inboundRange
     ? [...filtered, ...visibleMessageResults.map(r => matchingById.get(String(r.id)))]
     : [];
@@ -771,7 +783,7 @@ export default function Sidebar({
           Canal
         </span>
         {[
-          { key: 'all', label: 'Todos', count: conversations.length },
+          { key: 'all', label: 'Todos', count: customers.size },
           { key: 'meta', label: 'Meta', count: metaCount },
           { key: 'evolution', label: 'Evolution', count: evolutionCount },
         ].map(provider => {
@@ -827,7 +839,7 @@ export default function Sidebar({
         scrollbarWidth: 'none', msOverflowStyle: 'none',
       }}>
         {[
-          { key: 'all',     label: 'Todos',      count: conversations.length, color: colors.green,   dot: null },
+          { key: 'all',     label: 'Todos',      count: customers.size, color: colors.green,   dot: null },
           { key: 'attention', label: '⚠️ Requiere atención', count: attentionCount, color: '#dc2626', dot: attentionCount > 0 },
           { key: 'unread',  label: 'No leídos',  count: unreadCount,          color: colors.dangerSoft,      dot: null },
           { key: 'hot',     label: '🔥 Hot',     count: hotCount,             color: '#f97316',      dot: null },
@@ -895,9 +907,21 @@ export default function Sidebar({
           </div>
         ) : (
           <>
-            {filtered.map(conv => (
-              <ConversationItem key={conv.id} conversation={conv} drafts={drafts} now={clockNow} selected={conv.id === selectedId} onClick={() => onSelect(conv.id)} />
-            ))}
+            {[...filteredCustomers].map(([key, { latest, conversations: matchingLines }]) => {
+              const { unreadCount } = customers.get(key);
+              const draftLine = matchingLines.find(line => draftOrder.has(String(line.id)));
+              return (
+                <ConversationItem
+                  key={key}
+                  conversation={{ ...latest, is_pinned: matchingLines.some(line => line.is_pinned), unread_count: unreadCount }}
+                  draftConversationId={draftLine?.id}
+                  drafts={drafts}
+                  now={clockNow}
+                  selected={key === selectedCustomerKey}
+                  onClick={() => onSelect(latest.id)}
+                />
+              );
+            })}
 
             {/* Resultados de búsqueda en mensajes */}
             {search.trim().length >= 2 && (
@@ -924,9 +948,10 @@ export default function Sidebar({
                     const parts = snippet.split(new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi'));
                     const name = r.contact_name && r.contact_name !== r.phone_number ? r.contact_name : r.phone_number;
                     const initials = name.split(' ').map(w => w[0]).join('').substring(0, 2).toUpperCase();
-                    const isSelected = r.id === selectedId;
+                    const resultCustomerKey = inboxCustomerKey(conversationById.get(String(r.id)) || r);
+                    const isSelected = resultCustomerKey === selectedCustomerKey;
                     return (
-                      <div key={r.id} data-conversation-id={r.id} onClick={() => onSelect(r.id)}
+                      <div key={resultCustomerKey} data-conversation-id={r.id} onClick={() => onSelect(r.id)}
                         style={{ padding: '10px 14px', cursor: 'pointer', borderBottom: `1px solid ${colors.border}`,
                           backgroundColor: isSelected ? colors.bgHover : 'transparent',
                           transition: 'background 0.1s',
@@ -973,7 +998,7 @@ export default function Sidebar({
         borderTop: `1px solid ${colors.border}`, fontSize: '11px',
         color: colors.textSecondary, textAlign: 'center',
       }}>
-        {conversations.length} conversaciones
+        {customers.size} {customers.size === 1 ? 'cliente' : 'clientes'}
       </div>
     </div>
     </>
