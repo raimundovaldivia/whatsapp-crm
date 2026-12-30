@@ -4004,9 +4004,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     const autoConfirm = !asksPrice && !changesEggColor && orderCtx.autoConfirmEnabled
       && checkout.canOfferAutoConfirmation(updatedDraft, userMessage, history, orderNow);
     const reviewText = checkout.reviewReply(updatedDraft, priced, autoConfirm);
-    const review = [paymentAnswer, updatedDraft.editing_order_id ? reviewText
+    const reviewWithDispatch = yearEnd && updatedDraft.delivery_date === yearEnd.deliveryDate
+      ? reviewText.replace(`Fecha solicitada: ${yearEnd.deliveryDate}`, `Despacho: ${yearEnd.label}`)
+      : reviewText;
+    const review = [paymentAnswer, updatedDraft.editing_order_id ? reviewWithDispatch
       .replace('antes de crear tu pedido', 'antes de actualizar tu pedido')
-      .replace('El pedido todavía no está creado y la entrega está pendiente de confirmación.', 'Tu pedido sigue vigente con sus datos anteriores hasta que confirmes estos cambios.') : reviewText].filter(Boolean).join('\n\n');
+      .replace('El pedido todavía no está creado y la entrega está pendiente de confirmación.', 'Tu pedido sigue vigente con sus datos anteriores hasta que confirmes estos cambios.') : reviewWithDispatch].filter(Boolean).join('\n\n');
     const response = asksPrice ? `${checkout.priceReply(priced, products, { includeSummary: false })}\n\n${review}` : review;
     return { response, agentType: 'orders', newState: 'collecting_order',
       ...(autoConfirm ? { promptVersion: checkout.AUTO_CONFIRM_REVIEW } : {}) };
@@ -4056,7 +4059,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     const shippingAddress = { address: updatedDraft.address, city: updatedDraft.city, ...addressDetails(updatedDraft),
       ...(priced.deliveryFee != null ? { delivery_fee: priced.deliveryFee, products_total: priced.productsTotal } : {}) };
     const summary = pricing.summaryBlock(priced);
-    const deliveryLine = updatedDraft.delivery_date ? `\n📅 Entrega: ${formatDateEs(updatedDraft.delivery_date)}` : '';
+    const deliveryLine = yearEnd && updatedDraft.delivery_date === yearEnd.deliveryDate
+      ? `\n📅 Despacho: ${yearEnd.label}`
+      : updatedDraft.delivery_date ? `\n📅 Entrega: ${formatDateEs(updatedDraft.delivery_date)}` : '';
     const customerPhone = updatedDraft.customer_phone || conversation.phone_number;
     const phoneLine = updatedDraft.requires_customer_phone ? `\n📞 ${customerPhone}` : '';
     const who = `👤 ${updatedDraft.customer_name}\n📍 ${checkout.formatAddress(updatedDraft)}${phoneLine}${deliveryLine}`;
