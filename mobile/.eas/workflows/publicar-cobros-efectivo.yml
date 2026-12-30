@@ -1,4 +1,4 @@
-name: Publicar acceso al mapa antes de iniciar el reparto
+name: Publicar detalle de pedidos en el mapa
 jobs:
   publish_production:
     name: Publicar Despachos para Android
@@ -9,4 +9,4 @@ jobs:
     params:
       platform: android
       channel: production
-      message: 'Despachos: ver mapa de la ruta con pedidos pendientes'
+      message: 'Despachos: mostrar el detalle al tocar un pin del mapa'
