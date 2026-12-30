@@ -630,7 +630,7 @@ export default function App() {
                 messages={selectedMsgs}
                 messagesLoading={messageLoad?.id === selectedId && messageLoad.pending}
                 messagesFailed={messageLoad?.id === selectedId && !messageLoad.pending}
-                availableConversations={conversations}
+                availableConversations={visibleConversations}
                 onSendMessage={handleSendMessage}
                 onReact={handleReact}
                 onToggleAgentMode={handleToggleAgentMode}
