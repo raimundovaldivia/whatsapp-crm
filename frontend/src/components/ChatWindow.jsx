@@ -16,7 +16,7 @@ import { useTheme } from '../theme.js';
 import { buildBodyTemplateComponent, getBodyComponent, getTemplateVariables, renderTemplate } from '../utils/template-renderer.js';
 import { alertOrderEditNotification } from '../utils/order-edit-notification.js';
 import { crmOrderLabel } from '../utils/order-reference.js';
-import { channelConversationSignature, mergeCustomerChannelConversations } from '../utils/chat-channels.js';
+import { inboxCustomerKey } from '../utils/inbox-conversations.mjs';
 import { useConversationDraft } from '../hooks/useConversationDraft.js';
 import './NewOrderDialog.css';
 
@@ -28,14 +28,14 @@ const channelLabel = (item) => {
     ? `+${String(item.whatsapp_channel_phone).replace(/^\+/, '')}`
     : item?.whatsapp_channel_name || 'número sin identificar';
   if (item?.whatsapp_channel_assigned_user_id) {
-    return `Repartidor${assignee ? ` · ${assignee}` : ''} · ${channel}`;
+    return `${channel} · Repartidor${assignee ? ` · ${assignee}` : ''}`;
   }
   const provider = item?.whatsapp_provider === 'evolution'
     ? 'Evolution'
     : item?.whatsapp_provider === 'kapso'
       ? 'Kapso'
       : 'WhatsApp oficial';
-  return `${provider} · ${channel}`;
+  return `${channel} · ${provider}`;
 };
 
 const normalizeProductSearch = (value) => String(value || '')
@@ -62,8 +62,6 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
   const [showPromotionalPricing, setShowPromotionalPricing] = useState(false);
   const [alternateSend, setAlternateSend] = useState(null);
   const [alternateError, setAlternateError] = useState('');
-  const [channelConversations, setChannelConversations] = useState([conversation]);
-  const [loadingChannels, setLoadingChannels] = useState(false);
   const [isPinned, setIsPinned] = useState(!!conversation.is_pinned);
   const [pinSaving, setPinSaving] = useState(false);
   const [customerNote, setCustomerNote] = useState(conversation.contact_notes || '');
@@ -138,28 +136,9 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
     }
   }, [conversation, noteDraft, onConversationUpdated]);
 
-  const liveChannelSignature = channelConversationSignature(conversation, availableConversations);
-
-  useEffect(() => {
-    let cancelled = false;
-    const liveRows = mergeCustomerChannelConversations(conversation, availableConversations);
-    setChannelConversations(liveRows);
-    setLoadingChannels(true);
-
-    conversationsAPI.getByPhone(conversation.phone_number)
-      .then((rows) => {
-        if (cancelled) return;
-        setChannelConversations(mergeCustomerChannelConversations(conversation, availableConversations, rows));
-      })
-      .catch(() => {
-        if (!cancelled) setChannelConversations(liveRows);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingChannels(false);
-      });
-
-    return () => { cancelled = true; };
-  }, [conversation.id, conversation.phone_number, liveChannelSignature]);
+  const customerKey = inboxCustomerKey(conversation);
+  const channelConversations = availableConversations.filter(item => inboxCustomerKey(item) === customerKey);
+  if (!channelConversations.some(item => item.id === conversation.id)) channelConversations.push(conversation);
 
   const selectChannelConversation = useCallback((conversationId) => {
     if (Number(conversationId) !== Number(conversation.id)) return onSelectConversation?.(Number(conversationId));
@@ -1321,15 +1300,13 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
 
   const channelSelector = (
     <select
-      aria-label="Cambiar historial de canal"
-      title={loadingChannels
-        ? 'Buscando otros canales de este cliente…'
-        : channelConversations.length > 1
-          ? 'Cambiar entre los historiales de Evolution y Kapso'
-          : 'Este cliente solo tiene historial en este canal'}
+      aria-label="Número de WhatsApp de la conversación"
+      title={channelConversations.length > 1
+        ? 'Cambiar el número de WhatsApp para ver su historial y responder'
+        : 'Número de WhatsApp desde el que se responde'}
       value={String(conversation.id)}
       onChange={(event) => selectChannelConversation(event.target.value)}
-      disabled={loadingChannels || channelConversations.length < 2}
+      disabled={channelConversations.length < 2}
       style={{
         maxWidth: isMobile ? '170px' : '280px', minWidth: 0,
         height: isMobile ? '22px' : '24px',
@@ -1339,13 +1316,13 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
         backgroundColor: conversation.whatsapp_provider === 'evolution' ? '#2563eb22' : `${colors.green}18`,
         color: conversation.whatsapp_provider === 'evolution' ? '#60a5fa' : colors.green,
         fontSize: isMobile ? '9px' : '11px', fontWeight: 700,
-        cursor: loadingChannels || channelConversations.length < 2 ? 'default' : 'pointer',
-        opacity: loadingChannels ? 0.7 : 1, textOverflow: 'ellipsis',
+        cursor: channelConversations.length < 2 ? 'default' : 'pointer',
+        textOverflow: 'ellipsis',
       }}
     >
       {channelConversations.map((item) => (
         <option key={item.id} value={String(item.id)} style={{ color: colors.textPrimary, backgroundColor: colors.bgPanel }}>
-          {channelLabel(item)}
+          {channelLabel(item)}{Number(item.unread_count) > 0 ? ` · ${item.unread_count} sin leer` : ''}
         </option>
       ))}
     </select>
