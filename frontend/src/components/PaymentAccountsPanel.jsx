@@ -159,8 +159,11 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const selectedBalance = selectedVoucherOrders.reduce((total, order) => total + order.balance, 0);
   const sameVoucherLinks = selectedVoucherOrders.length === linkedOrderIds.length
     && selectedVoucherOrders.every(order => linkedOrderIds.includes(order.id));
-  const canVerifyVoucher = voucher?.proof?.can_link && selectedVoucherOrders.length > 0 && sameVoucherLinks;
   const coveringMultiple = selectedVoucherOrders.length > 1;
+  const invalidVoucherGroup = coveringMultiple && selectedVoucherOrders.some(order => order.balance <= 0);
+  const canVerifyVoucher = voucher?.proof?.can_link && selectedVoucherOrders.length > 0 && sameVoucherLinks && !invalidVoucherGroup;
+  const voucherOrderLabel = order =>
+    `${order.label} · ${fmtDate(order.charge_date)} · ${CLP(order.amount)} · ${order.paid ? 'Pagado' : `Saldo ${CLP(order.balance)}`}`;
   const [sendingReminders, setSendingReminders] = useState(false);
   const [reminderResults, setReminderResults] = useState(null);
   const reminderDialogRef = useRef(null);
@@ -293,7 +296,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
 
   const saveVoucher = async action => {
     if (paymentRequestRef.current || loading || sendingReminders || voucherLoading || !voucherImageUrl
-      || !selectedVoucherOrders.length || !voucher.proof.can_link || (action === 'verify' && !canVerifyVoucher)) return;
+      || !selectedVoucherOrders.length || invalidVoucherGroup || !voucher.proof.can_link
+      || (action === 'verify' && !canVerifyVoucher)) return;
     const { id, proof: currentProof } = voucher;
     const order = selectedVoucherOrders[0];
     const orderLabels = selectedVoucherOrders.map(item => item.label).join(', ');
@@ -1296,7 +1300,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                   {selectedOrderIds ? (
                     <fieldset style={{ flex:'1 1 100%', minWidth:0, maxHeight:145, overflowY:'auto', border:`1px solid ${colors.border}` }}>
                       <legend>Pedidos del cliente</legend>
-                      {voucher.proof.orders.filter(order => order.balance > 0 || linkedOrderIds.includes(order.id)).map(order => (
+                      {voucher.proof.orders.map(order => (
                         <label key={order.id} style={{ display:'flex', gap:8, alignItems:'center', padding:'4px 0' }}>
                           <input type="checkbox" checked={selectedOrderIds.includes(order.id)} disabled={busy}
                             onChange={event => {
@@ -1307,7 +1311,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                               setVoucherSaveError('');
                               setVoucherNotice('');
                             }} />
-                          <span>{order.label} · {fmtDate(order.charge_date)} · Saldo {CLP(order.balance)}</span>
+                          <span>{voucherOrderLabel(order)}</span>
                         </label>
                       ))}
                     </fieldset>
@@ -1323,27 +1327,31 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                       <option value="">Selecciona un pedido</option>
                       {voucher.proof.orders.map(order => (
                         <option key={order.id} value={order.id}>
-                          {order.label} · {fmtDate(order.charge_date)} · {CLP(order.amount)} · {order.paid ? 'Pagado' : `Saldo ${CLP(order.balance)}`}
+                          {voucherOrderLabel(order)}
                         </option>
                       ))}
                     </select>
                   </label>}
-                  {(selectedOrderIds || voucher.proof.orders.filter(order => order.balance > 0).length > 1) && (
+                  {(selectedOrderIds || voucher.proof.orders.length > 1) && (
                     <button type="button" style={inputStyle} disabled={busy} onClick={() => {
-                      setVoucher(previous => ({ ...previous, selectedOrderIds: selectedOrderIds
-                        ? null : voucherOrder?.balance > 0 ? [voucherOrder.id] : [] }));
+                      setVoucher(previous => selectedOrderIds
+                        ? { ...previous, selectedOrderIds: null, selectedOrderId: selectedOrderIds.includes(previous.selectedOrderId)
+                          ? previous.selectedOrderId : selectedVoucherOrders[0]?.id }
+                        : { ...previous, selectedOrderIds: voucherOrder ? [voucherOrder.id] : [] });
                       setVoucherSaveError('');
                       setVoucherNotice('');
                     }}>{selectedOrderIds ? 'Elegir un pedido' : 'Elegir varios pedidos'}</button>
                   )}
                   <button type="button" style={inputStyle}
-                    disabled={busy || loading || !voucherImageUrl || !selectedVoucherOrders.length || sameVoucherLinks}
+                    disabled={busy || loading || !voucherImageUrl || !selectedVoucherOrders.length || sameVoucherLinks || invalidVoucherGroup}
                     onClick={() => void saveVoucher('link')}>
                     {voucher.proof.order_id ? 'Cambiar vínculo' : 'Vincular comprobante'}
                   </button>
                 </div>
               ) : <div style={{ color:colors.textSecondary }}>No hay pedidos de transferencia disponibles para este cliente.</div>)}
-              {coveringMultiple && <div style={{ color:colors.textSecondary }}>
+              {invalidVoucherGroup ? <div role="status" style={{ color:colors.textSecondary }}>
+                Para vincular varios pedidos, todos deben tener saldo pendiente por transferencia.
+              </div> : coveringMultiple && <div style={{ color:colors.textSecondary }}>
                 {selectedVoucherOrders.length} pedidos · Saldo total {CLP(selectedBalance)}
               </div>}
               {canVerifyVoucher && selectedBalance > 0 && <div style={{ color:colors.textSecondary }}>
