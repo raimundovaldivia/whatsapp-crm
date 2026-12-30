@@ -6,6 +6,11 @@ const SAME_DAY_ORDER_CUTOFF_MINUTES = 13 * 60;
 const VERY_HOT_IDLE_MINUTES = 5;
 const HOT_IDLE_MINUTES = 15;
 const MAX_HOT_FOLLOW_UPS = 2;
+const YEAR_END_DISPATCH = { orderDate: '2026-12-30', deliveryDate: '2026-12-31', label: 'mañana, jueves 31 de diciembre' };
+
+function yearEndDispatch(now, isDiezRios) {
+  return isDiezRios && chileParts(now).isoDate === YEAR_END_DISPATCH.orderDate ? YEAR_END_DISPATCH : null;
+}
 
 function chileParts(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -67,10 +72,10 @@ function startedBeforeOfferCutoff(startedAt, now = new Date(), cutoffTime = null
     && parts.totalMinutes < cutoffs(cutoffTime).offer;
 }
 
-function sameDayPolicy({ now = new Date(), startedAt = null, holdUntil = null, cutoffTime = null, weekdaysOnly = false } = {}) {
+function sameDayPolicy({ now = new Date(), startedAt = null, holdUntil = null, cutoffTime = null, weekdaysOnly = false, yearEnd = null } = {}) {
   const current = chileParts(now);
   const cutoff = cutoffs(cutoffTime);
-  const dispatchDay = current.weekday >= 1 && current.weekday <= (weekdaysOnly ? 5 : 6);
+  const dispatchDay = !yearEnd && current.weekday >= 1 && current.weekday <= (weekdaysOnly ? 5 : 6);
   const offerOpen = dispatchDay && current.totalMinutes < cutoff.offer;
   const orderOpen = dispatchDay && current.totalMinutes < cutoff.order;
   const startedInTime = startedBeforeOfferCutoff(startedAt, now, cutoffTime, weekdaysOnly);
@@ -79,6 +84,7 @@ function sameDayPolicy({ now = new Date(), startedAt = null, holdUntil = null, c
   const holdActive = hasHold && holdDate.getTime() > new Date(now).getTime();
   const protectedOrder = dispatchDay && (startedInTime || hasHold);
   return {
+    yearEnd,
     dispatchDay,
     offerOpen,
     orderOpen,
@@ -95,6 +101,7 @@ function sameDayPolicy({ now = new Date(), startedAt = null, holdUntil = null, c
 }
 
 function deliveryAvailabilityReply({ policy, cutoffTime, zone = '' }) {
+  if (policy.yearEnd) return `Si agendamos tu pedido hoy, el despacho será ${policy.yearEnd.label}, sujeto a cobertura y cupo. ¿Te acomoda?`;
   if (!policy.dispatchDay) {
     return 'Hoy no hay reparto. Podemos preparar tu pedido para el próximo día de despacho.';
   }
@@ -224,6 +231,7 @@ function isHotClosingHour(now = new Date()) {
 
 module.exports = {
   TIME_ZONE,
+  yearEndDispatch,
   SAME_DAY_OFFER_CUTOFF_MINUTES,
   SAME_DAY_ORDER_CUTOFF_MINUTES,
   VERY_HOT_IDLE_MINUTES,
