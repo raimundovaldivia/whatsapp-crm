@@ -295,6 +295,7 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
       return execution.record('skipped', { reason: 'MANUAL_HOLD' });
     }
     if (updatedConv.agent_mode !== 'ai') {
+      await require('../services/customer-feedback').recordFeedbackAfterHandoff?.(org.id, updatedConv, parsed.text);
       const recentHistory = await db.getLastMessages(conversation.id, 20).catch(() => []);
       if (!(updatedConv.agent_mode === 'coordinating' && updatedConv.last_escalation_at) && isTerminalConversationReply(parsed.text, recentHistory)) {
         const resumed = await resumeDivaAfterTerminalReply(conversation, updatedConv, db);

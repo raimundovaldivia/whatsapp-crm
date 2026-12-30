@@ -165,3 +165,145 @@ test('preserva consultas y cantidades nuevas mientras la encuesta está pendient
   }
   assert.equal(service.parseFeedbackReply('2, los huevos llegaron mal y el precio era alto').sentiment, 'negative');
 });
+
+test('lee las variantes de nota sin convertir importes ni cantidades en calificaciones', () => {
+  const service = serviceWith(async () => ({ rows: [] }));
+  for (const [message, score] of [
+    ['Nota: 4. Los huevos frescos, pero estaban caros.', 4],
+    ['Los huevos súper ricos pero un poquito caros 4', 4],
+    ['me gustaron pero estaban un pokito caros 5', 5],
+    ['Les doy un cinco, los huevos estaban ricos pero caros.', 5],
+    ['Gracias, les pongo un cuatro', 4],
+    ['⭐⭐⭐⭐⭐', 5], ['⭐️⭐️⭐️', 3],
+    ['El precio me pareció excesivo', null],
+    ['El precio de los huevos es alto', null],
+    ['El joven fue muy amable', null],
+    ['Podrían mejorar el precio', null],
+    ['Muy caros, costaron 5.000', null],
+  ]) {
+    assert.equal(service.parseFeedbackReply(message)?.score, score, message);
+  }
+  for (const message of ['5.000', '5 lucas', '5 unidades', '5 de las XL', '3 para mañana', 'Quiero 5', '¿Me das el precio?']) {
+    assert.equal(service.parseFeedbackReply(message), null, message);
+  }
+});
+
+test('fusiona atómicamente nota y comentario en ambos órdenes con una ventana fija de cinco minutos', async () => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const engine = new PGlite();
+  const pool = { query: (sql, values) => engine.query(sql, values) };
+  const service = serviceWith(pool.query);
+  try {
+    await engine.exec(`
+      CREATE TABLE customer_feedback_requests (
+        id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, organization_id INT, conversation_id INT,
+        status TEXT, sent_at TIMESTAMPTZ, replied_at TIMESTAMPTZ, updated_at TIMESTAMPTZ,
+        score SMALLINT CHECK (score BETWEEN 1 AND 5), sentiment TEXT CHECK (sentiment IN ('positive', 'negative')), feedback_text TEXT
+      );
+      CREATE TABLE messages (conversation_id INT, direction TEXT, created_at TIMESTAMPTZ, content TEXT);
+      INSERT INTO customer_feedback_requests(organization_id, conversation_id, status, sent_at)
+        SELECT 7, generate_series(20, 30), 'sent', NOW();
+      INSERT INTO customer_feedback_requests(organization_id, conversation_id, status, sent_at)
+        VALUES (8, 20, 'sent', NOW());
+    `);
+    const read = async (id, org = 7) => (await engine.query(
+      'SELECT * FROM customer_feedback_requests WHERE organization_id=$1 AND conversation_id=$2', [org, id])).rows[0];
+
+    const priceComment = 'Me gustaron los huevos, pero podrían bajar el precio';
+    const scoreFirst = await service.handleInboundFeedback(7, 20, '5');
+    await engine.query('INSERT INTO messages VALUES ($1, $2, NOW(), $3)', [20, 'outbound', scoreFirst.response]);
+    const scoreAndComment = await service.handleInboundFeedback(7, 20, priceComment);
+    assert.match(scoreAndComment.response, /comentario sobre el precio/iu);
+    assert.doesNotMatch(scoreAndComment.response, /promo|\$/iu);
+    assert.equal((await read(20)).feedback_text, '5\n' + priceComment);
+    assert.equal((await read(20)).score, 5);
+    assert.equal((await read(20)).replied_at.getTime(), scoreFirst.request.replied_at.getTime());
+    assert.equal((await read(20, 8)).status, 'sent');
+    const retry = await service.handleInboundFeedback(7, 20, '5\n' + priceComment);
+    assert.equal(retry.response, null);
+    assert.equal((await read(20)).feedback_text, '5\n' + priceComment);
+
+    const commentFirst = await service.handleInboundFeedback(7, 21, 'Podrían mejorar el precio');
+    await engine.query('INSERT INTO messages VALUES ($1, $2, NOW(), $3)', [21, 'outbound', commentFirst.response]);
+    await service.handleInboundFeedback(7, 21, '4');
+    assert.equal((await read(21)).score, 4);
+    assert.equal((await read(21)).feedback_text, 'Podrían mejorar el precio\n4');
+
+    const mixed = await service.handleInboundFeedback(7, 22, 'Les doy un 5, ¿cuánto cuesta la bandeja XL ahora?');
+    assert.equal(mixed.remainingMessage, '¿cuánto cuesta la bandeja XL ahora?');
+    assert.equal((await read(22)).feedback_text, 'Les doy un 5');
+    assert.equal((await read(22)).score, 5);
+
+    const order = await service.handleInboundFeedback(7, 23, 'Excelente, 5. Para mañana quiero dos bandejas L mixtas.');
+    assert.equal(order.remainingMessage, 'Para mañana quiero dos bandejas L mixtas.');
+    assert.equal((await read(23)).score, 5);
+
+    await service.handleInboundFeedback(7, 24, priceComment);
+    await engine.exec("UPDATE customer_feedback_requests SET replied_at=NOW()-INTERVAL '6 minutes' WHERE organization_id=7 AND conversation_id=24");
+    assert.equal(await service.handleInboundFeedback(7, 24, '5'), null);
+    assert.equal((await read(24)).score, null);
+
+    await service.handleInboundFeedback(7, 25, priceComment);
+    await engine.query('INSERT INTO messages VALUES ($1, $2, NOW(), $3)', [25, 'outbound', '¿Cuántas bandejas te gustaría llevar?']);
+    assert.equal(await service.handleInboundFeedback(7, 25, '3'), null);
+    assert.equal((await read(25)).score, null);
+
+    const mergedInput = await service.handleInboundFeedback(7, 26,
+      'Los huevos ricos, pero muy caros\n5\n¿Cuánto sale la bandeja L?');
+    assert.equal(mergedInput.remainingMessage, '¿Cuánto sale la bandeja L?');
+    assert.equal((await read(26)).score, 5);
+    assert.match(mergedInput.response, /comentario sobre el precio/iu);
+
+    const reverse = await service.handleInboundFeedback(7, 27, '¿Cuánto cuesta la XL? Les doy un 5, me gustaron mucho.');
+    assert.match(reverse.remainingMessage, /cuánto cuesta la XL/iu);
+    assert.equal((await read(27)).score, 5);
+
+    const interleaved = await service.handleInboundFeedback(7, 28,
+      'Les doy un 5\n¿Cuánto sale la bandeja L?\nPodrían bajar el precio');
+    assert.match(interleaved.remainingMessage, /cuánto sale la bandeja L/iu);
+    assert.doesNotMatch(interleaved.remainingMessage, /bajar el precio/iu);
+    assert.equal((await read(28)).score, 5);
+    assert.equal((await read(28)).feedback_text, 'Les doy un 5\nPodrían bajar el precio');
+
+    const bad = await service.handleInboundFeedback(7, 29, '2');
+    assert.equal(bad.needsHuman, true);
+    const coordinating = { id: 29, agent_mode: 'coordinating',
+      last_escalation_reason: 'Feedback negativo de primera compra (2/5)' };
+    await service.recordFeedbackAfterHandoff(7, { ...coordinating, last_escalation_reason: 'Otro caso' }, 'Llegaron tarde');
+    assert.equal((await read(29)).feedback_text, '2');
+    await service.recordFeedbackAfterHandoff(7, coordinating, 'Llegaron tarde');
+    assert.equal((await read(29)).feedback_text, '2\nLlegaron tarde');
+    assert.equal((await read(29)).score, 2);
+    await service.recordFeedbackAfterHandoff(7, { ...coordinating, id: 30 }, 'Llegaron tarde');
+    assert.equal((await read(30)).status, 'sent');
+
+  } finally { await engine.close(); }
+});
+
+test('Evolution completa una encuesta derivada mientras el equipo conserva el control', async () => {
+  const conversation = { id: 22, agent_mode: 'coordinating', pipeline_state: 'done',
+    last_escalation_reason: 'Feedback negativo de primera compra (2/5)', last_escalation_at: new Date() };
+  const calls = [];
+  const service = load('src/services/inbound-text.js', {
+    '../db/database': {
+      upsertConversation: async () => conversation,
+      saveMessage: async () => ({ id: 11 }),
+      updateConversationLastMessage: async () => {},
+      getConversationById: async () => conversation,
+      getLastMessages: async () => [],
+    },
+    './bot-execution': { createBotExecution: () => ({ run: fn => fn(), record: async (_state, data) => calls.push(data?.reason) }) },
+    './marketing-opt-out': { recordMarketingOptOut: async () => false },
+    './conversation-mode': { resumeDivaOnInbound: async () => false },
+    './customer-feedback': { recordFeedbackAfterHandoff: async (...args) => {
+      assert.deepEqual(args, [7, conversation, 'Llegaron tarde']);
+      calls.push('survey');
+    } },
+    './pipeline': { processMessage: async () => assert.fail('Diva no debe responder durante la atención del equipo') },
+  });
+  await service.processInboundText({
+    org: { id: 7 }, whatsappConfig: { provider: 'evolution' },
+    parsed: { from: '56900000000', messageId: 'mock-11', text: 'Llegaron tarde' },
+  });
+  assert.deepEqual(calls.filter(Boolean), ['survey', 'TEAM_HANDLING']);
+});
