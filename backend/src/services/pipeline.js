@@ -129,6 +129,30 @@ function activeCatalogOptions(request, products) {
     });
 }
 
+function unavailableCheeseReply(message, products, priceOptions) {
+  const input = folded(message);
+  if (!/\bquesos?\b/u.test(input)
+      || !/\b(?:tienen|venden|hay|disponib\w*|precios?|valor|cuanto|cuesta|sale|quiero|quisiera|agreg\w*|sum\w*|anad\w*|comprar|encargar)\b/u.test(input)) return null;
+  if (/\b(?:no quiero|no agregu\w*|quit\w*|sac\w*|me llego|recibi|falto|devuelv\w*|reclamo)\b/u.test(input)) return null;
+  const cheese = activeOrderRequest(/\bcabra\b/u.test(input) ? '¿Tienen queso de cabra?'
+    : /\bvaca\b/u.test(input) ? '¿Tienen queso de vaca?' : '¿Tienen queso?');
+  if (activeCatalogOptions(cheese, products).length) return null;
+
+  const name = cheese.qualifiers.length ? 'queso de ' + cheese.qualifiers[0] : 'queso';
+  const unavailable = 'Por ahora no tenemos ' + name + ' disponible.';
+  if (!/\baceitunas?\b/u.test(input)) return unavailable;
+  const olives = activeCatalogOptions(activeOrderRequest('¿Tienen aceitunas?'), products);
+  if (!olives.length) return unavailable + ' Tampoco tenemos aceitunas disponibles por ahora.';
+  const showPrice = /\b(?:precios?|valor|cuanto|cuesta|sale)\b/u.test(input);
+  const options = olives.slice(0, 6).map(item => {
+    if (!showPrice) return item.title;
+    const quote = pricing.priceItems([{ product_name: item.title, product_id: item.product_id,
+      variant_id: item.variant_id, quantity: 1 }], products, priceOptions);
+    return quote.items[0]?.matched ? item.title + ': ' + pricing.fmt(quote.total) : item.title;
+  });
+  return unavailable + ' Tenemos estas aceitunas:\n' + options.map(option => '• ' + option).join('\n');
+}
+
 function asksStoreLocation(message) {
   const question = folded(message)
     .replace(/[¿?¡!.,;:]+/g, ' ')
@@ -523,8 +547,10 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   const shop = ds?.config?.storeUrl;
   let products = [];
   let productosTexto = '';
+  let catalogLoaded = false;
   try {
     products = await require('./bot-catalog').loadBotCatalog(db, orgId, { business: isEmpresa });
+    catalogLoaded = true;
     if (products.length) {
       productosTexto = shopifyApi.formatProductsForAI(products, shop, tiendaUrl);
     }
@@ -1139,6 +1165,21 @@ Reglas estrictas:
     };
   }
 
+  if (!autoConfirmReview && catalogLoaded) {
+    const reply = unavailableCheeseReply(userMessage, products, {
+      specialPrices, customerPricing: orderCtx.xlContext,
+      campaignDiscounts: promotionContext?.campaignDiscounts || [],
+      categoryDiscounts: promotionContext?.categoryDiscounts || [],
+      discountPct: promotionContext?.discountPct || 0,
+      maxDiscountPct: promotionContext?.discountPct ? 100 : undefined,
+    });
+    if (reply) return {
+      response: reply + (activeOrder ? '\nTu pedido ' + crmOrderLabel(activeOrder.id) + ' sigue registrado.' : ''),
+      agentType: 'sales',
+      newState: currentState,
+    };
+  }
+
   const approvesPendingReview = currentState === 'collecting_order' && orderDraft?._reviewed_order
     && orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft) && checkout.pendingReview(history);
   if (!approvesPendingReview && !activeOrder && !chargeOrder
@@ -1380,8 +1421,9 @@ Reglas estrictas:
       return { response: answer.response, agentType: 'sales', newState: answer.close ? 'exploring' : currentState };
     }
   }
-  const activeCatalogAuthority = activeOrder && 'Responde solo a la consulta actual. Para disponibilidad o precio usa exclusivamente el catálogo vigente y las cotizaciones verificadas. El historial, anuncios y contexto de tienda no prueban disponibilidad. Conserva el pedido registrado al responder y no pidas de nuevo sus datos.';
-  const storeCustomPrompt = [activeCatalogAuthority, deliveryAuthority, dateSection, whatsappReplyGuidance, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, eggOriginGuidance, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
+  const catalogAuthority = 'Para disponibilidad o precio usa exclusivamente el catálogo vigente y las cotizaciones verificadas. El historial, anuncios y contexto de tienda no prueban disponibilidad.';
+  const activeCatalogAuthority = activeOrder && 'Responde solo a la consulta actual. Conserva el pedido registrado al responder y no pidas de nuevo sus datos.';
+  const storeCustomPrompt = [activeCatalogAuthority, deliveryAuthority, catalogAuthority, dateSection, whatsappReplyGuidance, quoteGuidance, adFollowUp.guidance(followUpContext), campaignThreadSection, chargeSection, pendingOrderSection, contactAddressSection, customerNoteSection, promotionSection, relationshipSection, leadSection, clientTypeSection, specialPricesSection, purchaseHistorySection, paymentSection, tiendaSection, storeContext, extraPrompt, botRulesSection, catalogFacts, eggOriginGuidance, currentSalesState, previousXlContext.enabled && postSaleResolution.EGG_WEIGHT_GUIDANCE].filter(Boolean).join('\n\n---\n\n');
   orderCtx.storeContext = storeCustomPrompt;
   if (newEggBoxes) orderCtx.storeContext += '\n\n' + eggBoxTransition.GUIDANCE;
 
