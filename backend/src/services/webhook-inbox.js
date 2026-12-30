@@ -68,6 +68,38 @@ function durableWebhook(provider, handler) {
     } finally { client?.release(); }
   };
 }
+function registerDivaResumeHandler(handler) {
+  handlers.set('diva-resume', req => handler(
+    req.body.orgId, req.body.conversationId, req.body.messageId,
+  ));
+}
+
+async function enqueueDivaResume(orgId, conversationId) {
+  // Serialize the handoff with incoming Evolution messages for the same sender.
+  await getPool().query(`WITH target AS (
+    SELECT c.id AS conversation_id, m.id AS message_id, regexp_replace(c.phone_number, '[^0-9]', '', 'g') AS stream_key
+    FROM conversations c
+    JOIN LATERAL (
+      SELECT id, direction, sent_by, type FROM messages WHERE conversation_id = c.id
+      ORDER BY created_at DESC NULLS LAST, id DESC LIMIT 1
+    ) m ON m.direction = 'inbound' AND m.sent_by = 'client' AND m.type = 'text'
+    WHERE c.organization_id = $1 AND c.id = $2 AND c.agent_mode = 'ai' AND NOT c.campaign_manual_hold
+  ), stream AS (
+    INSERT INTO webhook_streams (provider, organization_id, stream_key)
+    SELECT 'evolution', $1, stream_key FROM target
+    ON CONFLICT (provider, organization_id, stream_key) DO UPDATE SET stream_key = EXCLUDED.stream_key
+    RETURNING id
+  )
+  INSERT INTO webhook_inbox (provider, organization_id, event_key, payload, headers, params, stream_id)
+  SELECT 'diva-resume', $1, message_id::text,
+    jsonb_build_object('orgId', $1::int, 'conversationId', conversation_id, 'messageId', message_id),
+    '{}'::jsonb, '{}'::jsonb, stream.id
+  FROM target CROSS JOIN stream
+  ON CONFLICT (provider, organization_id, event_key) DO UPDATE
+    SET status = 'pending', updated_at = NOW()
+    WHERE webhook_inbox.status = 'completed'`, [orgId, conversationId]);
+}
+
 async function processNext() {
   if (stopped || active >= CONCURRENCY) return;
   active++;
@@ -128,4 +160,4 @@ async function stopWebhookWorker() {
   stopped = true; clearInterval(timer);
   while (active) await new Promise(resolve => setTimeout(resolve, 100));
 }
-module.exports = { durableWebhook, track, defer, streamInfo, processNext, startWebhookWorker, stopWebhookWorker };
+module.exports = { durableWebhook, registerDivaResumeHandler, enqueueDivaResume, track, defer, streamInfo, processNext, startWebhookWorker, stopWebhookWorker };
