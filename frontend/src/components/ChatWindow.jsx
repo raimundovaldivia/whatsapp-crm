@@ -44,7 +44,7 @@ const normalizeProductSearch = (value) => String(value || '')
   .toLowerCase()
   .trim();
 
-export default function ChatWindow({ conversation, drafts, messages, availableConversations = [], onSendMessage, onReact, onToggleAgentMode, onRefresh, onEscalationFeedback, onDeleteMessages, currentUserEmail, onBack, isMobile, botTyping, onConversationUpdated, onAlternateConversationStarted, onSelectConversation, canManagePromotionalPricing = false, canPrepareOrders = false }) {
+export default function ChatWindow({ conversation, drafts, messages, messagesLoading, messagesFailed, availableConversations = [], onSendMessage, onReact, onToggleAgentMode, onRefresh, onEscalationFeedback, onDeleteMessages, currentUserEmail, onBack, isMobile, botTyping, onConversationUpdated, onAlternateConversationStarted, onSelectConversation, canManagePromotionalPricing = false, canPrepareOrders = false }) {
   const { colors, isDark } = useTheme();
   const inputText = useConversationDraft(drafts, conversation.id);
   const setInputText = value => drafts.update(conversation.id, value);
@@ -467,7 +467,8 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
   const [paymentLoading, setPaymentLoading] = useState(false);
   const [paymentSending, setPaymentSending] = useState(false);
   const [paymentError, setPaymentError] = useState('');
-  const messagesEndRef = useRef(null);
+  const messageListRef = useRef(null);
+  const followLatest = useRef(true);
   const inputRef = useRef(null);
   useLayoutEffect(() => {
     const field = inputRef.current;
@@ -616,10 +617,19 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
     setFeedbackSent(null);
   }, [conversation.id]);
 
+  const scrollToLatest = useCallback(() => {
+    const list = messageListRef.current;
+    if (list && followLatest.current) list.scrollTop = list.scrollHeight;
+  }, []);
+
   const latestMessageId = messages.at(-1)?.id;
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [latestMessageId]);
+  useLayoutEffect(() => {
+    if (messagesLoading) {
+      followLatest.current = true;
+      return;
+    }
+    scrollToLatest();
+  }, [latestMessageId, messagesLoading, botTyping, scrollToLatest]);
 
   // Determinar si mostrar botones de feedback
   // Solo mostrar si: modo humano + hay trigger de escalación reciente (< 60 min)
@@ -1963,7 +1973,18 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
       )}
 
       {/* Mensajes */}
-      <div style={{
+      {messagesFailed && (
+        <div style={{ padding: '8px 16px', textAlign: 'center', color: colors.textSecondary, fontSize: '13px' }}>
+          <span role="alert">No se pudieron cargar los mensajes.</span>{' '}
+          <button type="button" onClick={() => onSelectConversation(conversation.id)}
+            style={{ background: 'none', border: 0, color: colors.green, cursor: 'pointer', textDecoration: 'underline' }}>
+            Reintentar
+          </button>
+        </div>
+      )}
+      <div ref={messageListRef} onScroll={({ currentTarget: list }) => {
+        followLatest.current = list.scrollHeight - list.clientHeight - list.scrollTop <= 24;
+      }} onLoadCapture={scrollToLatest} onLoadedMetadataCapture={scrollToLatest} style={{
         flex: 1,
         overflowY: 'auto',
         padding: '16px',
@@ -1971,7 +1992,15 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
         flexDirection: 'column',
         gap: '4px',
       }}>
-        {messages.length === 0 ? (
+        {messagesLoading ? (
+          <div role="status" style={{
+            flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+            color: colors.textSecondary, fontSize: '14px',
+          }}>
+            <Loader size={20} className="chat-history-spinner" aria-hidden="true" />
+            Cargando mensajes…
+          </div>
+        ) : messages.length === 0 ? !messagesFailed && (
           <div style={{
             flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
             color: colors.textSecondary, fontSize: '14px',
@@ -2003,7 +2032,7 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
           }, [])
         )}
         {/* Typing indicator */}
-        {botTyping && (
+        {!messagesLoading && botTyping && (
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: '6px', padding: '4px 0' }}>
             <div style={{
               width: '28px', height: '28px', borderRadius: '50%',
@@ -2030,7 +2059,6 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
             </div>
           </div>
         )}
-        <div ref={messagesEndRef} />
       </div>
 
       {error && (
@@ -3148,6 +3176,10 @@ export default function ChatWindow({ conversation, drafts, messages, availableCo
           />
         <style>{`
           @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+          .chat-history-spinner { animation: spin 1s linear infinite; }
+          @media (prefers-reduced-motion: reduce) {
+            .chat-history-spinner { animation: none; }
+          }
           @keyframes typing-dot {
             0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
             30% { transform: translateY(-4px); opacity: 1; }
