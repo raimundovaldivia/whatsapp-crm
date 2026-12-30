@@ -1,14 +1,21 @@
 const { installmentTotal, transferAmount } = require('../services/order-installments');
 const { Pool } = require('pg');
+const replyTransaction = require('./reply-transaction');
 const { saveMissingCustomerLocation } = require('../services/customer-delivery-location');
 const { withAttentionState } = require('../services/conversation-attention');
 const salesClosing = require('../services/sales-closing');
 const { qualifyLead } = require('../services/lead-qualification');
 
-const pool = new Pool({
+const rawPool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
 });
+
+const pool = replyTransaction.scopedPool(rawPool);
+
+function prepareReply(prepare, accept) {
+  return replyTransaction.prepareReply(rawPool, prepare, accept);
+}
 
 async function query(sql, params = []) {
   const { rows } = await pool.query(sql, params);
@@ -2111,6 +2118,15 @@ async function getMessagesByCustomerPhone(orgId, phoneNumber, limit = 80, exclud
 }
 
 
+async function getInboundMessagesById(conversationId, messageIds) {
+  return query(
+    `SELECT id, content FROM messages
+      WHERE conversation_id = $1 AND id = ANY($2::bigint[]) AND direction = 'inbound'
+      ORDER BY created_at, id`,
+    [conversationId, messageIds]
+  );
+}
+
 async function getLastMessages(conversationId, limit = 10, { includeQueued = false, excludeStickers = false } = {}) {
   const rows = await query(
     `SELECT * FROM messages m WHERE conversation_id = $1
@@ -3324,6 +3340,7 @@ async function markAdminReplyHandled(id) {
 
 module.exports = {
   getPool,
+  prepareReply,
   normalizePhone, normalizeName,
   // Orgs
   createOrganization, getOrgById, markSetupDone,

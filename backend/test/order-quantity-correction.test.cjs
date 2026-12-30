@@ -19,10 +19,10 @@ function fixture(options = {}) {
   const db = {
     getConversationById: async () => ({ id: 91, organization_id: 1, phone_number: '56911111111', contact_name: 'Denisse', pipeline_state: options.state || 'collecting_order', agent_mode: 'ai' }),
     getLastMessages: async () => history,
-    getSetting: async (_org, key) => key === 'catalog_source' ? 'local' : null,
-    getContact: async () => ({ name: 'Denisse', address: 'Avenida La Paz 4325, Las Cias', city: 'La Serena', contact_type: 'lead', client_type: options.clientType || 'personal' }),
+    getSetting: async (_org, key) => options.settings?.[key] ?? (key === 'catalog_source' ? 'local' : null),
+    getContact: async () => options.noAddress ? null : ({ name: 'Denisse', address: 'Avenida La Paz 4325, Las Cias', city: 'La Serena', contact_type: 'lead', client_type: options.clientType || 'personal' }),
     getPrimaryDataSource: async () => null,
-    getProducts: async () => [
+    getProducts: async () => options.products || [
       { id: 7, title: 'Huevos XL cafés · Bandeja de 30', price: 12990, stock: 20, active: true },
       { id: 8, title: 'Queso de cabra 900 g', price: 12000, stock: 20, active: true },
     ],
@@ -36,12 +36,12 @@ function fixture(options = {}) {
   };
   const pipeline = load('src/services/pipeline.js', {
     '../db/database': db,
-    './commercial': { consumeBotTurn: async () => {}, permitted: async () => false },
+    './commercial': { consumeBotTurn: async () => {}, permitted: async (_org, module) => module === 'delivery' && Boolean(options.delivery) },
     './inbound-message-policy': { isLikelyAutomaticReply: () => false, isGiftedStockReply: () => false, isBareLinkMessage: () => false },
     './shopify-api': { formatProductsForAI: () => '' },
     './agents/orchestrator': {
       checkEscalation: async () => { escalationChecks++; return options.escalation || { escalate: true, urgency: 'medium', reason: 'mensaje breve' }; },
-      classifyIntent: async () => ({ intent: 'unknown', confidence: 0.2 }),
+      classifyIntent: async () => ({ intent: options.intent || 'unknown', confidence: 0.9 }),
     },
     './agents/orders': {
       isCancelDuringCollection: () => false,
@@ -52,7 +52,7 @@ function fixture(options = {}) {
       generateOrderResponse: async (_history, _message, nextDraft) => `📦 ${nextDraft.items[0].quantity}x Huevos XL cafés · Bandeja de 30\n💰 Total: $25.980\n¿Todo correcto?`,
       claimsRegistered: () => false,
       isOrderConfirmed: () => false,
-      hasRequiredData: () => true,
+      hasRequiredData: () => !options.noAddress,
       missingFields: () => [],
     },
     './order-pricing': require('../src/services/order-pricing'),
@@ -63,6 +63,8 @@ function fixture(options = {}) {
       context: async () => ({ enabled: false, eligible: false }),
       forStore: context => context,
       prompt: () => '',
+      deliveryPriceLine: () => '',
+      deliveryPriceReply: () => null,
       applyQuote: quote => quote,
     },
     './scheduled-orders': { isFutureOrderIntent: () => false, isSoftFutureIntent: () => false, extractScheduledOrderData: async () => ({}), formatDateEs: value => value },
@@ -156,4 +158,30 @@ test('el bot cotiza el despacho de la campaña junto con las bandejas', async ()
   await pair.pipeline.processMessage(1, 91, '2 bandejas!');
   assert.equal(pair.draft().delivery_fee, 0);
   assert.equal(pair.draft().total, 16800);
+});
+
+test('el pedido y la consulta de La Herradura reciben una sola cotización con cobertura', async () => {
+  const product = { id: 12, title: 'Huevos L blancos · Bandeja de 30', price: 9490, stock: 20, active: true };
+  const order = '3 bandejas de 30 huevos blancos grandes';
+  const question = '¿Tienen envío a La Herradura?';
+  const f = fixture({
+    products: [product],
+    delivery: true,
+    noAddress: true,
+    intent: 'wants_to_order',
+    escalation: { escalate: false },
+    settings: { delivery_info: JSON.stringify({ zone: 'La Serena y Coquimbo' }) },
+    history: [{ direction: 'inbound', content: order }, { direction: 'inbound', content: question }],
+    draft: { items: [{ product_name: product.title, quantity: 3 }] },
+    campaignOffers: [{
+      id: 46, product_id: String(product.id), product_title: product.title, offer_price: 7592,
+      status: 'sent', expires_at: '2099-01-01', message_id: 101, scope: { min_units: 1 },
+    }],
+  });
+  const response = await f.pipeline.processMessage(1, 91, order + '\n' + question);
+  assert.equal(f.draft().items[0].quantity, 3);
+  assert.match(response.response, /22\.776/u);
+  assert.match(response.response, /cobertura en Coquimbo/u);
+  assert.equal(response.orderCreated, undefined);
+  assert.equal(response.promptVersion, undefined);
 });

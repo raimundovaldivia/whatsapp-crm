@@ -1,3 +1,4 @@
+const { outsideReplyTransaction, requireCurrentReply } = require('../db/reply-transaction');
 const { addressDetails } = require('../utils/address-details');
 /**
  * Pipeline de agentes — Orquesta los 3 agentes y gestiona la creación de órdenes
@@ -369,7 +370,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
       return { response: null, skipped: true, newState: 'opted_out', reason: 'MARKETING_OPT_OUT' };
     }
   }
-  try { await require('./commercial').consumeBotTurn(orgId); }
+  try { await outsideReplyTransaction(() => require('./commercial').consumeBotTurn(orgId)); }
   catch(error) {
     if (![403,429].includes(error.status)) throw error;
     log?.step?.('commercial_pause', error.message);
@@ -850,6 +851,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
     deliverySection = [deliverySection, orderCtx.locationGuidance].filter(Boolean).join('\n\n');
   }
   orderCtx.deliveryZone = deliveryZone;
+  orderCtx.deliveryEnabled = deliveryEnabled;
   orderCtx.cutoffTime = cutoffTime;
   orderCtx.weekdaysOnly = weekdaysOnly;
   const deliveryHoursEnded = deliveryWindowEnded(deliverySchedule, nowCl);
@@ -2677,6 +2679,10 @@ REGLAS ABSOLUTAS:
   // Una compra o modificación con una consulta de reparto debe conservar la
   // acción y sus productos en el flujo de pedidos, sin devolver solo la FAQ.
   const hasOrderIntent = ['wants_to_order', 'modify_order', 'cancel_order'].includes(intentResult?.intent);
+  const coverageReply = deliveryEnabled && !hasOrderIntent && !looksLikeCancel
+    && currentState === 'collecting_order' && orderDraft.items?.length && !userMessage.includes('\n')
+    ? deliveryCoverage.checkoutCoverageReply(userMessage, deliveryZone) : null;
+  if (coverageReply) return { response: coverageReply, agentType: 'orders', newState: currentState };
   const deliveryPriceReply = deliveryEnabled && !hasOrderIntent && !looksLikeCancel
     ? shippingPriceReply(userMessage)
     : null;
@@ -2696,8 +2702,10 @@ REGLAS ABSOLUTAS:
   const resumesReviewedOrder = orderDraft?._reviewed_order && orderDraft.items?.length
     && (orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft)
       || require('./egg-order-color').isColorOnlyReply(userMessage));
-  if ((!activeOrder || editingActiveOrder || orderDraft?.additional_order_for_id)
-      && (currentState === 'collecting_order' || (!activeOrder && resumesReviewedOrder))
+  const needsActiveOrderGuard = activeOrder && (requestsAdditionalOrder(userMessage)
+    || orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft));
+  if ((needsActiveOrderGuard || ((!activeOrder || editingActiveOrder || orderDraft?.additional_order_for_id)
+      && (currentState === 'collecting_order' || (!activeOrder && resumesReviewedOrder))))
       && !explicitActiveOrderCancellation) {
     L.agent('orders', 0);
     return await handleOrderCollection(orgId, conversationId, conversation, userMessage, history, orderDraft, productosTexto, orderCtx);
@@ -3986,6 +3994,14 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       ...(autoConfirm ? { promptVersion: checkout.AUTO_CONFIRM_REVIEW } : {}) };
   }
   if (campaignApplies && priced.items.length && !ready) {
+    const coverageReply = orderCtx.deliveryEnabled && !updatedDraft.address
+      ? deliveryCoverage.checkoutCoverageReply(userMessage, orderCtx.deliveryZone) : null;
+    if (coverageReply) {
+      return {
+        response: [pricing.itemLines(priced.items), coverageReply].join('\n\n'),
+        agentType: 'orders', newState: 'collecting_order',
+      };
+    }
     const missing = ordersAgent.missingFields(updatedDraft)[0];
     const summary = updatedDraft.city ? pricing.summaryBlock(priced) : [
       pricing.itemLines(priced.items),
@@ -4355,6 +4371,7 @@ async function createShopifyOrder(orgId, conversationId, draft) {
 
   const { shop: shopDomain, token: shopToken } = shopifyApi.credentialsFrom(ds);
   const orderNote = effectiveOrderNote(draft);
+  await requireCurrentReply();
   const shopifyResult = await shopifyApi.createDraftOrder(
     shopDomain,
     shopToken,
