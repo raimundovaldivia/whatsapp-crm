@@ -4,9 +4,9 @@ import { Bot, User, MessagesSquare, Pin, StickyNote } from 'lucide-react';
 import { useTheme } from '../theme.js';
 import { useConversationDraft } from '../hooks/useConversationDraft.js';
 
-export default function ConversationItem({ conversation, drafts, selected, onClick, now = Date.now() }) {
+export default function ConversationItem({ conversation, draftConversationId = conversation.id, drafts, selected, onClick, now = Date.now() }) {
   const { colors } = useTheme();
-  const draft = useConversationDraft(drafts, conversation.id).trim();
+  const draft = useConversationDraft(drafts, draftConversationId).trim();
   const { contact_name, phone_number, last_message, last_message_at, unread_count, agent_mode } = conversation;
 
   const timeAgoStr = timeAgo(last_message_at);
