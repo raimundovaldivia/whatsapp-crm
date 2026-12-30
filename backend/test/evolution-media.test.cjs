@@ -101,6 +101,7 @@ function inboundHarness({ mode = 'ai', permitted = true, duplicate = false, sche
       upsertConversation: async (...args) => { assert.equal(args[3], 9); return conv; },
       getConversationById: async () => conv,
       getLastMessages: async () => [...history, ...saved],
+      getInboundMessagesById: async (_conversation, ids) => Array.from(ids, id => saved[id - 1]),
       getOrderDraft: async () => draft,
       saveMessage: async message => { saved.push(message); return duplicate ? null : { ...message, id: saved.length }; },
       updateConversationLastMessage: async () => {}, updateLastInbound: async () => {},
@@ -297,7 +298,9 @@ test('Evolution stores every text before producing one combined reply', async ()
   await h.invoke(null);
   assert.equal(h.pipelineCalls.length,0);
   assert.equal(h.saved.length,2);
-  await reply();
+  const deliver = await reply([1, 2]);
+  assert.equal(h.sent.length,0);
+  await deliver();
   assert.equal(h.pipelineCalls.length,1);
   assert.equal(h.pipelineCalls[0][2],'🎤 [Audio]\n🎤 [Audio]');
   assert.equal(h.sent.length,1);
