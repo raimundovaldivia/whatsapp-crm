@@ -73,6 +73,7 @@ export default function App() {
   const [evolutionPhone, setEvolutionPhone] = useState('');
   const [selectedId, setSelectedId]       = useState(null);
   const [messages, setMessages]           = useState({});
+  const [messageLoad, setMessageLoad] = useState(null);
   const [loadingConvs, setLoadingConvs]   = useState(false);
   const [pendingOrders, setPendingOrders]   = useState(0);
   const [pendingProofs, setPendingProofs]   = useState(0);
@@ -85,6 +86,7 @@ export default function App() {
   // Conversaciones cuyo historial ya fue cargado desde la API (evita saltear fetch por mensajes de socket)
   const loadedConvIds = useRef(new Set());
   const selectedIdRef = useRef(null);
+  const messageRequest = useRef(null);
   const viewRef = useRef('chats');
   const syncInFlight = useRef(false);
 
@@ -348,14 +350,18 @@ export default function App() {
 
   // ── Seleccionar conversación ────────────────────────────────────
   const handleSelectConversation = useCallback(async (id) => {
+    const request = {};
+    messageRequest.current = request;
     setView('chats');
     setSelectedId(id);
+    setMessageLoad({ id, pending: true });
     if (isMobile) window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     // Siempre re-fetchear al seleccionar para no perder mensajes que llegaron
     // mientras el socket estaba caído o la conversación no estaba abierta.
-    // Hacemos merge (no reemplazo) para evitar flash visual.
+    // Conservamos los mensajes que llegaron por socket mientras se cargaba el historial.
     try {
       const { messages: msgs } = await conversationsAPI.getMessages(id);
+      if (messageRequest.current !== request) return;
       loadedConvIds.current.add(id);
       setMessages(prev => {
         const existing = prev[id] || [];
@@ -372,7 +378,12 @@ export default function App() {
         return { ...prev, [id]: merged };
       });
       setConversations(prev => prev.map(c => c.id === id ? { ...c, unread_count: 0 } : c));
-    } catch (err) { console.error(err); }
+      setMessageLoad(null);
+    } catch (err) {
+      if (messageRequest.current !== request) return;
+      console.error(err);
+      setMessageLoad({ id, pending: false });
+    }
   }, [isMobile]);
 
   const handleSendMessage = useCallback(async (convId, text, replyToMessageId) => {
@@ -398,6 +409,8 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     authSession.clear();
+    messageRequest.current = null;
+    setMessageLoad(null);
     setSwitchingStore(false);
     setAppState('auth');
     setUser(null); setOrg(null);
@@ -615,6 +628,8 @@ export default function App() {
                 drafts={drafts}
                 conversation={selectedConv}
                 messages={selectedMsgs}
+                messagesLoading={messageLoad?.id === selectedId && messageLoad.pending}
+                messagesFailed={messageLoad?.id === selectedId && !messageLoad.pending}
                 availableConversations={conversations}
                 onSendMessage={handleSendMessage}
                 onReact={handleReact}
