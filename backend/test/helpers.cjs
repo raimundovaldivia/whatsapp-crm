@@ -52,6 +52,7 @@ function load(file, deps = {}, extra = {}) {
       if (name === './outbound-policy') return require(path.join(root, 'src/services/outbound-policy.js'));
       if (name.endsWith('/marketing-opt-out')) return require(path.join(root, 'src/services/marketing-opt-out.js'));
       if (name === './payment-proof-reply' || name === '../services/payment-proof-reply') return require(path.join(root, 'src/services/payment-proof-reply.js'));
+      if (name === '../services/route-load-extras') return require(path.join(root, 'src/services/route-load-extras.js'));
       if (name.endsWith('/delivery-visits')) return require(path.join(root, 'src/services/delivery-visits.js'));
       if (name === '../services/cash-collection-payments') return require(path.join(root, 'src/services/cash-collection-payments.js'));
       if (name.endsWith('/order-installments')) return require(path.join(root, 'src/services/order-installments.js'));
