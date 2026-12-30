@@ -17,13 +17,13 @@ function eggFormat({ pack, units }) {
   return label ? label + ' sin cantidad' : 'Formato sin indicar';
 }
 
-export default function RouteLoadSummary({ load, embedded = false }) {
+export default function RouteLoadSummary({ load, embedded = false, title }) {
   const { eggs, other, totalPackages, totalEggs, unknownEggPackages } = load;
   if (!totalPackages) return null;
 
   return (
     <View style={[s.summary, embedded ? s.embedded : s.card]}>
-      <Text accessibilityRole="header" style={s.title}>{embedded ? 'Carga pendiente' : 'Carga para preparar'}</Text>
+      <Text accessibilityRole="header" style={s.title}>{title || (embedded ? 'Carga pendiente' : 'Carga para preparar')}</Text>
       {eggs.length > 0 && (
         <>
           <Text style={s.total}>{loadCount(totalEggs)} huevos {unknownEggPackages ? 'contabilizados' : 'en total'}</Text>

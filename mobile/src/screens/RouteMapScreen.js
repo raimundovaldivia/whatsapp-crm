@@ -1,20 +1,54 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { getRoute } from '../services/api';
 import { cashCollectionStops, routeStops, stopCoordinates, navigationDestination, navigationUrl } from '../utils/routeMap';
 import { stopLabel } from '../utils/stopLabel';
 import { C, R, shadowSoft } from '../theme';
+import { getLoadExtras, isNewStop } from '../utils/routeLoadExtras.mjs';
+import { useRouteRefresh } from '../utils/useRouteRefresh';
 
-function mapHtml(stops, statuses, labelMode) {
+const DELIVERY_STATUS = {
+  pending: 'Pendiente',
+  entregado: 'Entregado',
+  partial: 'Entrega parcial',
+  cancelled: 'Cancelado',
+  postponed: 'Reprogramado',
+  not_delivered: 'Sin entrega',
+};
+
+const currency = new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP' });
+const quantities = new Intl.NumberFormat('es-CL', { maximumFractionDigits: 3 });
+
+function orderPopupDetails(order, statuses) {
+  const total = order.totalPrice == null || order.totalPrice === '' ? NaN : Number(order.totalPrice);
+  const items = (Array.isArray(order.items) ? order.items : [])
+    .flatMap(item => {
+      const name = String(item?.name || item?.title || item?.product_name || '').trim();
+      if (!name) return [];
+      const quantity = Number(item?.quantity);
+      return [Number.isFinite(quantity) && quantity > 0 ? `${quantities.format(quantity)} × ${name}` : name];
+    });
+
+  return {
+    reference: String(order.orderName || 'Pedido'),
+    status: DELIVERY_STATUS[statuses[`${order.source}_${order.id}`]] || DELIVERY_STATUS.pending,
+    items,
+    total: Number.isFinite(total) && total >= 0 && order.source !== 'return' ? currency.format(total) : null,
+  };
+}
+
+function mapHtml(stops, statuses, labelMode, pendingKeys) {
   const points = stops
     .map((stop, index) => ({
       ...stopCoordinates(stop),
+      isNew: isNewStop(stop, pendingKeys),
       cashCollection: stop.source === 'cash_collection',
       collectionStatus: stop.collectionStatus,
       orderName: String(stop.orderName || ''),
+      orders: stop.source === 'cash_collection' ? [] : (stop.visitOrders?.length ? stop.visitOrders : [stop])
+        .map(order => orderPopupDetails(order, statuses)),
       label: stop.source === 'cash_collection' ? '$' : String(stopLabel(stop.stopNumber || index + 1, labelMode)),
       name: String(stop.customerName || `Parada ${index + 1}`),
       address: [stop.fullAddress || navigationDestination(stop) || 'Sin dirección', stop.address2, stop.addressDescription].filter(Boolean).join(' · '),
@@ -29,6 +63,7 @@ function mapHtml(stops, statuses, labelMode) {
 html,body,#map{height:100%;margin:0;background:#0f172a} .leaflet-control-attribution{font-size:9px}
 .pin{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font:800 12px system-ui;border:2px solid #fff;box-shadow:0 2px 7px #0008;background:#fb923c}
 .pin.cash{background:#92400e;font-size:16px}.pin.done{background:#22c55e}.pin.partial{background:#f59e0b}.pin.failed{background:#f87171}.pin.postponed{background:#a78bfa}.leaflet-popup-content{font:13px system-ui;line-height:1.35}.leaflet-popup-content b{font-size:14px}
+.pin.new{background:#155e75;border-color:#67e8f9}.popup-new{color:#155e75;font-weight:800}.popup-order{border-top:1px solid #e2e8f0;margin-top:8px;padding-top:8px}.popup-status{color:#475569}.popup-items{padding-left:17px;margin:4px 0 6px}.popup-total{font-weight:700}
 </style></head><body><div id="map"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -39,11 +74,22 @@ const coords=[];
 points.forEach(p=>{
   coords.push([p.lat,p.lng]);
   const state=p.cashCollection?'cash':p.status==='entregado'?'done':p.status==='partial'?'partial':p.status==='cancelled'||p.status==='not_delivered'?'failed':p.status==='postponed'?'postponed':'';
-  const icon=L.divIcon({className:'',html:'<div class="pin '+state+'">'+p.label+'</div>',iconSize:[30,30],iconAnchor:[15,15]});
+  const icon=L.divIcon({className:'',html:'<div class="pin '+state+(p.isNew?' new':'')+'">'+p.label+(p.isNew?'+':'')+'</div>',iconSize:[30,30],iconAnchor:[15,15]});
   const heading=p.cashCollection?p.name:p.label+'. '+p.name;
-  const detail=p.cashCollection?'<br>'+escapeHtml([p.collectionStatus==='transfer_review'?'Transferencia en revisión · No cobrar':'Cobro en efectivo',p.orderName].filter(Boolean).join(' · ')):'';
-  L.marker([p.lat,p.lng],{icon,zIndexOffset:p.cashCollection?1000:0}).addTo(map).bindPopup('<b>'+escapeHtml(heading)+'</b>'+detail+'<br>'+escapeHtml(p.address));
+  const detail=p.cashCollection
+    ? '<div class="popup-order">'+escapeHtml([p.collectionStatus==='transfer_review'?'Transferencia en revisión · No cobrar':'Cobro en efectivo',p.orderName].filter(Boolean).join(' · '))+'</div>'
+    : p.orders.map(orderPopup).join('');
+  L.marker([p.lat,p.lng],{icon,zIndexOffset:p.cashCollection?1000:p.isNew?500:0}).addTo(map)
+    .bindPopup('<b>'+escapeHtml(heading)+'</b><div>'+escapeHtml(p.address)+'</div>'+(p.isNew?'<div class="popup-new">Pedido nuevo por revisar</div>':'')+detail,{maxHeight:220});
 });
+function orderPopup(order) {
+  const items=order.items.length
+    ? '<ul class="popup-items">'+order.items.map(item=>'<li>'+escapeHtml(item)+'</li>').join('')+'</ul>'
+    : '';
+  const total=order.total?'<div class="popup-total">Total del pedido: '+escapeHtml(order.total)+'</div>':'';
+  return '<div class="popup-order"><b>'+escapeHtml(order.reference)+'</b><div class="popup-status">'
+    +escapeHtml(order.status)+'</div>'+items+total+'</div>';
+}
 window.centerRoute=function(){if(coords.length){map.invalidateSize();map.fitBounds(coords,{padding:[32,32],maxZoom:15});}};
 window.centerRoute();
 window.addEventListener('resize',window.centerRoute);
@@ -69,14 +115,18 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
       setError(err.response?.data?.error || 'No se pudo cargar la ruta');
     } finally { setLoading(false); }
   }, [routeId, routeName, navigation]);
-  useFocusEffect(useCallback(() => { load(); }, [load]));
+  useRouteRefresh(load);
 
   const deliveries = routeStops(deliveryRoute);
   const cashStops = cashCollectionStops(deliveryRoute);
   const stops = [...deliveries, ...cashStops];
   const statuses = deliveryRoute?.stop_statuses && typeof deliveryRoute.stop_statuses === 'object' ? deliveryRoute.stop_statuses : {};
   const located = stops.filter(stop => stopCoordinates(stop));
-  const html = useMemo(() => mapHtml(stops, statuses, labelMode), [JSON.stringify(stops), JSON.stringify(statuses), labelMode]);
+  const pendingOrders = routeStops(deliveryRoute, { byOrder: true }).filter(order =>
+    (statuses[`${order.source}_${order.id}`] || 'pending') === 'pending');
+  const { pendingKeys } = getLoadExtras(deliveryRoute, pendingOrders);
+  const html = useMemo(() => mapHtml(stops, statuses, labelMode, pendingKeys),
+    [JSON.stringify(stops), JSON.stringify(statuses), labelMode, JSON.stringify([...pendingKeys])]);
   const next = deliveries.find(stop => !statuses[`${stop.source}_${stop.id}`] || statuses[`${stop.source}_${stop.id}`] === 'pending') || cashStops.find(stop => stop.collectionStatus === 'pending');
   const nextIsCash = next?.source === 'cash_collection';
 
@@ -98,7 +148,8 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
         </View>
         <TouchableOpacity style={s.centerBtn} disabled={!located.length} onPress={() => webRef.current?.injectJavaScript('window.centerRoute && window.centerRoute(); true;')}><Text style={s.centerBtnText}>Centrar</Text></TouchableOpacity>
       </View>
-      <Text style={s.mapHint}>El mapa muestra las paradas. Usa «Abrir navegación» para ver el recorrido por calles.</Text>
+      {!!pendingKeys.size && <Text style={s.newLegend}>+ Pedido nuevo por revisar</Text>}
+      <Text style={s.mapHint}>Toca un pin para ver el pedido. Usa «Abrir navegación» para ver el recorrido por calles.</Text>
       {!located.length ? <View style={s.center}>
         <Text style={s.summaryTitle}>Sin ubicaciones para mostrar</Text>
         <Text style={s.emptyText}>Esta ruta no tiene coordenadas válidas. Puedes abrir la dirección de la siguiente parada en Google Maps.</Text>
@@ -127,6 +178,7 @@ export default function RouteMapScreen({ route: navRoute, navigation }) {
 }
 
 const s = StyleSheet.create({
+  newLegend: { backgroundColor: '#164e63', color: '#cffafe', paddingHorizontal: 16, paddingVertical: 7, fontWeight: '700' },
   container: { flex: 1, backgroundColor: C.bg },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24, backgroundColor: C.bg },
   error: { color: '#f87171', textAlign: 'center' },

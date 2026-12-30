@@ -9,16 +9,16 @@
  * optimización con Google Maps). Sin coordenadas, la lista ocupa toda la
  * pantalla en vez de mostrar un mapa vacío de otra ciudad.
  */
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
-  View, Text, StyleSheet, TouchableOpacity, Modal, TextInput,
+  View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, RefreshControl,
   Image, Alert, ScrollView, ActivityIndicator, Linking,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DraggableFlatList, { ScaleDecorator } from 'react-native-draggable-flatlist';
 import * as ImagePicker from 'expo-image-picker';
-import { getRoute, createExpense, getSavedSession, updateLoadChecklist, startRoute, reorderRouteStops, resolveCashCollection } from '../services/api';
+import { getRoute, createExpense, getSavedSession, updateLoadChecklist, reviewRouteLoadExtras, startRoute, reorderRouteStops, resolveCashCollection } from '../services/api';
 import { cashCollectionStatus, navigationDestination, routeStops as stopsOf } from '../utils/routeMap';
 import { stopLabel, loadStopLabelMode, saveStopLabelMode } from '../utils/stopLabel';
 import { enqueueExpense, flushExpenses, pendingCount, onQueueChange, legacyExpenses, recoverLegacyExpenses } from '../utils/expenseQueue';
@@ -27,6 +27,8 @@ import RouteLoadSummary, { loadCount } from '../components/RouteLoadSummary';
 import PhoneSearch from '../components/PhoneSearch';
 import { matchesPhone, phoneDigits } from '../utils/phoneSearch.mjs';
 import { buildRouteManifest } from '../utils/routeLoad.mjs';
+import { getLoadExtras, isNewStop } from '../utils/routeLoadExtras.mjs';
+import { useRouteRefresh } from '../utils/useRouteRefresh';
 
 const CLP = n => `$${Math.round(Number(n) || 0).toLocaleString('es-CL')}`;
 const EXPENSE_CATS = ['Combustible', 'Peaje', 'Comida', 'Mantención', 'Otro'];
@@ -113,6 +115,8 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const [error,   setError]   = useState(null);
   const [showManifest, setShowManifest] = useState(false);
   const [checkBusy, setCheckBusy] = useState('');
+  const [extrasBusy, setExtrasBusy] = useState(false);
+  const loadSequence = useRef(0);
   const [startBusy, setStartBusy] = useState(false);
   const [savingOrder, setSavingOrder] = useState(false);
   const [phoneSearch, setPhoneSearch] = useState(navRoute.params.phoneSearch || '');
@@ -191,19 +195,23 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   }
 
   const load = useCallback(async () => {
+    const request = ++loadSequence.current;
     try {
       const r = await getRoute(routeId);
+      if (request !== loadSequence.current) return;
       setRoute(r);
       setError(null);
       if (r?.name) navigation.setOptions({ title: r.name });
     } catch (err) {
-      if (err.response?.status !== 401) setError(err.response?.data?.error || err.message);
+      if (request === loadSequence.current && err.response?.status !== 401) {
+        setError(err.response?.data?.error || err.message);
+      }
     } finally {
-      setLoading(false);
+      if (request === loadSequence.current) setLoading(false);
     }
   }, [routeId, navigation]);
 
-  useFocusEffect(useCallback(() => { load(); }, [load]));
+  useRouteRefresh(load, !!checkBusy || extrasBusy || startBusy || savingOrder);
 
   async function recordCashVisit(amount) {
     if (visitBusy || !cashVisit) return;
@@ -246,14 +254,18 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   const coverageReviewStops = stops.filter(stop => ['outside', 'unlocated'].includes(stop?.coverage?.status));
   const statuses   = route?.stop_statuses && typeof route.stop_statuses === 'object' ? route.stop_statuses : {};
   const pendingStops = stopsOf(route, { byOrder: true }).filter(stop => (statuses[stopKeyOf(stop)] || 'pending') === 'pending');
-  const manifest = buildChecklist(pendingStops);
+  const extras = getLoadExtras(route, pendingStops);
+  const manifest = buildChecklist(extras.initial);
+  const extraLoad = buildRouteManifest(extras.pending);
+  const newStops = stops.filter(stop => isNewStop(stop, extras.pendingKeys));
   const routeLoad = buildRouteManifest(pendingStops);
   const payments   = route?.stop_payments && typeof route.stop_payments === 'object' ? route.stop_payments : {};
   const loadChecklist = route?.load_checklist && typeof route.load_checklist === 'object' ? route.load_checklist : {};
   const loadChecklistInvalidated = loadChecklist.__invalidated === true;
   const financial = route?.financial_summary || {};
   const checkedLoad = manifest.filter(([name]) => !!loadChecklist[name]).length;
-  const loadComplete = manifest.length === 0 || checkedLoad === manifest.length;
+  const initialComplete = checkedLoad === manifest.length;
+  const loadComplete = initialComplete && !extras.pending.length;
   const stateOf    = stop => statuses[stopKeyOf(stop)] || 'pending';
   const colorOf    = stop => STOP_COLORS[stateOf(stop)] || STOP_COLORS.pending;
 
@@ -326,6 +338,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
     const orderedStops = deliveryStops.map((stop, index) => ({ ...stop, stopNumber: index + 1 }));
     setRoute(current => routeWithStopOrder(current, orderedStops));
     setSavingOrder(true);
+    ++loadSequence.current;
     try {
       const saved = await reorderRouteStops(routeId, orderedStops.flatMap(stop => (stop.visitOrders || [stop]).map(stopKeyOf)));
       setRoute(current => ({
@@ -344,18 +357,57 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   async function toggleLoad(itemName) {
     const next = !loadChecklist[itemName];
     setCheckBusy(itemName);
-    setRoute(current => ({ ...current, load_checklist: { ...(current?.load_checklist || {}), [itemName]: next } }));
+    ++loadSequence.current;
     try {
-      const saved = await updateLoadChecklist(routeId, itemName, next);
-      setRoute(current => ({ ...current, load_checklist: saved }));
+      await updateLoadChecklist(routeId, itemName, next);
     } catch (err) {
-      setRoute(current => ({ ...current, load_checklist: { ...(current?.load_checklist || {}), [itemName]: !next } }));
       Alert.alert('No se pudo guardar', err.response?.data?.error || 'Revisa tu conexión e intenta nuevamente.');
-    } finally { setCheckBusy(''); }
+    } finally {
+      await load();
+      setCheckBusy('');
+    }
   }
 
+  async function markExtrasReviewed() {
+    if (extrasBusy || checkBusy || startBusy) return;
+    setExtrasBusy(true);
+    ++loadSequence.current;
+    try {
+      await reviewRouteLoadExtras(routeId, extras.review);
+    } catch (err) {
+      Alert.alert('No se pudo guardar la revisión', err.response?.data?.error || 'Revisa tu conexión e intenta nuevamente.');
+    } finally {
+      await load();
+      setExtrasBusy(false);
+    }
+  }
+
+  const extraCard = newStops.length > 0 ? (
+    <View style={s.extraCard}>
+      <Text accessibilityRole="header" style={s.manifestTitle}>
+        {newStops.length === 1 ? '1 parada con pedidos nuevos' : `${newStops.length} paradas con pedidos nuevos`}
+      </Text>
+      {newStops.map(stop => (
+        <TouchableOpacity key={stopKeyOf(stop)} style={s.extraStopRow} onPress={() => openStopDetail(stop)}>
+          <Text style={s.extraStopName}>{stopLabel(stop.stopNumber, labelMode)}. {stop.customerName || stop.orderName}</Text>
+          <Text style={s.newLabel}>Nuevo</Text>
+        </TouchableOpacity>
+      ))}
+      {extraLoad.totalPackages > 0
+        ? <RouteLoadSummary load={extraLoad} embedded title="Productos extra por revisar" />
+        : <Text style={s.manifestProgress}>Estos pedidos no agregan productos a la carga.</Text>}
+      <TouchableOpacity
+        accessibilityRole="button"
+        disabled={extrasBusy || !!checkBusy || startBusy}
+        style={s.extraReviewButton}
+        onPress={markExtrasReviewed}>
+        <Text style={s.extraReviewText}>{extrasBusy ? 'Guardando…' : 'Marcar adicionales como revisados'}</Text>
+      </TouchableOpacity>
+    </View>
+  ) : null;
+
   function confirmStartRoute() {
-    if (!loadComplete || checkBusy || startBusy) return;
+    if (!loadComplete || checkBusy || extrasBusy || startBusy) return;
     Alert.alert(
       '¿Carga completa?',
       `Confirmas que llevas ${loadCount(routeLoad.totalPackages)} bultos o piezas para ${stops.length} paradas. Al continuar, los pedidos quedarán en camino.`,
@@ -363,6 +415,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
         { text: 'Seguir revisando', style: 'cancel' },
         { text: 'Iniciar reparto', onPress: async () => {
           setStartBusy(true);
+          ++loadSequence.current;
           try {
             const started = await startRoute(routeId);
             if (started?.route) setRoute(current => ({ ...current, ...started.route }));
@@ -385,7 +438,8 @@ export default function RouteScreen({ route: navRoute, navigation }) {
   if (route?.status === 'sent') {
     return (
       <View style={s.container}>
-        <ScrollView contentContainerStyle={s.preStartContent} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={s.preStartContent} keyboardShouldPersistTaps="handled"
+          refreshControl={<RefreshControl refreshing={false} onRefresh={load} />}>
           <PhoneSearch value={phoneSearch} onChangeText={setPhoneSearch} />
           {!!query && (visibleStops.length ? visibleStops.map(stop => (
             <TouchableOpacity key={stopKeyOf(stop)} onPress={() => openStopDetail(stop)}
@@ -415,11 +469,9 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             <View style={s.preStartStat}><Text style={[s.preStartStatValue, loadComplete && { color: C.green }]}>{checkedLoad}/{manifest.length}</Text><Text style={s.preStartStatLabel}>Revisados</Text></View>
           </View>
 
-          {cashVisits.some(visit => ['pending', 'transfer_review'].includes(visit.status)) && (
-            <TouchableOpacity onPress={openRouteMap} style={s.mapsBtn} accessibilityRole="button">
-              <Text style={s.mapsBtnText}>Ver mapa de la ruta</Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity onPress={openRouteMap} style={s.mapsBtn} accessibilityRole="button">
+            <Text style={s.mapsBtnText}>Ver mapa de la ruta</Text>
+          </TouchableOpacity>
 
           {priorityCount > 0 && (
             <View style={s.priorityNotice}>
@@ -442,18 +494,19 @@ export default function RouteScreen({ route: navRoute, navigation }) {
           )}
 
           <RouteLoadSummary load={routeLoad} />
+          {extraCard}
 
           <View style={[s.manifestCard, { marginHorizontal: 0 }]}>
             <View style={s.manifestHead}>
               <View>
                 <Text style={s.manifestTitle}>Checklist obligatorio</Text>
-                <Text style={s.manifestProgress}>{loadComplete ? 'Carga completa ✅' : `Faltan ${manifest.length - checkedLoad} productos por revisar`}</Text>
+                <Text style={s.manifestProgress}>{initialComplete ? 'Carga inicial revisada' : `${manifest.length - checkedLoad} de ${manifest.length} productos iniciales por revisar`}</Text>
               </View>
             </View>
             {manifest.map(([name, qty]) => {
               const checked = !!loadChecklist[name];
               return (
-                <TouchableOpacity key={name} style={s.manifestRow} onPress={() => toggleLoad(name)} disabled={!!checkBusy || startBusy} activeOpacity={0.75}>
+                <TouchableOpacity key={name} style={s.manifestRow} onPress={() => toggleLoad(name)} disabled={!!checkBusy || extrasBusy || startBusy} activeOpacity={0.75}>
                   <View style={[s.loadCheck, checked && s.loadCheckOn]}><Text style={s.loadCheckText}>{checked ? '✓' : ''}</Text></View>
                   <Text style={[s.manifestName, checked && s.manifestNameDone]}>{name}</Text>
                   <View style={s.quantityBadge}><Text style={s.quantityBadgeText}>{qty}</Text></View>
@@ -466,10 +519,10 @@ export default function RouteScreen({ route: navRoute, navigation }) {
         </ScrollView>
         <View style={s.preStartFooter}>
           <TouchableOpacity
-            style={[s.startRouteBtn, (!loadComplete || !!checkBusy || startBusy) && s.startRouteBtnDisabled]}
+            style={[s.startRouteBtn, (!loadComplete || !!checkBusy || extrasBusy || startBusy) && s.startRouteBtnDisabled]}
             onPress={confirmStartRoute}
-            disabled={!loadComplete || !!checkBusy || startBusy}>
-            {startBusy ? <ActivityIndicator color="#052e16" /> : <Text style={s.startRouteBtnText}>{loadComplete ? '▶  Iniciar reparto' : `Faltan ${manifest.length - checkedLoad} por revisar`}</Text>}
+            disabled={!loadComplete || !!checkBusy || extrasBusy || startBusy}>
+            {startBusy ? <ActivityIndicator color="#052e16" /> : <Text style={s.startRouteBtnText}>{loadComplete ? '▶  Iniciar reparto' : initialComplete ? 'Revisa los productos extra' : `Faltan ${manifest.length - checkedLoad} por revisar`}</Text>}
           </TouchableOpacity>
         </View>
       </View>
@@ -524,6 +577,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
           onRefresh={savingOrder ? undefined : load}
           ListHeaderComponent={query ? null : (
             <>
+              {extraCard}
               <View style={s.reorderHint}>
                 <Text style={s.reorderHintIcon}>↕</Text>
                 <Text style={s.reorderHintText}>Mantén presionada una parada y arrástrala para cambiar el orden.</Text>
@@ -593,13 +647,14 @@ export default function RouteScreen({ route: navRoute, navigation }) {
             const state  = stateOf(stop);
             const color  = colorOf(stop);
             const isDone = state !== 'pending';
+            const isNew = isNewStop(stop, extras.pendingKeys);
             const isNext = nextPending && stopKeyOf(nextPending) === stopKeyOf(stop);
             const pay    = payments[stopKeyOf(stop)];
             return (
               <ScaleDecorator>
                 <View style={visits.length ? s.stopCardWithCash : undefined}>
                   <TouchableOpacity
-                    style={[s.stopCard, stop?.coverage?.status === 'outside' && s.stopOutside, isDone && s.stopDone, visits.length > 0 && s.stopCardCashHeader, isNext && s.stopNext, isActive && s.stopDragging]}
+                    style={[s.stopCard, stop?.coverage?.status === 'outside' && s.stopOutside, isDone && s.stopDone, visits.length > 0 && s.stopCardCashHeader, isNext && s.stopNext, isActive && s.stopDragging, isNew && s.newStop]}
                     onPress={() => !isActive && openStopDetail(stop)}
                     onLongPress={!query && !savingOrder ? drag : undefined}
                     delayLongPress={220}
@@ -616,6 +671,7 @@ export default function RouteScreen({ route: navRoute, navigation }) {
                       <Text style={[s.stopName, isDone && s.textDone]} numberOfLines={1}>
                         {stop.customerName}
                       </Text>
+                      {isNew && <Text style={s.newLabel}>Nuevo</Text>}
                       {!!query && <Text style={s.stopAddr}>{stop.phone}</Text>}
                       <Text style={s.stopAddr} numberOfLines={2}>{[stop.fullAddress || navigationDestination(stop) || 'Sin dirección', stop.address2].filter(Boolean).join(' · ')}</Text>
                       {stop?.coverage?.status === 'outside' ? <Text style={s.coverageChip}>⚠ Fuera de cobertura · {stop.coverage.distanceKm} km</Text> : null}
@@ -739,6 +795,13 @@ export default function RouteScreen({ route: navRoute, navigation }) {
 }
 
 const s = StyleSheet.create({
+  extraCard: { marginVertical: 10, padding: 14, gap: 8, backgroundColor: C.card, borderRadius: R.lg, borderWidth: 1, borderColor: '#67e8f9' },
+  extraStopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, gap: 12 },
+  extraStopName: { color: C.text, flex: 1, fontWeight: '700' },
+  newLabel: { color: '#67e8f9', fontWeight: '800' },
+  newStop: { borderColor: '#67e8f9', borderWidth: 1 },
+  extraReviewButton: { borderRadius: 10, backgroundColor: '#164e63', padding: 12 },
+  extraReviewText: { color: '#cffafe', textAlign: 'center', fontWeight: '800' },
   phoneSearch: { marginHorizontal: 14, marginVertical: 8 },
   noMatches: { color: C.muted, textAlign: 'center', padding: 20 },
   container:    { flex: 1, backgroundColor: C.bg },
