@@ -65,6 +65,9 @@ function load(file, deps = {}, extra = {}) {
       if (name === './shared-delivery-location') return require(path.join(root, 'src/services/shared-delivery-location.js'));
       if (name === './ad-trial-offer') return require(path.join(root, 'src/services/ad-trial-offer.js'));
       if (name === './delivery-timing') return require(path.join(root, 'src/services/delivery-timing.js'));
+      if (name === './reply-transaction' || name === '../db/reply-transaction') {
+        return require(path.join(root, 'src/db/reply-transaction.js'));
+      }
       if (name === './delivery-coverage') return require(path.join(root, 'src/services/delivery-coverage.js'));
       if (name === './post-sale-resolution') return require(path.join(root, 'src/services/post-sale-resolution.js'));
       if (name === '../services/dispatch-coverage' || name === './dispatch-coverage') return require(path.join(root, 'src/services/dispatch-coverage.js'));

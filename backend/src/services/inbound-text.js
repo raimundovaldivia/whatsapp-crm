@@ -104,19 +104,14 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
         io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: { ...savedMsg, content: parsed.text }, conversation: await db.getConversationById(conversation.id) });
       }
     }
-    const respond = async () => {
+    const respond = async (messageIds) => {
       if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return execution.record('skipped', { reason: 'DIVA_DISABLED' });
       const beforeResponse = await db.getConversationById(conversation.id);
       if (!beforeResponse || beforeResponse.agent_mode !== 'ai') return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_RESPONSE', mode: beforeResponse?.agent_mode });
       let textToProcess = parsed.text;
-      if (scheduleResponse && !isSticker) {
-        const messages = await db.getLastMessages(conversation.id, 20);
-        let trailing = [];
-        for (const message of messages) {
-          if (message.direction === 'inbound') trailing.push(message); else trailing = [];
-        }
-        const recent = trailing.filter(message => !message.created_at || new Date(message.created_at).getTime() >= Date.now() - 120000);
-        textToProcess = recent.filter(message => message.type !== 'sticker').map(message => message.content).filter(Boolean).join('\n') || parsed.text;
+      if (messageIds?.length > 1 && !isSticker) {
+        const messages = await db.getInboundMessagesById(conversation.id, messageIds);
+        textToProcess = messages.map(message => message.content).filter(Boolean).join('\n') || parsed.text;
       }
       if (!isSticker && isCourtesyOnly(textToProcess)) {
         return execution.record('skipped', { reason: 'COURTESY_REPLY' });
@@ -162,15 +157,6 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
       if (outboundDecision.escalate) {
         await execution.record('escalated', { reason: outboundDecision.code });
         const responseWasReplaced = outboundDecision.response !== result.response;
-        await pipelineOutbound.coordinateConversation({
-          orgId: org.id,
-          conversationId: conversation.id,
-          conversation: beforeResponse,
-          userMessage: textToProcess,
-          reason: outboundDecision.reason,
-          botWasGoingToSay: outboundDecision.botWasGoingToSay,
-          io,
-        });
         result.response = outboundDecision.response;
         result.agentType = 'orchestrator';
         result.productMedia = null;
@@ -184,81 +170,95 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
       const beforeSend = await db.getConversationById(conversation.id);
       if (await db.getSetting(org.id, 'ai_enabled_global') === 'false') return execution.record('skipped', { reason: 'DIVA_DISABLED' });
       if (!beforeSend || beforeSend.agent_mode === 'human') return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_SEND', mode: beforeSend?.agent_mode });
-      const queued = await require('./outbound-message-queue').deferOutsideHours({
-        orgId: org.id, conversationId: conversation.id, text: result.response, sentBy: 'ai', sendingProvider: whatsappConfig.provider || 'meta',
-        inboundMessageId: savedMsg.id, inboundTimestamp: parsed.timestamp, handoff: outboundDecision.escalate,
-        agentType: result.agentType, aiProvider: result.aiProvider, aiModel: result.aiModel, promptVersion: result.promptVersion, productMedia: result.productMedia, io,
-      });
-      if (!queued) {
-        await execution.record('sending');
-        const current = await db.getConversationById(conversation.id, org.id);
-        const expectedMode = outboundDecision.escalate ? 'coordinating' : 'ai';
-        if (!current || current.campaign_manual_hold || current.agent_mode !== expectedMode) {
-          return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_SEND', mode: current?.agent_mode });
+      return () => execution.run(async () => {
+        if (outboundDecision.escalate) {
+          await pipelineOutbound.coordinateConversation({
+            orgId: org.id,
+            conversationId: conversation.id,
+            conversation: beforeResponse,
+            userMessage: textToProcess,
+            reason: outboundDecision.reason,
+            botWasGoingToSay: outboundDecision.botWasGoingToSay,
+            io,
+          });
         }
-      }
-      const sentResult = queued ? null : await provider.sendTextMessage(parsed.from, result.response, whatsappConfig, { botReply: true });
-      const sentMessageId = queued ? null : provider.messageId(sentResult);
-      if (queued) {
-        await execution.record('deferred_outside_hours', { outboundMessageId: queued.id });
-      } else {
-        await execution.record(sentMessageId ? 'provider_accepted' : 'provider_unconfirmed', { whatsappMessageId: sentMessageId });
-      }
-      const outMsg = queued || await db.saveMessage({
-        conversationId: conversation.id,
-        whatsappMessageId: sentMessageId,
-        direction: 'outbound',
-        content: result.response,
-        sentBy: 'ai',
-        agentType: result.agentType,
-        aiProvider: result.aiProvider,
-        aiModel: result.aiModel,
-        promptVersion: result.promptVersion,
-      });
-      if (!queued) {
-        await execution.record(outMsg ? 'response_saved' : 'response_record_unconfirmed', { outboundMessageId: outMsg?.id });
-        await db.updateConversationLastMessage(conversation.id, result.response);
-      }
-
-      updatedConv = await db.getConversationById(conversation.id);
-      io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: outMsg, conversation: updatedConv });
-
-      if (!queued && result.productMedia) {
-        await require('./product-media-delivery').sendSuggested({
-          suggestion: result.productMedia,
-          orgId: org.id,
-          conversation: updatedConv || conversation,
-          config: whatsappConfig,
-          io,
+        const queued = await require('./outbound-message-queue').deferOutsideHours({
+          orgId: org.id, conversationId: conversation.id, text: result.response, sentBy: 'ai', sendingProvider: whatsappConfig.provider || 'meta',
+          inboundMessageId: savedMsg.id, inboundTimestamp: parsed.timestamp, handoff: outboundDecision.escalate,
+          agentType: result.agentType, aiProvider: result.aiProvider, aiModel: result.aiModel, promptVersion: result.promptVersion, productMedia: result.productMedia, io,
+        });
+        if (!queued) {
+          await execution.record('sending');
+          const current = await db.getConversationById(conversation.id, org.id);
+          const expectedMode = outboundDecision.escalate ? 'coordinating' : 'ai';
+          if (!current || current.campaign_manual_hold || current.agent_mode !== expectedMode) {
+            return execution.record('skipped', { reason: 'MODE_CHANGED_BEFORE_SEND', mode: current?.agent_mode });
+          }
+        }
+        const sentResult = queued ? null : await provider.sendTextMessage(parsed.from, result.response, whatsappConfig, { botReply: true });
+        const sentMessageId = queued ? null : provider.messageId(sentResult);
+        if (queued) {
+          await execution.record('deferred_outside_hours', { outboundMessageId: queued.id });
+        } else {
+          await execution.record(sentMessageId ? 'provider_accepted' : 'provider_unconfirmed', { whatsappMessageId: sentMessageId });
+        }
+        const outMsg = queued || await db.saveMessage({
+          conversationId: conversation.id,
+          whatsappMessageId: sentMessageId,
+          direction: 'outbound',
+          content: result.response,
+          sentBy: 'ai',
           agentType: result.agentType,
+          aiProvider: result.aiProvider,
+          aiModel: result.aiModel,
+          promptVersion: result.promptVersion,
         });
-      }
+        if (!queued) {
+          await execution.record(outMsg ? 'response_saved' : 'response_record_unconfirmed', { outboundMessageId: outMsg?.id });
+          await db.updateConversationLastMessage(conversation.id, result.response);
+        }
 
-      if (result.orderCreated) {
-        io?.to(`org_${org.id}`).emit(`order_created_${org.id}`, {
-          conversationId: conversation.id,
-          order: result.orderCreated,
-        });
-      }
-      if (result.adminNotice) {
-        notifyAdmin(org.id, { body: result.adminNotice, kind: 'order', conversationId: conversation.id }).catch(() => {});
-      }
-      if (result.orderUpdated || result.orderCancelled) {
-        const changed = result.orderUpdated || result.orderCancelled;
-        io?.to(`org_${org.id}`).emit(`order_updated_${org.id}`, {
-          conversationId: conversation.id,
-          orderId: changed.orderId,
-          event: result.orderUpdated ? 'updated' : 'cancelled',
-        });
-      }
-      await execution.record('completed', { deferred: Boolean(queued) });
+        updatedConv = await db.getConversationById(conversation.id);
+        io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: outMsg, conversation: updatedConv });
+
+        if (!queued && result.productMedia) {
+          await require('./product-media-delivery').sendSuggested({
+            suggestion: result.productMedia,
+            orgId: org.id,
+            conversation: updatedConv || conversation,
+            config: whatsappConfig,
+            io,
+            agentType: result.agentType,
+          });
+        }
+
+        if (result.orderCreated) {
+          io?.to(`org_${org.id}`).emit(`order_created_${org.id}`, {
+            conversationId: conversation.id,
+            order: result.orderCreated,
+          });
+        }
+        if (result.adminNotice) {
+          notifyAdmin(org.id, { body: result.adminNotice, kind: 'order', conversationId: conversation.id }).catch(() => {});
+        }
+        if (result.orderUpdated || result.orderCancelled) {
+          const changed = result.orderUpdated || result.orderCancelled;
+          io?.to(`org_${org.id}`).emit(`order_updated_${org.id}`, {
+            conversationId: conversation.id,
+            orderId: changed.orderId,
+            event: result.orderUpdated ? 'updated' : 'cancelled',
+          });
+        }
+        await execution.record('completed', { deferred: Boolean(queued) });
+      });
     };
     if (scheduleResponse) {
       await execution.record('queued');
-      await scheduleResponse(() => execution.run(respond),
+      await scheduleResponse(messageIds => execution.run(() => respond(messageIds)),
         messageId => execution.record('grouped', { nextMessageId: messageId }), savedMsg.id);
     } else {
-      await respond();
+      const deliver = await respond();
+      if (typeof deliver === 'function') await deliver();
     }
   });
 }

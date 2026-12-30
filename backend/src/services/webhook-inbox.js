@@ -1,6 +1,6 @@
 const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { getPool } = require('../db/database');
+const { getPool, prepareReply } = require('../db/database');
 const work = new AsyncLocalStorage();
 const handlers = new Map();
 let active = 0, stopped = false, timer;
@@ -14,7 +14,7 @@ function defer(key, fn, onGrouped, messageId) {
   const context = work.getStore();
   if (!context) throw new Error('Pipeline fuera del worker durable');
   const previous = context.deferred.get(key);
-  context.deferred.set(key, { fn, onGrouped });
+  context.deferred.set(key, { fn, onGrouped, messageIds: [...(previous?.messageIds || []), messageId] });
   return previous?.onGrouped?.(messageId);
 }
 function streamInfo(provider, body, event) {
@@ -68,6 +68,22 @@ function durableWebhook(provider, handler) {
     } finally { client?.release(); }
   };
 }
+async function claimJobs(client, streamId) {
+  return (await client.query(`UPDATE webhook_inbox SET status='processing',updated_at=NOW()
+      WHERE id IN(SELECT id FROM webhook_inbox WHERE stream_id=$1 AND status='pending' ORDER BY id LIMIT 50) RETURNING *`, [streamId])).rows;
+}
+
+async function replyIsCurrent(client, streamId) {
+  // Webhook ingestion takes this same row lock before inserting a message.
+  await client.query('SELECT id FROM webhook_streams WHERE id=$1 FOR UPDATE', [streamId]);
+  const { rows } = await client.query(
+    "SELECT provider,payload,headers FROM webhook_inbox WHERE stream_id=$1 AND status='pending'",
+    [streamId]
+  );
+  return !rows.some(job => streamInfo(job.provider, job.payload,
+    job.headers?.['x-webhook-event'] || job.payload?.event || '').delay > 0);
+}
+
 async function processNext() {
   if (stopped || active >= CONCURRENCY) return;
   active++;
@@ -85,8 +101,7 @@ async function processNext() {
         AND EXISTS(SELECT 1 FROM webhook_inbox w WHERE w.stream_id=s.id AND w.status='pending')
         ORDER BY s.available_at,s.id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id`));
     if (!stream) { await client.query('COMMIT'); return; }
-    ({ rows: jobs } = await client.query(`UPDATE webhook_inbox SET status='processing',updated_at=NOW()
-      WHERE id IN(SELECT id FROM webhook_inbox WHERE stream_id=$1 AND status='pending' ORDER BY id LIMIT 50) RETURNING *`, [stream.id]));
+    jobs = await claimJobs(client, stream.id);
     await client.query('COMMIT'); client.release(); client = null;
     const ids = jobs.map(j => j.id);
     heartbeat = setInterval(() => Promise.all([
@@ -98,13 +113,27 @@ async function processNext() {
       const context = { pending: [], deferred: new Map() };
       const res = { sendStatus(){return this},set(){return this},send(){return this},status(){return this},json(){return this} };
       await work.run(context, async () => {
-        for (const job of jobs.sort((a,b) => Number(a.id)-Number(b.id))) {
-          const fn = handlers.get(job.provider);
-          if (!fn) throw new Error('Proveedor sin handler');
-          await fn({ body: job.payload, headers: job.headers, params: job.params }, res);
+        while (jobs.length) {
+          for (const job of jobs.sort((a, b) => Number(a.id) - Number(b.id))) {
+            const fn = handlers.get(job.provider);
+            if (!fn) throw new Error('Proveedor sin handler');
+            await fn({ body: job.payload, headers: job.headers, params: job.params }, res);
+          }
+
+          let superseded = false;
+          for (const [key, { fn, messageIds }] of context.deferred) {
+            const attempt = await prepareReply(() => fn(messageIds), tx => replyIsCurrent(tx, stream.id));
+            if (attempt.superseded) {
+              superseded = true;
+              break;
+            }
+            context.deferred.delete(key);
+            await attempt.deliver?.();
+          }
+          if (!superseded) break;
+          jobs = await claimJobs(pool, stream.id);
+          ids.push(...jobs.map(job => job.id));
         }
-        // Persist every message first; run only latest response for each conversation.
-        for (const { fn } of context.deferred.values()) await fn();
         while (context.pending.length) await Promise.all(context.pending.splice(0));
       });
       await pool.query("UPDATE webhook_inbox SET status='completed',updated_at=NOW() WHERE id=ANY($1::bigint[]) AND status='processing'", [ids]);

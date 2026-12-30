@@ -35,6 +35,17 @@ function resolveCoveredPlace(message, zone) {
   return matches.length === 1 && configuredPlaces(zone).includes(matches[0]) ? matches[0] : null;
 }
 
+function checkoutCoverageReply(message, zone) {
+  const question = String(message || '').split('\n').reverse().find(line =>
+    /(?:\b(?:envio|despacho|reparto|entrega)\s+(?:a|en|para|hasta)\s+|\b(?:envian|despachan|reparten|entregan|llegan)\s+(?:a|en|hasta)\s+)/u.test(folded(line)));
+  if (!question) return null;
+
+  const commune = resolveCoveredPlace(question, zone);
+  if (!commune) return 'Para confirmar si hacemos envíos a ese sector, ¿me indicas la comuna y la dirección?';
+  const label = commune === 'la serena' ? 'La Serena' : 'Coquimbo';
+  return `Sí, ese sector está dentro de nuestra cobertura en ${label}. ¿Me indicas la calle y el número para revisar el despacho?`;
+}
+
 function isCoverageRejection(response) {
   const parts = String(response || '').trim().split(/(?<=[.!?])\s+|\n+/);
   return parts.some(isRejectionSentence);
@@ -97,6 +108,7 @@ function guardResponse({ message, response, zone }) {
 module.exports = {
   COVERED_SECTORS,
   configuredPlaces,
+  checkoutCoverageReply,
   guardResponse,
   isCoverageRejection,
   promptSection,
