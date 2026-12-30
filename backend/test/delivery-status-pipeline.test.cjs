@@ -84,6 +84,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
   return load('src/services/pipeline.js', {
     '../db/database': db,
     './commercial': { consumeBotTurn: async () => {}, permitted: async () => !!options.deliveryEnabled },
+    ...(options.customerFeedback ? { './customer-feedback': options.customerFeedback } : {}),
     './inbound-message-policy': {
       isLikelyAutomaticReply: () => false,
       isGiftedStockReply: () => false,
@@ -890,4 +891,39 @@ test('las consultas de queso sin stock conservan el pedido activo y el queso act
     assert.equal(result.newState, 'confirmed');
     assert.deepEqual(stateUpdates, []);
   }
+});
+
+test('registra la encuesta y responde una cotización en el mismo turno con el texto de compra aislado', async () => {
+  const calls = [];
+  const priceComment = 'Los huevos ricos, aunque caros';
+  const purchaseQuestion = '¿Cuánto cuesta la bandeja XL ahora?';
+  const customerFeedback = load('src/services/customer-feedback.js', {
+    '../db/database': { getPool: () => ({ query: async (_sql, args) => {
+      calls.push('survey');
+      assert.deepEqual(Array.from(args.slice(0, 5)), [5, 'positive', priceComment + '\n5', 1, 71]);
+      return { rows: [{ id: 42, score: 5, new_text: args[2] }] };
+    } }) },
+  });
+  const history = [
+    { direction: 'outbound', content: '¿Qué nota le das a tu primera compra, del 1 al 5?' },
+    { direction: 'inbound', content: priceComment },
+    { direction: 'inbound', content: '5' },
+    { direction: 'inbound', content: purchaseQuestion },
+  ];
+  const pipeline = buildPipeline(null, 'draft', {
+    activeOrder: false, pipelineState: 'done', customerFeedback, history, intent: 'exploring',
+    salesAgent: {
+      isReadyToOrder: () => false,
+      async generateSalesResponse(recent, text) {
+        calls.push('sales');
+        assert.equal(text, purchaseQuestion);
+        assert.deepEqual(Array.from(recent, entry => entry.content), [history[0].content, purchaseQuestion]);
+        return 'La bandeja XL de prueba cuesta $10.392.';
+      },
+    },
+  });
+  const result = await pipeline.processMessage(1, 71, [priceComment, '5', purchaseQuestion].join('\n'));
+  assert.deepEqual(calls, ['survey', 'sales']);
+  assert.match(result.response, /comentario sobre el precio[\s\S]*bandeja XL de prueba cuesta \$10\.392/iu);
+  assert.equal(result.skipped, false);
 });

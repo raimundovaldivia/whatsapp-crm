@@ -321,6 +321,7 @@ async function processMessage(orgId, conversationId, userMessage, log = null, op
   }
   const deliveryTiming = {};
   let result = await processMessageInternal(orgId, conversationId, userMessage, log, options, deliveryTiming);
+  if (deliveryTiming.commercialMessage) userMessage = deliveryTiming.commercialMessage;
   if (result?.promptVersion && !(deliveryTiming.policy?.yearEnd && deliveryTiming.activeOrder) && ['sales', 'orders'].includes(result.agentType)
       && (deliveryTiming.cutoffTime || deliveryTiming.policy?.yearEnd) && !result.orderCreated
       && salesClosing.contradictsSameDayDelivery(deliveryTiming.policy, result.response, userMessage)) {
@@ -349,7 +350,28 @@ async function processMessage(orgId, conversationId, userMessage, log = null, op
   }
   if (inboundPolicy.isInternalSilenceResponse?.(result?.response)) {
     log?.step?.('silent_response', 'Se descarta explicación interna de silencio');
-    return { ...result, response: null, reason: 'INTERNAL_SILENCE' };
+    result = { ...result, response: null, reason: 'INTERNAL_SILENCE' };
+    if (!deliveryTiming.surveyReply?.response) return result;
+  }
+  const surveyReply = deliveryTiming.surveyReply;
+  if (surveyReply?.response) {
+    result = {
+      ...result,
+      response: [surveyReply.response, result?.response].filter(Boolean).join('\n\n'),
+      agentType: result?.agentType || 'orchestrator',
+      newState: result?.newState || surveyReply.newState,
+      skipped: false,
+    };
+  }
+  if (surveyReply?.switchToHuman) {
+    await db.setAgentMode(conversationId, 'coordinating');
+    await db.setLastEscalation(conversationId, surveyReply.feedbackText, surveyReply.escalationReason);
+    result = {
+      ...result,
+      switchToHuman: true,
+      escalationReason: result?.escalationReason || surveyReply.escalationReason,
+      adminNotice: [surveyReply.adminNotice, result?.adminNotice].filter(Boolean).join('\n\n'),
+    };
   }
   const outboundCheck = outboundPolicy.checkOutboundText(result?.response);
   if (!outboundCheck.ok) {
@@ -416,24 +438,27 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
     });
     if (feedback?.skipped) return { response: null, skipped: true, reason: 'FEEDBACK_WRITE_FAILED' };
     if (feedback) {
-      if (feedback.needsHuman) {
-        const reason = `Feedback negativo de primera compra${feedback.score ? ` (${feedback.score}/5)` : ''}: ${String(feedback.text).slice(0, 300)}`;
-        await db.setAgentMode(conversationId, 'coordinating');
-        await db.setLastEscalation(conversationId, userMessage, reason);
-        return {
-          response: feedback.response,
-          agentType: 'orchestrator',
-          newState: conversation?.pipeline_state || 'done',
-          switchToHuman: true,
-          escalationReason: reason,
-          adminNotice: `💬 *Feedback primera compra* — ${conversation.contact_name || conversation.phone_number}${feedback.score ? `: ${feedback.score}/5` : ''}. "${String(feedback.text).slice(0, 300)}"`,
-        };
-      }
-      return {
+      const surveyReply = {
         response: feedback.response,
         agentType: 'orchestrator',
-        newState: conversation?.pipeline_state || 'done',
+        newState: conversation.pipeline_state || 'done',
       };
+      if (feedback.needsHuman) {
+        const score = feedback.score ? ` (${feedback.score}/5)` : '';
+        const comment = String(feedback.text).slice(0, 300);
+        surveyReply.switchToHuman = true;
+        surveyReply.escalationReason = `Feedback negativo de primera compra${score}: ${comment}`;
+        surveyReply.adminNotice = `💬 *Feedback primera compra* — ${conversation.contact_name || conversation.phone_number}${score}. "${comment}"`;
+      }
+      deliveryTiming.surveyReply = { ...surveyReply, feedbackText: feedback.text };
+      if (!feedback.remainingMessage) {
+        // The response itself is attached in the outbound validation step.
+        return { agentType: 'orchestrator', newState: surveyReply.newState,
+          skipped: !surveyReply.response, ...(surveyReply.response ? {} : { reason: 'FEEDBACK_ALREADY_RECORDED' }) };
+      }
+      deliveryTiming.originalMessage = userMessage;
+      deliveryTiming.commercialMessage = feedback.remainingMessage;
+      userMessage = feedback.remainingMessage;
     }
   }
   const { funnel: salesFunnel, lastPurchase } = await resolveSalesProfile(orgId, conversation);
@@ -476,6 +501,16 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
     };
   }
   let history = options.recoveryHistory ?? await db.getLastMessages(conversationId, options.historyLimit ?? 16, { excludeStickers: true });
+  if (deliveryTiming.originalMessage && history.at(-1)?.direction === 'inbound') {
+    // Strip only the tail represented by this input. Leave the prior chat intact.
+    const original = deliveryTiming.originalMessage.trim();
+    let first = history.length - 1;
+    let tail = String(history[first].content || '').trim();
+    while (first > 0 && original.endsWith('\n' + tail) && history[first - 1].direction === 'inbound') {
+      tail = String(history[--first].content || '').trim() + '\n' + tail;
+    }
+    if (tail === original) history = history.slice(0, first).concat({ ...history.at(-1), content: userMessage });
+  }
   if (options.replyTo) {
     const { messageId, direction, text } = options.replyTo;
     const quote = JSON.stringify(String(text).slice(0, 1500));

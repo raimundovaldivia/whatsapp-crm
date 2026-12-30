@@ -53,38 +53,89 @@ function normalizeText(value = '') {
   return String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
 
+const PRICE_ACK = '¡Muchas gracias por contarnos! Tendremos presente tu comentario sobre el precio. 🙏';
+const POSITIVE_ACK = '¡Muchas gracias por contarnos! Nos alegra saber que tu primera experiencia fue buena 😊';
+const NEGATIVE_ACK = 'Gracias por contarnos. Lamento que tu primera experiencia no haya sido la esperada. Le paso tu comentario al equipo para que lo revise contigo por aquí.';
+const SCORE_WORDS = { uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5 };
+const SCORE_TOKEN = '([1-5]|uno|dos|tres|cuatro|cinco)';
+const SCORE_SUFFIX = '(?:\\s*\\/\\s*5\\b|\\s+de\\s+5\\b|\\s*estrellas?\\b)?';
+const SCORE_BOUNDARY = '(?![.,]\\d|\\s+(?:\\d|(?:mil|lucas|pesos)\\b))(?=$|\\s|[.,!?;:]|\\p{Extended_Pictographic})';
+const EXPLICIT_SCORE = new RegExp('\\b(?:nota(?:\\s+es)?|calificacion|(?:les?|te)\\s+(?:doy|pongo)|(?:doy|pongo))\\s*:?\\s*(?:un\\s+)?'
+  + SCORE_TOKEN + SCORE_SUFFIX + SCORE_BOUNDARY, 'u');
+const START_SCORE = new RegExp('^(?:un\\s+)?([1-5])' + SCORE_SUFFIX + SCORE_BOUNDARY, 'u');
+const END_SCORE = /(?:^|[\s.!?,])([1-5])(?:\s*(?:\/\s*5|de\s+5|estrellas?))?[\s.!]*(?:\p{Extended_Pictographic}[\s.!]*)*$/u;
+const PRODUCT_QUANTITY = /^(?:\d+|un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(?:de\s+(?:las?\s+|los?\s+)?)?(?:unidades?|bandejas?|cajas?|huevos?|quesos?|aceitunas?|packs?|xl|jumbo|para\s+(?:hoy|manana))\b/u;
+const PURCHASE_REQUEST = /\b(?:quiero|quisiera|necesito|voy a (?:pedir|encargar|llevar)|me gustaria (?:pedir|comprar|encargar|llevar)|mandame|enviame|dame|pedido nuevo|(?:me )?(?:pueden|podrian|puedes|podrias) (?:mandar|enviar|cotizar|agregar|sumar|reservar)|les encargo)\b/u;
+const CATALOG_QUESTION = /\b(?:cuanto (?:cuesta[n]?|vale[n]?|sale[n]?|queda[n]?)|que precio|cual es el precio|(?:en|a) cuanto|tienen|venden|hay stock|me (?:da|dan|dice[sn]?|mandas?|mandan|envias?|envian|puede[n]? dar) (?:el |los )?precios?|lista de precios)\b/u;
+const PAYMENT_MESSAGE = /\b(?:pague|transferi|comprobante|saldo|deuda|cobro|cuanto debo|datos (?:para|de) transferir)\b/u;
+
+function hasBusinessIntent(text) {
+  return PURCHASE_REQUEST.test(text) || CATALOG_QUESTION.test(text) || PAYMENT_MESSAGE.test(text)
+    || PRODUCT_QUANTITY.test(text.replace(/^[¿¡\s]+/u, ''))
+    || /^(?:¿\s*)?(?:precio|valor) de\b/u.test(text) && !isPriceFeedback(text);
+}
+
 function isPriceFeedback(text) {
-  return /\b(?:precio|precios|car[oa]s?|costos?)\b/u.test(text)
-    && /\b(?:[bv]aj\w*|car[oa]s?|costos?[oa]s?|alto[s]?|elevado[s]?|economico[s]?|barat[oa]s?|mejor\w*|mas (?:bajo|accesible)|un poco menos)\b/u.test(text);
+  return /\b(?:precios?|car[oa]s?|costos?)\b/u.test(text)
+    && /\b(?:[bv]aj\w*|car[oa]s?|costos[oa]s?|alt[oa]s?|elevad[oa]s?|excesiv[oa]s?|economicos?|barat[oa]s?|mejor\w*|mas (?:bajo|accesible)|un poco menos)\b/u.test(text);
 }
 
 function parseFeedbackReply(message) {
   const raw = String(message || '').trim();
   if (!raw || raw.length > 500) return null;
   const text = normalizeText(raw);
-  if (/\b(pague|transferi|comprobante|saldo|deuda|cobro|cuanto debo)\b/u.test(text)) return null;
-  // Las menciones a productos pueden describir la compra que se está evaluando.
-  const purchaseRequest = /\b(?:quiero|quisiera|necesito|voy a (?:pedir|encargar|llevar)|me gustaria (?:pedir|comprar|encargar|llevar)|mandame|enviame|dame|pedido nuevo)\b/u;
-  const catalogQuestion = /\b(?:cuanto (?:cuesta[n]?|vale[n]?|sale[n]?|queda[n]?)|que precio|cual es el precio|(?:en|a) cuanto|tienen|venden|hay stock|me (?:da|dan|dices|mandas|envias|puede[n]? dar) (?:el |los )?precios?)\b/u;
-  const productQuantity = /^(?:\d+|un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(?:bandejas?|cajas?|huevos?|quesos?|aceitunas?|packs?|xl|jumbo)\b/u;
-  const rating = text
-    .replace(/^(?:[¡¿]?\s*(?:hola|buen[oa]s?\s+(?:dias?|tardes?|noches?))[\s,.!¡?¿]+)+/, '')
-    .replace(/^(?:(?:les?|te) (?:doy|pongo) )?(?:un )?/, '');
-  if (purchaseRequest.test(text) || catalogQuestion.test(text) || productQuantity.test(rating)) return null;
+  const rating = text.replace(/^(?:[¡¿]?\s*(?:hola|buen[oa]s?\s+(?:dias?|tardes?|noches?))[\s,.!¡?¿]+)+/u, '');
+  if (hasBusinessIntent(rating)) return null;
 
-  const negative = /\b(mala?|pesim[oa]|regular|decepcionad[oa]|no\s+me\s+gust\w*|no\s+quede\s+conforme|podria\s+mejorar|llego\s+mal|venia\s+mal)\b/u.test(text);
-  const positive = /\b(excelente|muy\s+bien|todo\s+bien|buena\s+experiencia|me\s+(?:encant\w*|gust\w*)|estan\s+ric[oa]s?|feliz|conforme|impecable)\b/u.test(text);
-  const priceFeedback = isPriceFeedback(text);
-  const scoreMatch = rating.match(/^([1-5])(?:\s*\/\s*5\b|\s+de\s+5\b|\s*estrellas?\b)?(?![.,]\d|\s+(?:\d|(?:mil|lucas|pesos)\b))(?=$|\s|[.,!?]|\p{Extended_Pictographic})/u)
-    || ((positive || negative || priceFeedback) && text.match(/(?:[.!?,]\s*|\b(?:gracias|nota|doy|pongo)\s+)([1-5])(?:\s*(?:\/\s*5|de\s+5|estrellas?))?[\s.!]*(?:\p{Extended_Pictographic}[\s.!]*)*$/u));
-  if (scoreMatch) {
-    const score = Number(scoreMatch[1]);
-    return { score, sentiment: score >= 4 ? 'positive' : 'negative', text: raw };
+  const price = isPriceFeedback(text);
+  const negative = /\b(mala?|pesim[oa]|regular|decepcionad[oa]|no\s+me\s+gust\w*|no\s+quede\s+conforme|llego\s+mal|venia\s+mal|lleg(?:o|aron)\s+tarde|se\s+demoraron|quebrad[oa]s?)\b/u.test(text)
+    || (!price && /\bpodria\s+mejorar\b/u.test(text));
+  const positive = /\b(excelente|muy\s+bien|todo\s+bien|buena\s+experiencia|me\s+(?:encant\w*|gust\w*)|estan\s+ric[oa]s?|feliz|conforme|impecable|(?:muy\s+)?amable[s]?|lleg(?:o|aron)\s+(?:a tiempo|puntual(?:es)?))\b/u.test(text);
+  const hasComment = Boolean(positive || negative || price);
+  const stars = rating.replace(/[\s\uFE0F]/gu, '');
+  const scoreMatch = rating.match(EXPLICIT_SCORE) || rating.match(START_SCORE)
+    || (hasComment && !/\b(?:precio|valor|cuesta|vale|recibi|llegaron|compre)\s+[1-5][.!]*$/u.test(text) && text.match(END_SCORE));
+  const score = scoreMatch ? (SCORE_WORDS[scoreMatch[1]] || Number(scoreMatch[1]))
+    : /^⭐{1,5}$/u.test(stars) ? Array.from(stars).length : null;
+  if (!score && !hasComment) return null;
+  const sentiment = score ? (score >= 4 ? 'positive' : 'negative') : negative ? 'negative' : positive ? 'positive' : null;
+  return { score, sentiment, text: raw, hasComment, price };
+}
+
+function feedbackBoundaries(message) {
+  return Array.from(message.matchAll(/[\n;]+|[.,!?](?=\s|¿)|\s+(?:y|pero|además|también)\s+|\s+(?=¿)/giu), match => [
+    message.slice(0, match.index + (/^[!?]$/.test(match[0]) ? 1 : 0)).trim().replace(/[,;]+$/u, '').trimEnd(),
+    message.slice(match.index + match[0].length).replace(/^\s*(?:(?:y|pero)\s+)*/iu, '').trim(),
+  ]);
+}
+
+function trailingFeedback(parts) {
+  for (const [rest, feedback] of parts) {
+    const parsed = parseFeedbackReply(feedback);
+    if (parsed && hasBusinessIntent(normalizeText(rest))) return { parsed, remainingMessage: rest };
   }
-  if (negative) return { score: null, sentiment: 'negative', text: raw };
-  if (positive) return { score: null, sentiment: 'positive', text: raw };
-  if (priceFeedback) return { score: null, sentiment: null, text: raw };
   return null;
+}
+
+function splitFeedbackTurn(message) {
+  const raw = String(message || '').trim();
+  const whole = parseFeedbackReply(raw);
+  if (whole) return { parsed: whole, remainingMessage: null };
+  if (!raw || !hasBusinessIntent(normalizeText(raw))) return null;
+
+  // The inbound queue can join separate WhatsApp messages with newlines.
+  const parts = feedbackBoundaries(raw);
+  for (const [feedback, rest] of parts.slice().reverse()) {
+    const parsed = parseFeedbackReply(feedback);
+    if (!parsed || !hasBusinessIntent(normalizeText(rest))) continue;
+    const trailing = trailingFeedback(feedbackBoundaries(rest));
+    if (trailing) {
+      const combined = parseFeedbackReply(parsed.text + '\n' + trailing.parsed.text);
+      if (combined) return { parsed: combined, remainingMessage: trailing.remainingMessage };
+    }
+    return { parsed, remainingMessage: rest };
+  }
+  return trailingFeedback(parts);
 }
 
 async function discoverFirstPurchaseFeedback(pool = db.getPool()) {
@@ -206,32 +257,54 @@ async function runCustomerFeedback(io = null, now = new Date()) {
 }
 
 async function handleInboundFeedback(orgId, conversationId, message, pool = db.getPool()) {
-  const parsed = parseFeedbackReply(message);
-  if (!parsed) return null;
+  const turn = splitFeedbackTurn(message);
+  if (!turn) return null;
+  const { parsed, remainingMessage } = turn;
   const { rows: [request] } = await pool.query(
-    `UPDATE customer_feedback_requests
-        SET status = 'replied', replied_at = NOW(), score = $1,
-            sentiment = $2, feedback_text = $3, updated_at = NOW()
-      WHERE id = (
-        SELECT id FROM customer_feedback_requests
-         WHERE organization_id = $4 AND conversation_id = $5
-           AND status = 'sent' AND sent_at > NOW() - INTERVAL '7 days'
-         ORDER BY sent_at DESC, id DESC LIMIT 1
-      ) AND status = 'sent'
-      RETURNING *`,
-    [parsed.score, parsed.sentiment, parsed.text, orgId, conversationId]
+    `WITH candidate AS (
+       SELECT f.* FROM customer_feedback_requests f
+        WHERE f.organization_id = $4 AND f.conversation_id = $5
+          AND (
+            (f.status = 'sent' AND f.sent_at > NOW() - INTERVAL '7 days')
+            OR (f.status = 'replied' AND f.replied_at > NOW() - INTERVAL '5 minutes'
+                AND ($6::boolean OR (f.score IS NULL AND NOT EXISTS (
+                  SELECT 1 FROM messages m WHERE m.conversation_id = f.conversation_id
+                    AND m.direction = 'outbound' AND m.created_at >= f.replied_at
+                    AND m.content NOT IN ($7, $8, $9)
+                ))))
+          )
+        ORDER BY f.sent_at DESC, f.id DESC LIMIT 1 FOR UPDATE OF f
+     ), data AS (
+       SELECT c.*, COALESCE(c.score, $1::smallint) AS merged_score,
+              (SELECT string_agg(line, E'\n' ORDER BY position)
+                 FROM unnest(string_to_array($3, E'\n')) WITH ORDINALITY AS incoming(line, position)
+                WHERE line <> '' AND NOT (line = ANY(string_to_array(COALESCE(c.feedback_text, ''), E'\n')))
+              ) AS new_text
+         FROM candidate c
+     )
+     UPDATE customer_feedback_requests f
+        SET status = 'replied', replied_at = COALESCE(f.replied_at, NOW()),
+            score = d.merged_score,
+            sentiment = CASE WHEN d.merged_score >= 4 THEN 'positive'
+                             WHEN d.merged_score < 4 THEN 'negative'
+                             ELSE COALESCE($2, f.sentiment) END,
+            feedback_text = CONCAT_WS(E'\n', f.feedback_text, d.new_text),
+            updated_at = NOW()
+       FROM data d WHERE f.id = d.id
+       RETURNING f.*, d.sentiment AS previous_sentiment, d.new_text`,
+    [parsed.score, parsed.sentiment, parsed.text, orgId, conversationId, parsed.hasComment, POSITIVE_ACK, PRICE_ACK, NEGATIVE_ACK]
   );
   if (!request) return null;
-  const negative = parsed.sentiment === 'negative';
+  const needsHuman = parsed.sentiment === 'negative' && request.previous_sentiment !== 'negative';
+  const duplicate = request.new_text === null;
   return {
     ...parsed,
+    score: request.score ?? parsed.score,
+    text: request.feedback_text || parsed.text,
     request,
-    needsHuman: negative,
-    response: negative
-      ? 'Gracias por contarnos. Lamento que tu primera experiencia no haya sido la esperada. Le paso tu comentario al equipo para que lo revise contigo por aquí.'
-      : isPriceFeedback(normalizeText(parsed.text))
-        ? '¡Muchas gracias por contarnos! Tendremos presente tu comentario sobre el precio. 🙏'
-        : '¡Muchas gracias por contarnos! Nos alegra saber que tu primera experiencia fue buena 😊',
+    remainingMessage,
+    needsHuman: needsHuman && !duplicate,
+    response: duplicate ? null : needsHuman ? NEGATIVE_ACK : parsed.price ? PRICE_ACK : POSITIVE_ACK,
   };
 }
 
