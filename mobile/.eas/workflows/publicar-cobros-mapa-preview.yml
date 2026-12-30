@@ -1,4 +1,4 @@
-name: Publicar acceso al mapa de cobros en Despachos interno
+name: Publicar detalle de pines en Despachos interno
 jobs:
   publish_preview:
     name: Actualizar Despachos para Android interno
@@ -9,4 +9,4 @@ jobs:
     params:
       platform: android
       channel: preview
-      message: 'Despachos: estado de transferencias en las visitas de cobro'
+      message: 'Despachos interno: detalle de pedidos al tocar un pin'
