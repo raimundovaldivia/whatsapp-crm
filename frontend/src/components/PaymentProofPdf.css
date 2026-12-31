@@ -30,16 +30,53 @@
   text-decoration: underline;
 }
 
-.payment-proof-pdf__frame {
+.payment-proof-pdf__viewport {
+  max-height: clamp(280px, 55dvh, 620px);
+  min-height: 140px;
+  overflow: auto;
+  background: #e7e9ec;
+}
+
+.payment-proof-pdf__viewport img {
   display: block;
-  width: 100%;
-  height: clamp(280px, 55vh, 620px);
-  height: clamp(280px, 55dvh, 620px);
-  border: 0;
+  width: min(100%, 760px);
+  height: auto;
+  margin: 0 auto;
+  background: #fff;
+}
+
+.payment-proof-pdf__pages {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: auto;
+}
+
+.payment-proof-pdf__pages button,
+.payment-proof-pdf__fallback button {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 8px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.payment-proof-pdf__pages button:disabled {
+  opacity: .45;
+  cursor: default;
 }
 
 .payment-proof-pdf__fallback {
   margin: 0;
   padding: 20px 12px;
   font-size: 13px;
+  background: #e7e9ec;
+  color: #334155;
+}
+
+.payment-proof-pdf__fallback button {
+  margin-top: 8px;
 }

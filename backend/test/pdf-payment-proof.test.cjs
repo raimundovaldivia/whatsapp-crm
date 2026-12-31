@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readPdfPaymentProof, isPdfAttachment } = require('../src/services/pdf-payment-proof');
+const { readPdfPaymentProof, isPdfAttachment, renderPaymentProofPage } = require('../src/services/pdf-payment-proof');
 
 function fixture(stream) {
   const objects = [
@@ -56,6 +56,48 @@ test('renamed attachments must still have a real PDF signature', async () => {
   assert.equal(isPdfAttachment({ type: 'document', mimeType: 'application/pdf; charset=binary' }), true);
   assert.equal(isPdfAttachment({ type: 'document', fileName: 'archivo.xlsx' }), false);
   assert.equal(await readPdfPaymentProof(Buffer.from('texto'), details, assert.fail), null);
+});
+
+test('the preview renders a text PDF as PNG independently of the browser viewer', async () => {
+  const data = fixture('BT /F1 12 Tf 20 220 Td (Comprobante de prueba) Tj ET');
+  const result = await renderPaymentProofPage(data, 1);
+  assert.equal(result.page, 1);
+  assert.equal(result.pages, 1);
+  assert.deepEqual(Buffer.from(result.png, 'base64').subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  assert.equal(await renderPaymentProofPage(data, 2), null);
+  assert.equal(await renderPaymentProofPage(Buffer.from('not a PDF'), 1), null);
+});
+
+test('PDF preview only renders an accessible proof and leaves the original download route intact', async () => {
+  const { load, handler, response, noop } = require('./helpers.cjs');
+  const data = fixture('BT /F1 12 Tf 20 220 Td (Comprobante de prueba) Tj ET');
+  let reads = 0;
+  const route = load('src/routes/payment-proofs.js', {
+    '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+    '../db/database': {
+      getPaymentProofs: async orgId => orgId === 1 ? [{ id: 7, media_id: 'resel-pdf:7' }] : [],
+      getWhatsappConfig: async () => null,
+    },
+    '../services/payment-proof-media': { getPaymentProofMedia: async () => {
+      reads += 1;
+      return { data, contentType: 'application/pdf' };
+    } },
+    '../services/pdf-payment-proof': { renderPaymentProofPage },
+  });
+  const get = handler(route, 'get', '/7/image');
+  const request = async (orgId, query) => {
+    const res = response();
+    res.setHeader = () => {};
+    res.attachment = () => {};
+    await get({ orgId, params: { id: '7' }, query }, res);
+    return res;
+  };
+  assert.equal((await request(2, { previewPage: '1' })).code, 404);
+  assert.equal((await request(1, { previewPage: '-1' })).code, 400);
+  assert.equal(reads, 0);
+  assert.equal((await request(1, { previewPage: '1' })).body.pages, 1);
+  assert.equal((await request(1, { previewPage: '2' })).code, 422);
+  assert.deepEqual((await request(1, {})).body, data);
 });
 
 test('Evolution sends an inbound PDF to payment-proof handling with the scoped media reference', async () => {

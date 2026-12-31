@@ -157,6 +157,11 @@ router.patch('/:id/account-verification', canReviewProofs, async (req, res) => {
 
 router.get('/:id/image', async (req, res) => {
   try {
+    const previewPage = req.query?.previewPage;
+    const pageNumber = Number(previewPage);
+    if (previewPage !== undefined && (typeof previewPage !== 'string' || !Number.isSafeInteger(pageNumber) || pageNumber < 1)) {
+      return res.status(400).json({ error: 'Página del comprobante inválida.' });
+    }
     const proofs = await db.getPaymentProofs(req.orgId);
     const proof  = proofs.find(p => p.id === parseInt(req.params.id));
     if (!proof) return res.status(404).json({ error: 'Comprobante no encontrado' });
@@ -167,6 +172,12 @@ router.get('/:id/image', async (req, res) => {
     }
 
     const { data, contentType } = await getPaymentProofMedia(req.orgId, proof.media_id, wc);
+    if (previewPage !== undefined) {
+      const preview = await require('../services/pdf-payment-proof').renderPaymentProofPage(Buffer.from(data), pageNumber);
+      if (!preview) return res.status(422).json({ error: 'No se pudo generar la vista previa de esta página.' });
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json(preview);
+    }
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Type', contentType);
