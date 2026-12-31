@@ -3606,7 +3606,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
             <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
               Leads desde
               <input type="date" value={leadSince}
-                title="Primera fecha registrada del lead, inclusive, en hora de Chile"
+                title="Fecha del primer mensaje que nos envió el lead, inclusive, en hora de Chile"
                 disabled={sending || drafting || !!reviewPlan || journeyPlanning}
                 onChange={event => {
                   const date = event.target.value;
