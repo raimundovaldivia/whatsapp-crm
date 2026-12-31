@@ -41,7 +41,7 @@ const Stack = createNativeStackNavigator();
 const ChatStack = createNativeStackNavigator();
 const navigationRef = createNavigationContainerRef();
 
-function DeliveryTabs({ children, unread }) {
+function DeliveryTabs({ children, unread, user }) {
   const insets = useSafeAreaInsets();
   const { state, navigation, descriptors, NavigationContent } = useNavigationBuilder(TabRouter, {
     children, initialRouteName: 'Repartos', backBehavior: 'initialRoute',
@@ -49,31 +49,34 @@ function DeliveryTabs({ children, unread }) {
   const active = state.routes[state.index];
   return (
     <NavigationContent>
-      <View style={[s.tabs, { paddingTop: insets.top }]} accessibilityRole="tablist">
-        {state.routes.map(tab => {
-          const isChat = tab.name === 'Chats';
-          const selected = tab.key === active.key;
-          const color = selected ? C.green : C.muted;
-          const label = tab.name;
-          const count = isChat ? unread : 0;
-          return (
-            <Pressable key={tab.key} accessibilityRole="tab" accessibilityState={{ selected }}
-              accessibilityLabel={count ? `${label}, ${count} conversaciones sin leer` : label}
-              onPress={() => {
-                Keyboard.dismiss();
-                if (isChat && tab.state?.index > 0) {
-                  navigation.dispatch({ ...StackActions.popToTop(), target: tab.state.key });
-                }
-                navigation.navigate(tab.name);
-              }} style={[s.tab, selected && s.selectedTab]}>
-              <MaterialCommunityIcons name={isChat ? 'message-text-outline' : 'truck-outline'} size={20} color={color} />
-              <Text style={[s.tabLabel, { color }]}>{label}</Text>
-              {count > 0 && <View accessibilityLiveRegion="polite" style={s.badge}>
-                <Text style={s.badgeText}>{count > 99 ? '99+' : count}</Text>
-              </View>}
-            </Pressable>
-          );
-        })}
+      <View style={[s.tabs, { paddingTop: insets.top }]}>
+        <View style={s.tabList} accessibilityRole="tablist">
+          {state.routes.map(tab => {
+            const isChat = tab.name === 'Chats';
+            const selected = tab.key === active.key;
+            const color = selected ? C.green : C.muted;
+            const label = tab.name;
+            const count = isChat ? unread : 0;
+            return (
+              <Pressable key={tab.key} accessibilityRole="tab" accessibilityState={{ selected }}
+                accessibilityLabel={count ? `${label}, ${count} conversaciones sin leer` : label}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  if (isChat && tab.state?.index > 0) {
+                    navigation.dispatch({ ...StackActions.popToTop(), target: tab.state.key });
+                  }
+                  navigation.navigate(tab.name);
+                }} style={[s.tab, selected && s.selectedTab]}>
+                <MaterialCommunityIcons name={isChat ? 'message-text-outline' : 'truck-outline'} size={20} color={color} />
+                <Text style={[s.tabLabel, { color }]}>{label}</Text>
+                {count > 0 && <View accessibilityLiveRegion="polite" style={s.badge}>
+                  <Text style={s.badgeText}>{count > 99 ? '99+' : count}</Text>
+                </View>}
+              </Pressable>
+            );
+          })}
+        </View>
+        <DriverLocationStatus user={user} />
       </View>
       <SafeAreaInsetsContext.Provider value={{ ...insets, top: 0 }}>
         {state.routes.map(tab => (
@@ -201,7 +204,7 @@ export default function App() {
               pendingRoute.current = null;
             }
           }}>
-            <Tabs.Navigator unread={inbox.unread}>
+            <Tabs.Navigator unread={inbox.unread} user={user}>
               <Tabs.Screen name="Repartos">
                 {() => (
                   <Stack.Navigator screenOptions={stackOptions}>
@@ -275,7 +278,6 @@ export default function App() {
               </Tabs.Screen>
             </Tabs.Navigator>
           </NavigationContainer>
-          <DriverLocationStatus user={user} />
           </View>
         )}
       </SafeAreaProvider>
@@ -287,6 +289,7 @@ const s = StyleSheet.create({
   appRoot: { flex: 1 },
   splash: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
   hidden: { display: 'none' },
+  tabList: { flex: 1, flexDirection: 'row' },
   tabs: { flexDirection: 'row', backgroundColor: C.card },
   tab: { minHeight: 46, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, borderBottomWidth: 2, borderBottomColor: C.border },
   selectedTab: { backgroundColor: C.cardHigh, borderBottomColor: C.green },
