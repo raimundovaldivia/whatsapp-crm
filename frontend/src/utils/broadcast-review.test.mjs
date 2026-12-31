@@ -1,5 +1,6 @@
 import { matchesAudienceSegment, parseOrderCountRange } from './audience-segments.mjs';
 import test from 'node:test';
+import { matchesLeadSince } from './broadcast-audience.mjs';
 import assert from 'node:assert/strict';
 import { evolutionInstruction, recommendedEvolutionInstruction } from './evolution-instructions.mjs';
 import { validateDraftBatch, approvableDraftIndices } from './broadcast-drafts.mjs';
@@ -184,4 +185,16 @@ test('los segmentos por pedidos respetan límites inclusivos y se combinan con u
   assert.equal(matchesAudienceSegment({ contact_type: 'customer', total_orders: 0 }, 'lead'), false);
   assert.equal(recommendedEvolutionInstruction('custom', false, range), 'repeat');
   assert.match(evolutionInstruction('repeat', { segment: 'custom', orderCountRange: range }), /8 a 10 pedidos/);
+});
+
+test('lead date includes the cutoff and excludes older, undated and converted leads', () => {
+  const cutoff = '2026-12-20';
+  const lead = { contact_type: 'lead', total_orders: 0 };
+  assert.equal(matchesLeadSince({ ...lead, first_contact_date: '2026-12-19' }, cutoff), false);
+  assert.equal(matchesLeadSince({ ...lead, first_contact_date: cutoff }, cutoff), true);
+  assert.equal(matchesLeadSince({ ...lead, first_contact_date: '2026-12-31' }, cutoff), true);
+  assert.equal(matchesLeadSince(lead, cutoff), false);
+  assert.equal(matchesLeadSince({ ...lead, first_contact_date: cutoff, total_orders: 1 }, cutoff), false);
+  assert.equal(matchesLeadSince({ ...lead, first_contact_date: cutoff, contact_type: 'customer' }, cutoff), false);
+  assert.equal(matchesLeadSince(lead, ''), true);
 });
