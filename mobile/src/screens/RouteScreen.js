@@ -42,7 +42,7 @@ const STOP_COLORS = {
   not_delivered: C.blue,   // visita cerrada sin modificar el pedido
 };
 
-const PAY_LABEL = { efectivo: '💵 Efectivo', transferencia: '🏦 Transferencia', mixto: '💵🏦 Mixto', otro: 'Otro' };
+const PAY_LABEL = { efectivo: '💵 Efectivo', transferencia: '🏦 Transferencia', mixto: '💵🏦 Mixto', otro: 'Otro', tarjeta_debito: 'Tarjeta de débito', tarjeta_credito: 'Tarjeta de crédito' };
 
 const stopKeyOf = stop => `${stop.source}_${stop.id}`;
 
