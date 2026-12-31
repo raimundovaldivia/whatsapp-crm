@@ -4137,17 +4137,21 @@ async function applyStopUpdate(req, res, id, stopKey) {
               return deliveryNotifications.sendDeliveryOutcomeRecovery(req.orgId, { ...operationalStop, queueRef }, { status, note: cleanNote, deliveryDate: deliverDate });
             }
             let transferBalance = 0;
+            let receiptUnderReview = false;
             if (['transferencia', 'mixto'].includes(noticePaymentMethod)) {
               const balanceOrders = new Set(outcomes.filter(outcome => !outcome.prepaid)
                 .map(outcome => `${outcome.source}_${outcome.orderId}`));
-              const charges = await collection.getPendingCharges(req.orgId);
-              transferBalance = charges
-                .filter(charge => balanceOrders.has(`${charge.source}_${charge.id}`)
-                  && !['pending', 'pre_verified'].includes(charge.proof_status))
-                .reduce((sum, charge) => sum + charge.total_price, 0);
+              const charges = (await collection.getPendingCharges(req.orgId))
+                .filter(charge => balanceOrders.has(`${charge.source}_${charge.id}`));
+              if (charges.length) {
+                const phone = db.normalizePhone(operationalStop.phone);
+                receiptUnderReview = charges.some(charge => ['pending', 'pre_verified'].includes(charge.proof_status))
+                  || (Boolean(phone) && (await collection.getCustomerReviewableProofs(req.orgId, undefined, undefined, charges)).has(phone));
+                if (!receiptUnderReview) transferBalance = charges.reduce((sum, charge) => sum + charge.total_price, 0);
+              }
             }
             return orderNotices.send(req.orgId, operationalStop, {
-              kind: status, queueRef, paymentMethod: noticePaymentMethod, transferBalance,
+              kind: status, queueRef, paymentMethod: noticePaymentMethod, transferBalance, prepaid, receiptUnderReview,
               fields: partial ? { FECHA: deliverDate.split('-').reverse().join('-') } : {},
             });
           },
