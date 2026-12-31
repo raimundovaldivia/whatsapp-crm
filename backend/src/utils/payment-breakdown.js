@@ -1,3 +1,6 @@
+const CARD_PAYMENT_METHODS = ['tarjeta_debito', 'tarjeta_credito'];
+const isCardPayment = method => CARD_PAYMENT_METHODS.includes(method);
+
 function paymentBreakdown(method, totalValue, cashValue, transferValue) {
   const total = Math.max(0, Math.round(Number(totalValue) || 0));
   if (method === 'mixto') {
@@ -48,13 +51,13 @@ function canEditOrderPaymentMethod(source, order, hasDeliveryRoute = false) {
   const mark = order.payment_marked_at ?? order.payment_mark;
   const knownSource = [null, 'manual_history', 'warehouse', 'collection_payment_edit'].includes(order.payment_record_source);
   const localCash = bot && order.payment_method === 'efectivo' && canResetCashPayment(source, order.payment_record_source, mark);
-  if (!['efectivo', 'transferencia', 'otro'].includes(order.payment_method) || (!knownSource && !localCash && !reset)
+  if (!['efectivo', 'transferencia', 'otro', 'tarjeta', ...CARD_PAYMENT_METHODS].includes(order.payment_method) || (!knownSource && !localCash && !reset)
     || ['cancelled', 'cancelado', 'failed', 'voided', 'refunded', 'partially_refunded', 'partially_paid'].includes(status)
     || (bot && (order.shopify_order_id || order.linked_shopify))
     || (!bot && (order.cancelled_at || order.raw_json?.cancelledAt || ['cancelled', 'cancelado'].includes(deliveryStatus)))) return false;
   if (paid) return bot || Boolean(mark);
   if (reset) return true;
-  return ['transferencia', 'otro'].includes(order.payment_method) && Boolean(order.delivered_at || deliveryStatus === 'entregado' || hasDeliveryRoute)
+  return ['transferencia', 'otro', 'tarjeta', ...CARD_PAYMENT_METHODS].includes(order.payment_method) && Boolean(order.delivered_at || deliveryStatus === 'entregado' || hasDeliveryRoute)
     && (!bot || status === 'entregado');
 }
 
@@ -65,4 +68,4 @@ function dispatchCashReceiver(order) {
   return Number.isFinite(at.getTime()) && at.toISOString() === details.cashPaymentAt ? details.cashReceivedBy : null;
 }
 
-module.exports = { paymentBreakdown, deliveryPaymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver };
+module.exports = { CARD_PAYMENT_METHODS, isCardPayment, paymentBreakdown, deliveryPaymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver };

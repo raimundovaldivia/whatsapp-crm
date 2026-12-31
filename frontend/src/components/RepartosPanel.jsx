@@ -1436,6 +1436,8 @@ const PAY_META = {
   efectivo:      { label: 'Efectivo',      icon: '💵', color: '#22c55e' },
   transferencia: { label: 'Transferencia', icon: '🏦', color: '#38bdf8' },
   mixto:         { label: 'Efectivo + transferencia', icon: '💵🏦', color: '#a78bfa' },
+  tarjeta_debito:  { label: 'Tarjeta de débito', icon: '💳', color: '#a78bfa' },
+  tarjeta_credito: { label: 'Tarjeta de crédito', icon: '💳', color: '#a78bfa' },
   otro:          { label: 'Otro',          icon: '💳', color: '#a78bfa' },
 };
 const STOP_META = {
@@ -1649,6 +1651,8 @@ function DespachosRepartos({ colors, onBuildRoute }) {
   // Cambiar a mano el medio de pago de un pedido desde la tabla (corrige si el
   // repartidor se equivocó). Refresca para recalcular pagos y cobranza.
   async function changePay(r, method) {
+    if (['tarjeta_debito', 'tarjeta_credito'].includes(method) &&
+        !window.confirm('¿La transacción con tarjeta fue aprobada?')) return;
     const total = Math.round(Number(r.total) || 0);
     let paymentCashAmount = method === 'efectivo' ? total : 0;
     let paymentTransferAmount = method === 'transferencia' ? total : 0;
@@ -1766,7 +1770,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
   const days = [];
   const byDay = {};
   for (const r of filtered) {
-    if (!byDay[r.day]) { byDay[r.day] = { day: r.day, rows: [], entregados: 0, parciales: 0, cancelados: 0, sinEntrega: 0, reprogramados: 0, pendientes: 0, efectivo: 0, transferencia: 0, pagado: 0, porVerificar: 0, otro: 0, cobrosEnviados: 0, cobrosPendientes: 0, cobrosSinConfirmar: 0, sinPagoConfirmado: 0, cobrosAccionables: 0, extras: 0, deudaEmpresa: 0, deudaPersonal: 0, deudoresEmpresa: [], deudoresPersonal: [] }; days.push(byDay[r.day]); }
+    if (!byDay[r.day]) { byDay[r.day] = { day: r.day, rows: [], entregados: 0, parciales: 0, cancelados: 0, sinEntrega: 0, reprogramados: 0, pendientes: 0, efectivo: 0, transferencia: 0, tarjeta: 0, pagado: 0, porVerificar: 0, otro: 0, cobrosEnviados: 0, cobrosPendientes: 0, cobrosSinConfirmar: 0, sinPagoConfirmado: 0, cobrosAccionables: 0, extras: 0, deudaEmpresa: 0, deudaPersonal: 0, deudoresEmpresa: [], deudoresPersonal: [] }; days.push(byDay[r.day]); }
     const d = byDay[r.day];
     d.rows.push(r);
     if (['entregado', 'partial'].includes(r.status)) {
@@ -1778,6 +1782,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
       const transferAmount = Number(r.payment_transfer_amount) || (r.payment_method === 'transferencia' ? amount : 0);
       if (r.payment_method === 'efectivo' || r.payment_method === 'mixto') d.efectivo += cashAmount;
       if (r.payment_method === 'transferencia' || r.payment_method === 'mixto') d.transferencia += transferAmount;
+      if (['tarjeta_debito', 'tarjeta_credito'].includes(r.payment_method) && r.paid) d.tarjeta += amount;
       if (r.payment_method === 'otro') d.otro += amount;
       // "Pagado" en este informe corresponde solo a transferencias ya
       // confirmadas. El efectivo tiene su propia columna y no se mezcla aquí.
@@ -1829,7 +1834,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
       if (!byPeriod[identity.key]) {
         byPeriod[identity.key] = {
           ...identity, days: [], rows: 0, entregados: 0, parciales: 0, cancelados: 0, sinEntrega: 0,
-          reprogramados: 0, pendientes: 0, efectivo: 0, transferencia: 0, pagado: 0, porVerificar: 0,
+          reprogramados: 0, pendientes: 0, efectivo: 0, transferencia: 0, tarjeta: 0, pagado: 0, porVerificar: 0,
           cobrosEnviados: 0, cobrosPendientes: 0, deudaEmpresa: 0, deudaPersonal: 0,
           extras: 0, gastos: 0,
         };
@@ -1838,7 +1843,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
       const p = byPeriod[identity.key];
       p.days.push(d);
       p.rows += d.rows.length;
-      for (const field of ['entregados','parciales','cancelados','sinEntrega','reprogramados','pendientes','efectivo','transferencia','pagado','porVerificar','cobrosEnviados','cobrosPendientes','deudaEmpresa','deudaPersonal','extras','gastos']) {
+      for (const field of ['entregados','parciales','cancelados','sinEntrega','reprogramados','pendientes','efectivo','transferencia','tarjeta','pagado','porVerificar','cobrosEnviados','cobrosPendientes','deudaEmpresa','deudaPersonal','extras','gastos']) {
         p[field] += Number(d[field]) || 0;
       }
     }
@@ -1846,15 +1851,15 @@ function DespachosRepartos({ colors, onBuildRoute }) {
 
   const totals = days.reduce((t, d) => ({
     entregados: t.entregados + d.entregados, parciales: t.parciales + d.parciales, cancelados: t.cancelados + d.cancelados, sinEntrega: t.sinEntrega + d.sinEntrega,
-    efectivo: t.efectivo + d.efectivo, transferencia: t.transferencia + d.transferencia, pagado: t.pagado + d.pagado, porVerificar: t.porVerificar + d.porVerificar,
+    efectivo: t.efectivo + d.efectivo, transferencia: t.transferencia + d.transferencia, tarjeta: t.tarjeta + d.tarjeta, pagado: t.pagado + d.pagado, porVerificar: t.porVerificar + d.porVerificar,
     cobrosEnviados: t.cobrosEnviados + d.cobrosEnviados, cobrosPendientes: t.cobrosPendientes + d.cobrosPendientes,
     deudaEmpresa: t.deudaEmpresa + d.deudaEmpresa, deudaPersonal: t.deudaPersonal + d.deudaPersonal,
     sinPagoConfirmado: t.sinPagoConfirmado + d.sinPagoConfirmado,
-  }), { entregados: 0, parciales: 0, cancelados: 0, sinEntrega: 0, efectivo: 0, transferencia: 0, pagado: 0, porVerificar: 0, cobrosEnviados: 0, cobrosPendientes: 0, deudaEmpresa: 0, deudaPersonal: 0, sinPagoConfirmado: 0 });
+  }), { entregados: 0, parciales: 0, cancelados: 0, sinEntrega: 0, efectivo: 0, transferencia: 0, tarjeta: 0, pagado: 0, porVerificar: 0, cobrosEnviados: 0, cobrosPendientes: 0, deudaEmpresa: 0, deudaPersonal: 0, sinPagoConfirmado: 0 });
   totals.gastos = gastosTotal;
   // La venta se reconoce al entregar el pedido, no al verificar el pago.
   // Incluye personas y empresas; solo separa el medio de pago.
-  totals.ingresoTotal = totals.efectivo + totals.transferencia;
+  totals.ingresoTotal = totals.efectivo + totals.transferencia + totals.tarjeta;
   totals.cuentasPorCobrar = totals.deudaEmpresa + totals.deudaPersonal;
   totals.cobradoConfirmado = totals.efectivo + totals.pagado;
   totals.netoEfectivo = totals.efectivo - gastosTotal;   // efectivo recaudado menos lo que gastó el repartidor
@@ -1943,6 +1948,8 @@ function DespachosRepartos({ colors, onBuildRoute }) {
           <option value="efectivo">💵 Efectivo</option>
           <option value="transferencia">🏦 Transferencia</option>
           <option value="mixto">💵🏦 Efectivo + transferencia</option>
+          <option value="tarjeta_debito">Tarjeta de débito</option>
+          <option value="tarjeta_credito">Tarjeta de crédito</option>
           <option value="otro">Otro</option>
         </select>
         <select value={status} onChange={e => setStatus(e.target.value)} style={inp}>
@@ -1980,7 +1987,8 @@ function DespachosRepartos({ colors, onBuildRoute }) {
         {totals.parciales > 0 && chip(`${totals.parciales} entregas parciales`, '#f59e0b')}
         {totals.cancelados > 0 && chip(`${totals.cancelados} cancelados`, '#f87171')}
         {totals.sinEntrega > 0 && chip(`${totals.sinEntrega} sin entrega`, '#38bdf8')}
-        {chip(`📈 ${CLP(totals.ingresoTotal)} ingreso total`, '#10b981')}
+        {d.tarjeta > 0 && chip(`💳 ${CLP(d.tarjeta)} tarjeta`, '#a78bfa')}
+              {chip(`📈 ${CLP(totals.ingresoTotal)} ingreso total`, '#10b981')}
         {chip(`💵 ${CLP(totals.efectivo)} efectivo`, '#22c55e')}
         {chip(`🏦 ${CLP(totals.transferencia)} transferencia`, '#38bdf8')}
         {chip(`✅ ${CLP(totals.cobradoConfirmado)} cobrado confirmado`, '#2dd4bf')}
@@ -2014,13 +2022,13 @@ function DespachosRepartos({ colors, onBuildRoute }) {
             <thead>
               <tr style={{ color: colors.textMuted, textTransform: 'uppercase', letterSpacing: '0.04em', fontSize: '10px', background: colors.bgPanel }}>
                 {['Período', 'Actividad', 'Entregados', 'Incidencias', 'Efectivo', 'Transferencias', 'Ingreso total', 'Transf. confirmadas', 'Por verificar', 'Cuentas por cobrar', 'Gastos', 'Detalle'].map(label => (
-                  <th key={label || 'actions'} title={label === 'Ingreso total' ? 'Efectivo + transferencias de todos los pedidos entregados, sean empresas o personas y estén pagados o pendientes' : label === 'Transf. confirmadas' ? 'Transferencias confirmadas como pagadas' : label === 'Por verificar' ? 'Transferencias con comprobante recibido, pendientes de confirmación' : label === 'Cuentas por cobrar' ? 'Pedidos entregados cuyo pago todavía no está confirmado' : ''} style={{ padding: '10px 12px', textAlign: label === 'Período' ? 'left' : 'right', fontWeight: 700, borderBottom: `1px solid ${colors.border}`, whiteSpace: 'nowrap' }}>{label}</th>
+                  <th key={label || 'actions'} title={label === 'Ingreso total' ? 'Efectivo, tarjetas y transferencias de los pedidos entregados, sean empresas o personas y estén pagados o pendientes' : label === 'Transf. confirmadas' ? 'Transferencias confirmadas como pagadas' : label === 'Por verificar' ? 'Transferencias con comprobante recibido, pendientes de confirmación' : label === 'Cuentas por cobrar' ? 'Pedidos entregados cuyo pago todavía no está confirmado' : ''} style={{ padding: '10px 12px', textAlign: label === 'Período' ? 'left' : 'right', fontWeight: 700, borderBottom: `1px solid ${colors.border}`, whiteSpace: 'nowrap' }}>{label}</th>
                 ))}
               </tr>
             </thead>
             {periods.map((period, index) => {
               const open = openPeriods[period.key] ?? index === 0;
-              const income = period.efectivo + period.transferencia;
+              const income = period.efectivo + period.transferencia + period.tarjeta;
               const receivable = period.deudaEmpresa + period.deudaPersonal;
               const incidents = period.cancelados + period.sinEntrega + period.reprogramados;
               const cell = { padding: '11px 12px', textAlign: 'right', borderBottom: `1px solid ${colors.border}`, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' };
@@ -2048,7 +2056,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
                   </tr>
                   {open && (
                     period.days.map(d => {
-                      const dayIncome = d.efectivo + d.transferencia;
+                      const dayIncome = d.efectivo + d.transferencia + d.tarjeta;
                       const dayReceivable = d.deudaEmpresa + d.deudaPersonal;
                       const dayIncidents = d.cancelados + d.sinEntrega + d.reprogramados;
                       return (
@@ -2098,7 +2106,8 @@ function DespachosRepartos({ colors, onBuildRoute }) {
               {d.sinEntrega > 0 && chip(`${d.sinEntrega} sin entrega`, '#38bdf8')}
               {d.reprogramados > 0 && chip(`📅 ${d.reprogramados} reprog.`, '#a78bfa')}
               {d.pendientes > 0 && chip(`${d.pendientes} pend.`, '#fb923c')}
-              {chip(`📈 ${CLP(d.efectivo + d.transferencia)} ingreso`, '#10b981')}
+              {d.tarjeta > 0 && chip(`💳 ${CLP(d.tarjeta)} tarjeta`, '#a78bfa')}
+              {chip(`📈 ${CLP(d.efectivo + d.transferencia + d.tarjeta)} ingreso`, '#10b981')}
               {chip(`💵 ${CLP(d.efectivo)}`, '#22c55e')}
               {chip(`🏦 ${CLP(d.transferencia)}`, '#38bdf8')}
               {(d.deudaEmpresa + d.deudaPersonal) > 0 && chip(`💸 ${CLP(d.deudaEmpresa + d.deudaPersonal)} cuentas por cobrar`, '#fbbf24')}
@@ -2204,6 +2213,8 @@ function DespachosRepartos({ colors, onBuildRoute }) {
                               <option value="efectivo">💵 Efectivo</option>
                               <option value="transferencia">🏦 Transferencia</option>
                               <option value="mixto">💵🏦 Efectivo + transferencia</option>
+                              <option value="tarjeta_debito">Tarjeta de débito</option>
+                              <option value="tarjeta_credito">Tarjeta de crédito</option>
                               <option value="otro">Otro</option>
                             </select>
                             {r.payment_method === 'efectivo' && ['entregado', 'partial'].includes(r.status) && (

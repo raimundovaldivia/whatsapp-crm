@@ -748,6 +748,9 @@ export default function StopScreen({ route: navRoute, navigation }) {
           {paidWith === 'efectivo' && <Text style={s.donePay}>{cashReceipt
             ? `Efectivo recibido ${CLP(cashReceipt.cash)} · Saldo pendiente ${CLP(cashReceipt.balance)}`
             : 'Efectivo registrado'}</Text>}
+          {['tarjeta_debito', 'tarjeta_credito'].includes(paidWith) && (
+            <Text style={s.donePay}>💳 {paidWith === 'tarjeta_debito' ? 'Tarjeta de débito' : 'Tarjeta de crédito'} · Pago registrado</Text>
+          )}
           {paidWith === 'prepaid' && <Text style={s.donePay}>Pagado antes de la entrega</Text>}
           {paidWith === 'transferencia' && <Text style={s.donePay}>🏦 Por transferencia — queda pendiente el comprobante</Text>}
           {paidWith === 'mixto' && <Text style={s.donePay}>💵🏦 Pago mixto registrado — la transferencia queda pendiente de conciliación</Text>}
@@ -960,6 +963,19 @@ export default function StopScreen({ route: navRoute, navigation }) {
                 <Text style={s.payBtnText}>Transferencia</Text>
               </>
             )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[s.payBtn, s.payMixed, loading && s.btnDisabled]}
+            onPress={() => Alert.alert('Pago con tarjeta', 'Selecciona el tipo de tarjeta de la transacción aprobada.', [
+              { text: 'Cancelar', style: 'cancel' },
+              { text: 'Débito', onPress: () => submit(deliveryStatus, 'tarjeta_debito') },
+              { text: 'Crédito', onPress: () => submit(deliveryStatus, 'tarjeta_credito') },
+            ])}
+            disabled={loading}
+            activeOpacity={0.85}>
+            <Text style={s.payIcon}>💳</Text>
+            <Text style={s.payBtnText}>Tarjeta</Text>
           </TouchableOpacity>
 
           {!splitPayment ? (

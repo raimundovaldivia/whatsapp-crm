@@ -17,10 +17,10 @@ const paymentHistoryTime = new Intl.DateTimeFormat('es-CL', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Santiago',
 });
 const historyActions = { marked: 'Marcado como pagado', verified: 'Pago verificado con comprobante', reset: 'Pago restablecido' };
-const historyMethods = { efectivo: 'Efectivo', transferencia: 'Transferencia', mixto: 'Mixto', otro: 'Otro' };
+const historyMethods = { efectivo: 'Efectivo', transferencia: 'Transferencia', mixto: 'Mixto', otro: 'Otro', tarjeta: 'Tarjeta', tarjeta_debito: 'Tarjeta de débito', tarjeta_credito: 'Tarjeta de crédito' };
 const orderKey = order => `${order.source}:${order.id}`;
 const isCashOrder = order => order.payment_method === 'efectivo';
-const isOtherOrder = order => order.payment_method === 'otro';
+const isOtherOrder = order => ['otro', 'tarjeta', 'tarjeta_debito', 'tarjeta_credito'].includes(order.payment_method);
 const reminderCount = order => Number(order.charge_request_count) || 0;
 const voucherStatusLabels = { pending:'Pendiente', pre_verified:'Por revisar', verified:'Verificado', rejected:'Rechazado' };
 const collectionLabels = { in_collection: 'En cobranza', proof_under_review: 'Comprobante en revisión' };
@@ -105,7 +105,7 @@ function voucherRequestDraft(order, name, accounts) {
 }
 
 function paymentDescription(order) {
-  if (isOtherOrder(order)) return `${CLP(order.balance)} con medio de pago «Otro»`;
+  if (isOtherOrder(order)) return `${CLP(order.balance)} con medio de pago «${historyMethods[order.payment_method]}»`;
   if (order.installments?.length) return `el saldo de ${CLP(order.balance)} por transferencia`;
   if (order.payment_method === 'mixto') {
     return `${CLP(order.cash_amount)} en efectivo y ${CLP(order.transfer_amount)} por transferencia`;
@@ -116,8 +116,8 @@ function paymentDescription(order) {
 function evidenceLabel(order) {
   const evidence = order?.evidence;
   if (isOtherOrder(order)) return order.paid
-    ? { text:'Otro · Pago registrado', color:'#22c55e' }
-    : { text:'Otro · Pago pendiente', color:'#f59e0b' };
+    ? { text:`${historyMethods[order.payment_method]} · Pago registrado`, color:'#22c55e' }
+    : { text:`${historyMethods[order.payment_method]} · Pago pendiente`, color:'#f59e0b' };
   if (isCashOrder(order)) return order.cash_amount > 0
     ? { text:'Efectivo registrado', color:'#22c55e' }
     : { text:'Efectivo pendiente', color:'#f59e0b' };
@@ -934,6 +934,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
               <option value="efectivo">Efectivo</option>
               <option value="transferencia">Transferencia</option>
               <option value="mixto">Mixto</option>
+              <option value="tarjeta_debito">Tarjeta de débito</option>
+              <option value="tarjeta_credito">Tarjeta de crédito</option>
               <option value="otro">Otro</option>
               <option value="with">Con transferencia (incluye mixto)</option>
               <option value="without">Sin transferencia</option>
@@ -1129,7 +1131,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                   {!!order.installments?.length && <details className="payment-accounts__detail" style={{ color:colors.textSecondary }}>
                     <summary>Abonado {CLP(order.installments.reduce((sum, payment) => sum + payment.amount, 0))}</summary>
                     <ul>{order.installments.map(payment => <li key={payment.id}>
-                      {fmtDate(payment.date)} · {CLP(payment.amount)} · {payment.method}
+                      {fmtDate(payment.date)} · {CLP(payment.amount)} · {historyMethods[payment.method] || payment.method}
                       {payment.received_by_name && ` · Recibió ${payment.received_by_name}`}
                     </li>)}</ul>
                   </details>}

@@ -35,7 +35,7 @@ const { getPool } = require('../db/database');
 const collection  = require('../services/payment-collection');
 const { keyOf: stopKeyFor, groupDeliveryOrders, deliveryVisitStops, customerKey, deliveryBalance } = require('../services/delivery-visits');
 const { installmentTotal } = require('../services/order-installments');
-const { deliveryPaymentBreakdown, orderIsPaid } = require('../utils/payment-breakdown');
+const { deliveryPaymentBreakdown, orderIsPaid, CARD_PAYMENT_METHODS, isCardPayment } = require('../utils/payment-breakdown');
 const deliveryNotifications = require('../services/delivery-notifications');
 const orderNotices = require('../services/order-notices');
 const deliveryTracking = require('../services/delivery-tracking');
@@ -3775,7 +3775,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
   if (['cancelled', 'not_delivered'].includes(status) && !cleanNote)
     return res.status(400).json({ success: false, error: 'Indica el motivo para cerrar esta parada' });
 
-  const VALID_PAYMENT = ['efectivo', 'transferencia', 'mixto', 'otro'];
+  const VALID_PAYMENT = ['efectivo', 'transferencia', 'mixto', 'otro', ...CARD_PAYMENT_METHODS];
   if (requestedPayment && !VALID_PAYMENT.includes(requestedPayment))
     return res.status(400).json({ success: false, error: `Medio de pago inválido. Opciones: ${VALID_PAYMENT.join(', ')}` });
 
@@ -3860,7 +3860,8 @@ async function applyStopUpdate(req, res, id, stopKey) {
     if (explicitCash && isDelivery && grouped && paymentCashAmount !== due) {
       throw Object.assign(new Error('Para registrar un abono, abre el pedido individual de esta parada.'), { status: 400 });
     }
-    const groupPayment = grouped && isDelivery && due > 0
+    const groupCard = grouped && isDelivery && isCardPayment(requestedPayment);
+    const groupPayment = grouped && isDelivery && due > 0 && !groupCard
       ? deliveryPaymentBreakdown(requestedPayment, due, paymentCashAmount, paymentTransferAmount) : null;
     let cashRemaining = groupPayment?.cash || 0;
     const outcomes = [];
@@ -3878,7 +3879,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
         allocatedPayment = { cash, transfer };
         paymentMethod = cash && transfer ? 'mixto' : cash ? 'efectivo' : transfer ? 'transferencia' : null;
       } else if (grouped) {
-        paymentMethod = null;
+        paymentMethod = groupCard && balance > 0 ? requestedPayment : null;
       }
       let partial = null;
       let remainderOrderId = null;
@@ -3986,9 +3987,9 @@ async function applyStopUpdate(req, res, id, stopKey) {
                           : null;
       const savePayment = isDelivery && !!paymentMethod;
       const wasDelivered = isDelivery;   // señal de entrega, independiente del pago
-      // Pago en efectivo al entregar = el pedido queda pagado de inmediato.
+      // El efectivo completo y la tarjeta se registran como pagados al entregar.
       // (Transferencia queda "por cobrar" hasta que llegue el comprobante.)
-      const paidByCash = isDelivery && paymentMethod === 'efectivo' && cashBalance === 0;
+      const paidOnDelivery = isDelivery && (isCardPayment(paymentMethod) || (paymentMethod === 'efectivo' && cashBalance === 0));
       const orderDeliverDate = status === 'postponed' ? deliverDate : null;
 
       if (source === 'shopify') {
@@ -4010,7 +4011,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
                                            WHEN $10::text IN ('cancelado_definitivo','no_entregado') AND $11::text <> '' THEN $11
                                            ELSE delivery_note END
             WHERE shopify_order_id = $2 AND organization_id = $3`,
-          [newOrderStatus, orderId, req.orgId, savePayment, paymentMethod || null, paidByCash, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, paymentMethod === 'mixto' ? transferAmount + priorInstallments : transferAmount, declaredCash]
+          [newOrderStatus, orderId, req.orgId, savePayment, paymentMethod || null, paidOnDelivery, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, paymentMethod === 'mixto' ? transferAmount + priorInstallments : transferAmount, declaredCash]
         );
       } else if (source === 'bot') {
         // Pedidos del bot marcan "pagado" con status = 'paid' (igual que al
@@ -4038,7 +4039,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
                                            WHEN $10::text IN ('cancelado_definitivo','no_entregado') AND $11::text <> '' THEN $11
                                            ELSE delivery_note END
             WHERE id = $2 AND organization_id = $3`,
-          [newOrderStatus, parseInt(orderId), req.orgId, savePayment, paymentMethod || null, paidByCash, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, paymentMethod === 'mixto' ? transferAmount + priorInstallments : transferAmount, declaredCash]
+          [newOrderStatus, parseInt(orderId), req.orgId, savePayment, paymentMethod || null, paidOnDelivery, orderDeliverDate, orderDeliverDate ? cleanNote : null, wasDelivered, attemptStatus, cleanNote, cashAmount, paymentMethod === 'mixto' ? transferAmount + priorInstallments : transferAmount, declaredCash]
         );
       }
 
@@ -4423,7 +4424,7 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
 // vea. La reconciliación de pago/cobranza del pedido la hace /orders/payment-method.
 router.patch('/routes/:id/stop-payment', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const { stopKey, paymentMethod, paymentCashAmount, paymentTransferAmount } = req.body;
-  const VALID = ['efectivo', 'transferencia', 'mixto', 'otro', null];
+  const VALID = ['efectivo', 'transferencia', 'mixto', 'otro', ...CARD_PAYMENT_METHODS, null];
   if (!stopKey || typeof stopKey !== 'string') {
     return res.status(400).json({ success: false, error: 'stopKey requerido' });
   }

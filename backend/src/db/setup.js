@@ -221,10 +221,17 @@ async function ensureWarehouseSalesSchema(client) {
       END IF;
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'orders'::regclass
           AND conname = 'orders_payment_method_check'
-          AND pg_get_constraintdef(oid) LIKE '%tarjeta%') THEN
+          AND pg_get_constraintdef(oid) LIKE '%tarjeta_credito%') THEN
         ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_payment_method_check;
         ALTER TABLE orders ADD CONSTRAINT orders_payment_method_check
-          CHECK(payment_method IS NULL OR payment_method IN ('efectivo','transferencia','mixto','otro','tarjeta')) NOT VALID;
+          CHECK(payment_method IS NULL OR payment_method IN ('efectivo','transferencia','mixto','otro','tarjeta','tarjeta_debito','tarjeta_credito')) NOT VALID;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'shopify_orders'::regclass
+          AND conname = 'shopify_orders_payment_method_check'
+          AND pg_get_constraintdef(oid) LIKE '%tarjeta_credito%') THEN
+        ALTER TABLE shopify_orders DROP CONSTRAINT IF EXISTS shopify_orders_payment_method_check;
+        ALTER TABLE shopify_orders ADD CONSTRAINT shopify_orders_payment_method_check
+          CHECK(payment_method IS NULL OR payment_method IN ('efectivo','transferencia','mixto','otro','tarjeta_debito','tarjeta_credito')) NOT VALID;
       END IF;
     END $warehouse_sales$;
   `);
@@ -1017,7 +1024,7 @@ async function setupDatabase() {
         ADD COLUMN IF NOT EXISTS payment_transfer_amount NUMERIC(12,2);
       ALTER TABLE shopify_orders DROP CONSTRAINT IF EXISTS shopify_orders_payment_method_check;
       ALTER TABLE shopify_orders ADD CONSTRAINT shopify_orders_payment_method_check
-        CHECK(payment_method IS NULL OR payment_method IN ('efectivo','transferencia','mixto','otro')) NOT VALID;
+        CHECK(payment_method IS NULL OR payment_method IN ('efectivo','transferencia','mixto','otro','tarjeta_debito','tarjeta_credito')) NOT VALID;
 
       CREATE INDEX IF NOT EXISTS idx_orders_por_cobrar
         ON orders(organization_id, payment_method, status);

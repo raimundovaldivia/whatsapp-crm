@@ -2201,7 +2201,7 @@ function RegisterReturnButton({ onClick }) {
   </button>;
 }
 
-const DISPATCH_PAYMENT_LABELS = { transferencia: 'Transferencia', efectivo: 'Efectivo', mixto: 'Mixto', otro: 'Otro', tarjeta: 'Tarjeta' };
+const DISPATCH_PAYMENT_LABELS = { transferencia: 'Transferencia', efectivo: 'Efectivo', mixto: 'Mixto', otro: 'Otro', tarjeta: 'Tarjeta', tarjeta_debito: 'Tarjeta de débito', tarjeta_credito: 'Tarjeta de crédito' };
 
 function DispatchAction({ source, id, order, onDispatch }) {
   const { colors } = useTheme();
@@ -2256,7 +2256,7 @@ function DispatchDetailsDialog({ order, paid, delivered, receiver, onSave, onClo
   const [receivedOn, setReceivedOn] = useState(paid && order.payment_marked_at ? orderDay(new Date(order.payment_marked_at)) : today);
   const [receivedBy, setReceivedBy] = useState(String(receiver?.id ?? ''));
   const lockedMethod = delivered || (paid && Boolean(order.payment_method));
-  const [method, setMethod] = useState(() => lockedMethod || ['efectivo', 'transferencia'].includes(order.payment_method)
+  const [method, setMethod] = useState(() => lockedMethod || ['efectivo', 'transferencia', 'tarjeta_debito', 'tarjeta_credito'].includes(order.payment_method)
     ? order.payment_method || '' : '');
   const [team, setTeam] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -2321,6 +2321,8 @@ function DispatchDetailsDialog({ order, paid, delivered, receiver, onSave, onClo
           <option value="">{paid && order.financial_status ? 'Mantener pago registrado' : 'Selecciona un medio'}</option>
           <option value="efectivo">Efectivo</option>
           <option value="transferencia">Transferencia</option>
+          <option value="tarjeta_debito">Tarjeta de débito</option>
+          <option value="tarjeta_credito">Tarjeta de crédito</option>
         </select>
       </label>}
       {needsCash && <>
@@ -2829,7 +2831,8 @@ function NewOrderModal({ colors, repeatFrom, onClose, onSaved }) {
               <select id="new-order-payment-method" required style={inp} value={paymentMethod} onChange={e => setPaymentMethod(e.target.value)}>
                 <option value="">Selecciona el medio de pago</option>
                 <option value="efectivo">Efectivo</option>
-                <option value="tarjeta">Tarjeta</option>
+                <option value="tarjeta_debito">Tarjeta de débito</option>
+                <option value="tarjeta_credito">Tarjeta de crédito</option>
               </select>
             </div>
             <div>

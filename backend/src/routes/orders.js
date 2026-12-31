@@ -18,7 +18,7 @@ const { installmentTotal, transferAmount } = require('../services/order-installm
 const { recordPaymentHistory } = require('../services/order-payment-history');
 const shopifyApi  = require('../services/shopify-api');
 const collection  = require('../services/payment-collection');
-const { paymentBreakdown, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver } = require('../utils/payment-breakdown');
+const { CARD_PAYMENT_METHODS, isCardPayment, paymentBreakdown, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver } = require('../utils/payment-breakdown');
 const { isValidISODate, todayISOChile } = require('../services/business-date');
 const { recordRouteOutcome } = require('../services/delivery-attempts');
 const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
@@ -100,7 +100,7 @@ router.post('/', async (req, res) => {
       if (hasPhone && (typeof phone !== 'string' || !/^\+?[\d\s().-]+$/.test(phone.trim()) || !customerPhone || customerPhone.length > 15)) {
         return res.status(400).json({ error: 'Corrige el teléfono o deja el campo vacío' });
       }
-      if (!['efectivo', 'tarjeta'].includes(paymentMethod)) {
+      if (!['efectivo', 'tarjeta', ...CARD_PAYMENT_METHODS].includes(paymentMethod)) {
         return res.status(400).json({ error: 'Selecciona efectivo o tarjeta para registrar la venta en bodega' });
       }
       if (!Number.isInteger(receiverId) || receiverId <= 0 || receiverId > 2147483647) {
@@ -935,7 +935,7 @@ router.post('/send-charge', async (req, res) => {
  */
 router.patch('/payment-method', async (req, res) => {
   const { source, id, paymentMethod, paymentCashAmount, paymentTransferAmount } = req.body;
-  const VALID = ['efectivo', 'transferencia', 'mixto', 'otro', null];
+  const VALID = ['efectivo', 'transferencia', 'mixto', 'otro', ...CARD_PAYMENT_METHODS, null];
   if (!['bot', 'shopify'].includes(source)) {
     return res.status(400).json({ success: false, error: "source debe ser 'bot' o 'shopify'" });
   }
@@ -971,11 +971,11 @@ router.patch('/payment-method', async (req, res) => {
                     WHEN $4::boolean AND LOWER(COALESCE(financial_status,'')) = 'paid'
                          AND payment_marked_at IS NOT NULL
                       THEN 'pending'
-                    WHEN $1 = 'efectivo' AND crm_status = 'entregado'
+                    WHEN $1 IN ('efectivo', 'tarjeta_debito', 'tarjeta_credito') AND crm_status = 'entregado'
                       THEN 'paid'
                     ELSE financial_status END,
                   payment_marked_at = CASE
-                    WHEN $1 = 'efectivo' AND crm_status = 'entregado' THEN NOW()
+                    WHEN $1 IN ('efectivo', 'tarjeta_debito', 'tarjeta_credito') AND crm_status = 'entregado' THEN NOW()
                     WHEN $4::boolean AND LOWER(COALESCE(financial_status,'')) = 'paid'
                          AND payment_marked_at IS NOT NULL THEN NULL
                     ELSE payment_marked_at END
@@ -993,11 +993,11 @@ router.patch('/payment-method', async (req, res) => {
                                           WHERE (pp.order_id = o.id OR o.id=ANY(pp.order_ids))
                                             AND pp.status IN ('verified','pre_verified'))
                       THEN 'entregado'
-                    WHEN $1 = 'efectivo' AND o.status = 'entregado'
+                    WHEN $1 IN ('efectivo', 'tarjeta_debito', 'tarjeta_credito') AND o.status = 'entregado'
                       THEN 'paid'
                     ELSE o.status END,
                   payment_marked_at = CASE
-                    WHEN $1 = 'efectivo' AND o.status = 'entregado' THEN NOW()
+                    WHEN $1 IN ('efectivo', 'tarjeta_debito', 'tarjeta_credito') AND o.status = 'entregado' THEN NOW()
                     WHEN $4::boolean AND o.status = 'paid'
                          AND NOT EXISTS (SELECT 1 FROM payment_proofs pp
                                           WHERE (pp.order_id = o.id OR o.id=ANY(pp.order_ids))
@@ -1468,7 +1468,7 @@ async function saveRoutePayment(client, orgId, stopKey, routeIds, method, amount
 router.patch('/history-payment', async (req, res) => {
   const { source, id, paymentMethod, paymentCashAmount, paymentTransferAmount } = req.body || {};
   if (!['bot', 'shopify'].includes(source)) return res.status(400).json({ success: false, error: 'source inválido' });
-  if (!['efectivo', 'transferencia', 'mixto', 'otro'].includes(paymentMethod)) {
+  if (!['efectivo', 'transferencia', 'mixto', 'otro', ...CARD_PAYMENT_METHODS].includes(paymentMethod)) {
     return res.status(400).json({ success: false, error: 'Selecciona un medio de pago válido' });
   }
   const client = await getPool().connect();
@@ -1540,7 +1540,7 @@ router.patch('/history-payment', async (req, res) => {
       orgId: req.orgId, source, order: result.rows[0], action: 'marked',
       amount: Math.max(0, total - installments), actorId: req.userId,
     });
-    if (cashWasReset) {
+    if (cashWasReset || isCardPayment(paymentMethod)) {
       await saveRoutePayment(client, req.orgId, stopKey, routeIds, paymentMethod, {
         ...amounts, ...(amounts.cash > 0 && { cashPaidOn: todayISOChile() }),
       });
@@ -1583,7 +1583,7 @@ router.patch('/mark-dispatched', async (req, res) => {
   const isBot = source === 'bot';
   const validId = isBot ? /^[1-9]\d*$/.test(key) && Number(key) <= 2147483647
     : /^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(key);
-  if ((!isBot && source !== 'shopify') || !validId || !['efectivo', 'transferencia', null].includes(paymentMethod)
+  if ((!isBot && source !== 'shopify') || !validId || !['efectivo', 'transferencia', ...CARD_PAYMENT_METHODS, null].includes(paymentMethod)
       || typeof updateDetails !== 'boolean' || (updateDetails && (!dispatchDetails || typeof paymentVersion !== 'string'))
       || (dispatchDetails !== null && (typeof dispatchDetails !== 'object' || Array.isArray(dispatchDetails)))) {
     return res.status(400).json({ error: 'Indica un pedido y un medio de pago válidos.' });
@@ -1633,11 +1633,12 @@ router.patch('/mark-dispatched', async (req, res) => {
       throw Object.assign(new Error('El medio de pago registrado cambió. Actualiza el pedido.'), { status: 409 });
     }
     if (!updateDetails && paymentMethod === null && (!paid || (isBot && !order.payment_method))) {
-      throw Object.assign(new Error('Selecciona Transferencia o Efectivo.'), { status: 400 });
+      throw Object.assign(new Error('Selecciona un medio de pago.'), { status: 400 });
     }
 
     const method = updateDetails ? order.payment_method : paymentMethod ?? order.payment_method;
     const cashReceived = !updateDetails && !paid && method === 'efectivo';
+    const paymentReceived = cashReceived || (!updateDetails && !paid && isCardPayment(method));
     const recordCashDetails = Boolean(dispatchDetails && method === 'efectivo' && (cashReceived || paid));
     if (recordCashDetails && paid && (order.payment_record_source === 'installments'
       || await installmentTotal(client, req.orgId, source, key) > 0)) {
@@ -1678,7 +1679,7 @@ router.patch('/mark-dispatched', async (req, res) => {
               payment_marked_by = CASE WHEN $5::boolean THEN $4 ELSE payment_marked_by END,
               updated_at = NOW()
         WHERE ${idColumn} = $6 AND organization_id = $7 RETURNING *`,
-      [method, amounts.cash, amounts.transfer, req.userId, cashReceived, key, req.orgId, deliveredOn,
+      [method, amounts.cash, amounts.transfer, req.userId, paymentReceived, key, req.orgId, deliveredOn,
         details && JSON.stringify(details), receivedOn]
     );
 
@@ -1722,7 +1723,7 @@ router.patch('/history-payment-method', async (req, res) => {
   const bot = source === 'bot';
   const validId = bot ? /^[1-9]\d*$/.test(key) && Number(key) <= 2147483647
     : /^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(key);
-  if ((!bot && source !== 'shopify') || !validId || !['efectivo', 'transferencia', 'otro'].includes(paymentMethod)
+  if ((!bot && source !== 'shopify') || !validId || !['efectivo', 'transferencia', 'otro', ...CARD_PAYMENT_METHODS].includes(paymentMethod)
       || typeof paymentVersion !== 'string' || !paymentVersion || paymentVersion.length > 80 || typeof keepPending !== 'boolean') {
     return res.status(400).json({ error: 'Indica un pedido y un medio de pago válidos.' });
   }
@@ -1785,7 +1786,7 @@ router.patch('/history-payment-method', async (req, res) => {
 
     const sameMethod = paymentMethod === order.payment_method;
     const dateOnly = sameMethod && wasPaid;
-    if (sameMethod && (dateOnly ? paidOn === null : receivedBy === null)) {
+    if (sameMethod && (dateOnly ? paidOn === null : receivedBy === null && !(isCardPayment(paymentMethod) && !keepPending && paidOn))) {
       throw Object.assign(new Error('Selecciona la fecha de un pago registrado o cambia el medio de pago.'), { status: 400 });
     }
     if (!dateOnly && paymentMethod === 'transferencia' && paidOn !== null) {
@@ -1811,7 +1812,8 @@ router.patch('/history-payment-method', async (req, res) => {
       if (!receiver) throw Object.assign(new Error('Selecciona quién recibió el efectivo dentro de esta tienda.'), { status: 400 });
       cashDetails = { cashReceivedBy: receiver, cashPaymentAt: paidOn + 'T12:00:00.000Z' };
     }
-    const retainOtherPayment = paymentMethod === 'otro' && wasPaid;
+    const cardConfirmed = isCardPayment(paymentMethod) && (wasPaid || (!keepPending && paidOn !== null));
+    const retainOtherPayment = (paymentMethod === 'otro' && wasPaid) || cardConfirmed;
     const nextStatus = cash > 0 || retainOtherPayment ? 'paid' : unpaidStatus;
 
     if (dateOnly) {
@@ -1837,9 +1839,9 @@ router.patch('/history-payment-method', async (req, res) => {
           cashPending ? 'collection_cash_reset' : order.warehouse_sale ? 'warehouse' : 'collection_payment_edit',
           retainOtherPayment, unpaidStatus, cashDetails]
       );
-      if (cashDetails && !wasPaid) {
+      if ((cashDetails || cardConfirmed) && !wasPaid) {
         await recordPaymentHistory(client, { orgId: req.orgId, source, order: updated,
-          action: 'marked', amount: cash, actorId: req.userId });
+          action: 'marked', amount: cardConfirmed ? total : cash, actorId: req.userId });
       }
     }
     if (routeIds.length && (!dateOnly || cash > 0)) {

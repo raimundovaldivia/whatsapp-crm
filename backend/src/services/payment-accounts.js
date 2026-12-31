@@ -79,7 +79,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
             ORDER BY co.updated_at DESC NULLS LAST LIMIT 1
          ) ct ON TRUE
         WHERE o.organization_id=$1 AND o.status NOT IN ('cancelled','cancelado')
-          AND o.payment_method IN ('efectivo','transferencia','mixto','otro')
+          AND o.payment_method IN ('efectivo','transferencia','mixto','otro','tarjeta','tarjeta_debito','tarjeta_credito')
           AND o.total_price::numeric > 0
           AND (o.delivered_at IS NOT NULL OR o.status IN ('entregado','paid') OR o.payment_record_source='collection_cash_reset')
           AND o.created_at >= $2::date
@@ -109,8 +109,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
             ORDER BY co.updated_at DESC NULLS LAST LIMIT 1
          ) ct ON TRUE
         WHERE s.organization_id=$1 AND COALESCE(s.crm_status,'') <> 'cancelled'
-          AND s.payment_method IN ('efectivo','transferencia','mixto','otro')
-          AND (s.payment_method <> 'otro' OR UPPER(COALESCE(s.financial_status,'')) NOT IN ('VOIDED','REFUNDED'))
+          AND s.payment_method IN ('efectivo','transferencia','mixto','otro','tarjeta','tarjeta_debito','tarjeta_credito')
+          AND (s.payment_method NOT IN ('otro','tarjeta','tarjeta_debito','tarjeta_credito') OR UPPER(COALESCE(s.financial_status,'')) NOT IN ('VOIDED','REFUNDED'))
           AND s.total_price::numeric > 0
           AND (s.delivered_at IS NOT NULL OR s.crm_status='entregado' OR UPPER(COALESCE(s.financial_status,''))='PAID' OR s.payment_record_source='collection_cash_reset')
           AND s.shopify_created_at >= $2::date
@@ -234,7 +234,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
     const installments = installmentsByOrder.get(`${row.source}:${row.id}`) || [];
     const installmentAmount = installments.reduce((sum, payment) => sum + payment.amount, 0);
     const settlementAmount = transferPaid ? Math.max(0, transferAmount - installmentAmount) : 0;
-    const otherPaid = row.payment_method === 'otro' && (String(status).toLowerCase() === 'paid'
+    const otherPaid = ['otro', 'tarjeta', 'tarjeta_debito', 'tarjeta_credito'].includes(row.payment_method) && (String(status).toLowerCase() === 'paid'
       || (row.source === 'bot' && status === 'payment_received'));
     const otherPaymentDate = otherPaid ? (asDate(row.payment_date) || chargeDate) : null;
     const otherAmount = otherPaid ? Math.max(0, amount - installmentAmount) : 0;
@@ -242,7 +242,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
       { method: 'efectivo', amount: cashAmount, date: cashPaymentDate },
       ...installments,
       { method: 'transferencia', amount: settlementAmount, date: transferPaymentDate },
-      { method: 'otro', amount: otherAmount, date: otherPaymentDate },
+      { method: row.payment_method, amount: otherAmount, date: otherPaymentDate },
     ].filter(payment => payment.amount > 0 && payment.date);
     const paidAmount = cashAmount + installmentAmount + settlementAmount + otherAmount;
     const balance = Math.max(0, amount - paidAmount);
@@ -333,7 +333,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
           payments += payment.amount;
           if (payment.method === 'efectivo') cashPayments += payment.amount;
           if (payment.method === 'transferencia') transferPayments += payment.amount;
-          if (payment.method === 'otro') otherPayments += payment.amount;
+          if (['otro', 'tarjeta', 'tarjeta_debito', 'tarjeta_credito'].includes(payment.method)) otherPayments += payment.amount;
           entries.push({ type: 'payment', method: payment.method, date: payment.date, amount: payment.amount, order });
         }
       }

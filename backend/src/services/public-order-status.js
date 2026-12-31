@@ -67,7 +67,7 @@ function publicStatus(row, routeStatus) {
 }
 
 function publicPayment(row, shopify = false) {
-  const methods = { efectivo: 'Efectivo', transferencia: 'Transferencia', mixto: 'Efectivo y transferencia', otro: 'Otro medio' };
+  const methods = { efectivo: 'Efectivo', transferencia: 'Transferencia', mixto: 'Efectivo y transferencia', otro: 'Otro medio', tarjeta: 'Tarjeta', tarjeta_debito: 'Tarjeta de débito', tarjeta_credito: 'Tarjeta de crédito' };
   const method = Object.hasOwn(methods, row.payment_method) ? row.payment_method : null;
   const recorded = String(shopify ? row.financial_status || '' : row.status || '').toLowerCase();
   const states = { paid: 'Pagado', payment_received: 'Pagado', pending: 'Pendiente de pago',

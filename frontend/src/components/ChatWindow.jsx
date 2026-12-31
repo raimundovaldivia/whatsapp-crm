@@ -2239,7 +2239,7 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
                             )}
                             {isPaid && (
                               <div style={{ fontSize:'10px', color:colors.green, marginTop:'5px', display:'flex', alignItems:'center', gap:'4px', fontWeight:700 }}>
-                                <CheckCircle2 size={11} /> Pago registrado{o.payment_method ? ` · ${({ efectivo:'Efectivo', transferencia:'Transferencia', mixto:'Mixto', otro:'Otro' })[o.payment_method] || o.payment_method}` : ''}
+                                <CheckCircle2 size={11} /> Pago registrado{o.payment_method ? ` · ${({ efectivo:'Efectivo', transferencia:'Transferencia', mixto:'Mixto', otro:'Otro', tarjeta: 'Tarjeta', tarjeta_debito: 'Tarjeta de débito', tarjeta_credito: 'Tarjeta de crédito' })[o.payment_method] || o.payment_method}` : ''}
                               </div>
                             )}
                             {(() => {
@@ -2288,6 +2288,8 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
                       <option value="transferencia">Transferencia</option>
                       <option value="efectivo">Efectivo</option>
                       <option value="mixto">Pago mixto</option>
+                      <option value="tarjeta_debito">Tarjeta de débito</option>
+                      <option value="tarjeta_credito">Tarjeta de crédito</option>
                       <option value="otro">Otro</option>
                     </select>
                     {historyPayment.paymentMethod === 'mixto' && (

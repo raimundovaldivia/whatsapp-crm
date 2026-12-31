@@ -16,6 +16,7 @@ export default function OrderPaymentDialog({ order, onSave, onClose, recordCash 
   const [paidOn, setPaidOn] = useState(originalDate || today);
   const existingReceiver = order.cash_received_by ?? order.dispatch_details?.cashReceivedBy;
   const [receivedBy, setReceivedBy] = useState(existingReceiver ? String(existingReceiver.id) : '');
+  const [cardApproved, setCardApproved] = useState(false);
   const [cashReceived, setCashReceived] = useState(recorded || recordCash);
   const [receivers, setReceivers] = useState(null);
   const [receiversError, setReceiversError] = useState('');
@@ -23,8 +24,10 @@ export default function OrderPaymentDialog({ order, onSave, onClose, recordCash 
   const [error, setError] = useState('');
   const changedMethod = method !== order.payment_method;
   const recordReceipt = method === 'efectivo' && cashReceived;
-  const hasDate = recordReceipt || (recorded && (method !== 'transferencia' || !changedMethod));
-  const changed = changedMethod || (hasDate && paidOn !== originalDate)
+  const card = ['tarjeta_debito', 'tarjeta_credito'].includes(method);
+  const recordCard = card && !recorded && cardApproved;
+  const hasDate = recordReceipt || recordCard || (recorded && (method !== 'transferencia' || !changedMethod));
+  const changed = changedMethod || recordCard || (hasDate && paidOn !== originalDate)
     || (recordReceipt && (!recorded || receivedBy !== String(existingReceiver?.id ?? '')));
   const inputStyle = { background: colors.bgInput, color: colors.textPrimary,
     border: '1px solid ' + colors.border, borderRadius: 8, padding: '8px 10px', font: 'inherit' };
@@ -50,7 +53,7 @@ export default function OrderPaymentDialog({ order, onSave, onClose, recordCash 
     setBusy(true);
     setError('');
     try {
-      await onSave({ method, paidOn: hasDate ? paidOn : null, keepPending: !recorded && !recordReceipt,
+      await onSave({ method, paidOn: hasDate ? paidOn : null, keepPending: !recorded && !recordReceipt && !recordCard,
         receivedBy: recordReceipt ? Number(receivedBy) : null });
       onClose();
     } catch (err) {
@@ -75,6 +78,8 @@ export default function OrderPaymentDialog({ order, onSave, onClose, recordCash 
           }}>
           <option value="efectivo">Efectivo</option>
           <option value="transferencia">Transferencia</option>
+          <option value="tarjeta_debito">Tarjeta de débito</option>
+          <option value="tarjeta_credito">Tarjeta de crédito</option>
           <option value="otro">Otro</option>
         </select>
       </label>
@@ -97,11 +102,15 @@ export default function OrderPaymentDialog({ order, onSave, onClose, recordCash 
           {receivers?.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
         </select>
       </label>}
+      {card && !recorded && <label style={{ display: 'block', marginTop: 12 }}>
+        <input type="checkbox" checked={cardApproved} disabled={busy}
+          onChange={event => setCardApproved(event.target.checked)} /> Transacción con tarjeta aprobada
+      </label>}
       {recordReceipt && receiversError && <p role="alert">{receiversError}</p>}
       {changedMethod && method === 'transferencia' && recorded &&
         <p>El saldo quedará pendiente de verificar por transferencia.</p>}
       {changedMethod && method === 'otro' && recorded && <p>El pago seguirá registrado con el medio «Otro».</p>}
-      {changedMethod && !recorded && !recordReceipt && <p>El saldo seguirá pendiente después de cambiar el medio de pago.</p>}
+      {changedMethod && !recorded && !recordReceipt && !recordCard && <p>El saldo seguirá pendiente después de cambiar el medio de pago.</p>}
       {error && <p role="alert">{error}</p>}
       <div className="payment-accounts__confirm-actions">
         <button type="button" style={inputStyle} disabled={busy} onClick={onClose}>Cancelar</button>

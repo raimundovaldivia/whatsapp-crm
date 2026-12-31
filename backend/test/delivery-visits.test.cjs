@@ -92,7 +92,7 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
         id int PRIMARY KEY, organization_id int, status text, total_price numeric,
         delivered_at timestamptz, updated_at timestamptz, last_attempt_at timestamptz,
         last_attempt_status text, payment_method text, payment_cash_amount numeric, payment_transfer_amount numeric,
-        payment_marked_at timestamptz, delivery_date date, delivery_note text, conversation_id int
+        payment_marked_at timestamptz, payment_record_source text, delivery_date date, delivery_note text, conversation_id int
       );
       CREATE TABLE order_installments (organization_id int, source text, order_id text, amount int);
       CREATE TABLE conversations (
@@ -167,6 +167,23 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
     assert.equal(saved.body.autoCharge, null);
     assert.equal((await engine.query('SELECT COUNT(*)::int AS marked FROM orders WHERE delivered_at IS NOT NULL')).rows[0].marked, 3);
     assert.equal((await submit()).code, 409);
+
+    for (const paymentMethod of ['tarjeta_debito', 'tarjeta_credito']) {
+      await engine.exec(`UPDATE delivery_routes SET status='in_progress', stop_statuses='{}', stop_payments='{}', stop_payment_amounts='{}';
+        UPDATE orders SET status='en_camino', payment_method=NULL, delivered_at=NULL WHERE id IN (1, 2);`);
+      const card = await submit({ paymentMethod });
+      assert.equal(card.code, 200, JSON.stringify(card.body));
+      assert.deepEqual(card.body.stopPayments, { bot_1: paymentMethod, bot_2: paymentMethod, bot_3: 'prepaid' });
+      const { rows } = await engine.query('SELECT status, payment_method, payment_cash_amount, payment_transfer_amount FROM orders WHERE id IN (1,2)');
+      assert.equal(rows.length, 2);
+      for (const row of rows) {
+        assert.equal(row.status, 'paid');
+        assert.equal(row.payment_method, paymentMethod);
+        assert.equal(Number(row.payment_cash_amount), 0);
+        assert.equal(Number(row.payment_transfer_amount), 0);
+      }
+    }
+    assert.equal(automaticCharges, 0);
   } finally {
     await engine.close();
   }
