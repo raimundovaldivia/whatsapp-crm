@@ -1987,8 +1987,8 @@ function DespachosRepartos({ colors, onBuildRoute }) {
         {totals.parciales > 0 && chip(`${totals.parciales} entregas parciales`, '#f59e0b')}
         {totals.cancelados > 0 && chip(`${totals.cancelados} cancelados`, '#f87171')}
         {totals.sinEntrega > 0 && chip(`${totals.sinEntrega} sin entrega`, '#38bdf8')}
-        {d.tarjeta > 0 && chip(`💳 ${CLP(d.tarjeta)} tarjeta`, '#a78bfa')}
-              {chip(`📈 ${CLP(totals.ingresoTotal)} ingreso total`, '#10b981')}
+        {totals.tarjeta > 0 && chip(`💳 ${CLP(totals.tarjeta)} tarjeta`, '#a78bfa')}
+        {chip(`📈 ${CLP(totals.ingresoTotal)} ingreso total`, '#10b981')}
         {chip(`💵 ${CLP(totals.efectivo)} efectivo`, '#22c55e')}
         {chip(`🏦 ${CLP(totals.transferencia)} transferencia`, '#38bdf8')}
         {chip(`✅ ${CLP(totals.cobradoConfirmado)} cobrado confirmado`, '#2dd4bf')}
