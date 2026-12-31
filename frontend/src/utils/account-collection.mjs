@@ -64,6 +64,7 @@ export async function saveCollectionPayment({ order, save, refresh, canSave }) {
 
   const current = await refresh();
   if (!current || !canSave(current) || !paymentFields.every(field => order[field] === current[field])
+    || order.cash_received_by?.id !== current.cash_received_by?.id
     || order.delivery_route?.id !== current.delivery_route?.id || order.delivery_route?.day !== current.delivery_route?.day) return false;
 
   try {
@@ -83,7 +84,7 @@ export function orderPaymentResetPayload(order) {
   };
 }
 
-export function orderPaymentEditPayload(order, { method, paidOn, keepPending }) {
+export function orderPaymentEditPayload(order, { method, paidOn, keepPending, receivedBy }) {
   return {
     source: order.source,
     id: order.id,
@@ -91,5 +92,6 @@ export function orderPaymentEditPayload(order, { method, paidOn, keepPending }) 
     paymentVersion: order.editable_payment_version ?? order.payment_version,
     paidOn,
     keepPending,
+    ...(receivedBy != null && { receivedBy }),
   };
 }
