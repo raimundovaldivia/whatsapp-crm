@@ -14,6 +14,8 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   await db.exec(`
     CREATE TABLE organizations (id integer PRIMARY KEY);
     INSERT INTO organizations VALUES (1), (2);
+    CREATE TABLE users (id integer, organization_id integer, name text, email text, merged_into_user_id integer);
+    INSERT INTO users VALUES (7,1,'Caja',NULL,NULL), (9,2,'Otra tienda',NULL,NULL);
     CREATE TABLE conversations (id integer, organization_id integer, contact_name text, phone_number text);
     CREATE TABLE orders (
       id integer PRIMARY KEY, organization_id integer, status text, shopify_order_id text,
@@ -40,6 +42,8 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
       (1211,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
       (1212,1,'paid','2026-12-21 13:00','2026-12-21 13:00'),
       (1213,1,'paid','2026-12-21 13:00','2026-12-21 13:00');
+    INSERT INTO orders (id, organization_id, status, delivered_at, payment_method, payment_cash_amount)
+      VALUES (1214,1,'entregado','2026-12-21 13:00','otro',0);
     UPDATE orders SET payment_method='transferencia', payment_cash_amount=0, payment_transfer_amount=60000 WHERE id IN (1212,1213);
     INSERT INTO payment_proofs (organization_id, order_id, status, verification_method, order_ids)
       VALUES (1,1212,'verified','chat_payment',ARRAY[1212,1213]);
@@ -75,10 +79,10 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
 
   const orderFor = async id => (await db.query('SELECT *, updated_at::text AS version, payment_marked_at::text AS payment_mark FROM orders WHERE id=$1', [id])).rows[0];
   const routeFor = async id => (await db.query('SELECT * FROM delivery_routes WHERE id=$1', [id])).rows[0];
-  async function edit(id, paymentMethod, version, paidOn, keepPending) {
+  async function edit(id, paymentMethod, version, paidOn, keepPending, receivedBy) {
     const res = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
     const paymentVersion = version ?? (await orderFor(id)).version;
-    await handlers.get('/history-payment-method')({ orgId: 1, userId: 8, body: { source: 'bot', id, paymentMethod, paymentVersion, paidOn, keepPending } }, res);
+    await handlers.get('/history-payment-method')({ orgId: 1, userId: 8, body: { source: 'bot', id, paymentMethod, paymentVersion, paidOn, keepPending, receivedBy } }, res);
     assert.notEqual(res.statusCode, 500, JSON.stringify(res.body));
     return res.statusCode;
   }
@@ -100,6 +104,20 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
   assert.equal(other.payment_marked_at.toISOString().slice(0, 10), '2026-12-22');
   assert.deepEqual((await routeFor(20)).stop_payment_amounts.bot_1206, { cash: 0, transfer: 0 });
   assert.equal(await edit(1206, 'efectivo'), 200);
+
+  assert.equal(await edit(1214, 'efectivo', null, null, false, 7), 400);
+  assert.equal(await edit(1214, 'efectivo', null, '2026-12-23', false, 9), 400);
+  assert.equal((await orderFor(1214)).payment_method, 'otro');
+  assert.equal(await edit(1214, 'efectivo', null, null, true), 200);
+  assert.equal((await orderFor(1214)).status, 'entregado');
+  assert.equal(await edit(1214, 'efectivo', null, '2026-12-23', false, 7), 200);
+  const { rows: [received] } = await db.query("SELECT *, payment_marked_at AT TIME ZONE 'UTC' AS payment_marked_at, delivered_at AT TIME ZONE 'UTC' AS dispatched_at FROM orders WHERE id=1214");
+  assert.equal(received.status, 'paid');
+  assert.equal(received.payment_marked_at.toISOString(), '2026-12-23T12:00:00.000Z');
+  assert.equal(received.dispatch_details.cashReceivedBy.id, 7);
+  const receivedDay = summarize([], [{ ...received, source: 'bot' }], [], '2026-12-23', '2026-12-23');
+  assert.equal(receivedDay.cash, 60000);
+  assert.equal(receivedDay.receipts[0].driverId, 7);
 
   const before = await orderFor(1206);
   assert.equal(await edit(1206, 'transferencia'), 200);
