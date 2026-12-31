@@ -126,7 +126,7 @@ async function draft(orgId, kind, fields, recent) {
   throw Object.assign(new Error('La IA no produjo un aviso válido.'), { code: 'AI_NOTICE_INVALID', status: 503 });
 }
 
-async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paymentMethod, transferBalance, prepaid = false, receiptUnderReview = false, agentType = kind, respectSendingHours = false, queueRef = {}, chat = null, io = null }) {
+async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paymentMethod, transferBalance, prepaid = false, receiptUnderReview = false, orderCount = 1, agentType = kind, respectSendingHours = false, queueRef = {}, chat = null, io = null }) {
   const config = chat ? chat.config : await channel(orgId, true);
   if (!config) throw Object.assign(new Error('El canal Evolution de la tienda no está conectado.'), { code: 'EVOLUTION_UNAVAILABLE', status: 409 });
   const rawPhone = String(stop.phone || '').trim();
@@ -145,9 +145,10 @@ async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paym
   }
   if (kind === 'entregado' && (prepaid || receiptUnderReview)) {
     const greeting = values.NOMBRE ? `Hola, ${values.NOMBRE} 😊` : 'Hola 😊';
-    const order = values.PEDIDO ? `tu pedido ${values.PEDIDO}` : 'tu pedido';
+    const order = orderCount > 1 ? 'tus pedidos' : 'tu pedido';
+    const reference = values.PEDIDO ? ` ${values.PEDIDO}` : '';
     const review = !prepaid && receiptUnderReview ? '\nRecibimos un comprobante y lo estamos revisando.' : '';
-    const text = `${greeting} Confirmamos la entrega de ${order}. ¡Gracias por comprar en Diez Ríos! 🥚${review}`;
+    const text = `${greeting} Confirmamos la entrega de ${order}${reference}. ¡Gracias por comprar en Diez Ríos! 🥚${review}`;
     return noticeQueue.enqueue({ orgId, conversationId: conversation.id, phone, channelId: config.id,
       kind, text, agentType, respectSendingHours, ref, io });
   }
