@@ -6,6 +6,7 @@ import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
 import { useTheme } from '../theme.js';
 import './PaymentAccountsPanel.css';
 import OrderPaymentDialog from './OrderPaymentDialog.jsx';
+import PaymentProofPdf from './PaymentProofPdf.jsx';
 import { collectionOrders, groupByDeliveryRoute, matchesCollectionSearch, orderPaymentEditPayload, saveCollectionPayment } from '../utils/account-collection.mjs';
 
 const CLP = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
@@ -261,7 +262,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       setVoucherImageUrl(url);
     } catch (err) {
       if (requestId === voucherRequestRef.current) {
-        setVoucherError(err.message || 'No se pudo cargar la imagen');
+        setVoucherError(err.message || 'No se pudo cargar el comprobante');
       }
     } finally {
       if (requestId === voucherRequestRef.current) setVoucherLoading(false);
@@ -1248,7 +1249,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         onMouseDown={event => { if (event.target === event.currentTarget) closeVoucher(); }}
         style={{ position:'fixed', inset:0, zIndex:3000, backgroundColor:'rgba(0,0,0,.72)', display:'flex', alignItems:'center', justifyContent:'center', padding:20 }}
       >
-        <div style={{ width:'min(760px, 96vw)', maxHeight:'92vh', overflow:'auto', backgroundColor:colors.bgPanel, border:`1px solid ${colors.border}`, borderRadius:14, boxShadow:'0 24px 70px rgba(0,0,0,.5)' }}>
+        <div style={{ width:voucher.isPdf ? 'min(100%, 960px)' : 'min(760px, 96vw)', maxHeight:'92dvh', overflow:'auto', backgroundColor:colors.bgPanel, border:`1px solid ${colors.border}`, borderRadius:14, boxShadow:'0 24px 70px rgba(0,0,0,.5)' }}>
           <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:12, padding:'13px 16px', borderBottom:`1px solid ${colors.border}` }}>
             <div>
               <strong style={{ color:colors.textPrimary }}>{voucher.customerMatch ? 'Comprobante del cliente' : 'Comprobante de pago'}</strong>
@@ -1306,7 +1307,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             {voucherLoading ? <div style={{ color:colors.textMuted }}>Cargando comprobante…</div>
               : voucherError ? <div style={{ color:colors.dangerSoft, textAlign:'center' }}>{voucherError}<br /><button onClick={() => openVoucher(voucher)} style={{ ...inputStyle, marginTop:12, cursor:'pointer' }}>Reintentar</button></div>
               : voucherImageUrl && voucher.isPdf ? (
-                <a href={voucherImageUrl} target="_blank" rel="noopener noreferrer" style={inputStyle}>Abrir comprobante PDF</a>
+                <PaymentProofPdf url={voucherImageUrl} proofId={voucher.id} />
               ) : voucherImageUrl ? (
                 <button type="button" className="payment-accounts__voucher-preview"
                   onClick={() => {

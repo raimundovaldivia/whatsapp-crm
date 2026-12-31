@@ -12,7 +12,13 @@ export async function fetchPaymentProofImage(proofId) {
     throw new Error(payload?.error || 'No se pudo cargar el comprobante');
   }
 
-  const blob = await response.blob();
+  let blob = await response.blob();
+  const mime = blob.type.split(';')[0].trim().toLowerCase();
+  if (['', 'application/octet-stream', 'binary/octet-stream', 'application/pdf'].includes(mime)) {
+    const hasPdfSignature = await blob.slice(0, 5).text() === '%PDF-';
+    if (!hasPdfSignature && mime === 'application/pdf') throw new Error('El PDF del comprobante no es válido');
+    if (hasPdfSignature && blob.type !== 'application/pdf') blob = blob.slice(0, blob.size, 'application/pdf');
+  }
   if (!authSession.isCurrent(token)) throw new Error('La sesión cambió');
   if (!['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf'].includes(blob.type)) {
     throw new Error('El formato del comprobante no es compatible');

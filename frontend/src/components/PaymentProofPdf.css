@@ -1,0 +1,45 @@
+.payment-proof-pdf {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid;
+  border-radius: 10px;
+}
+
+.payment-proof-pdf__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid;
+}
+
+.payment-proof-pdf__actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border: 1px solid;
+  border-radius: 7px;
+  color: inherit;
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.payment-proof-pdf__actions a:hover {
+  text-decoration: underline;
+}
+
+.payment-proof-pdf__frame {
+  display: block;
+  width: 100%;
+  height: clamp(280px, 55vh, 620px);
+  height: clamp(280px, 55dvh, 620px);
+  border: 0;
+}
+
+.payment-proof-pdf__fallback {
+  margin: 0;
+  padding: 20px 12px;
+  font-size: 13px;
+}
