@@ -17,7 +17,7 @@ import {
 import { api, reengagementAPI } from '../utils/api.js';
 import { evolutionInstruction, recommendedEvolutionInstruction, EVOLUTION_INSTRUCTIONS } from '../utils/evolution-instructions.mjs';
 import { useTheme } from '../theme.js';
-import { matchesLeadSince, matchesPurchaseAge, selectedAudience, purchaseAgeLabel, limitToMostRecent } from '../utils/broadcast-audience.mjs';
+import { matchesLeadDateRange, matchesPurchaseAge, selectedAudience, purchaseAgeLabel, limitToMostRecent } from '../utils/broadcast-audience.mjs';
 import { summarizeDraftAudience, reviewFingerprint, editReviewedEntry, canApproveDrafts, draftReady, approvableDraftIndices, offerReady, offerKey, offersList, offersSnapshot, setEntryOffers, setEntryOfferChecks, applyOfferToAll, excludedOfferProductIds, offersConflict, MAX_OFFERS_PER_RECIPIENT, OFFER_FIELD_LABELS, offerCatalog, offerProductsForAudience, groupedEggOffers, offerProductIds, isDiscountOffer, isOrderDiscount, offerExpiryInput, restoreDraftEntries, validateDraftBatch } from '../utils/broadcast-drafts.mjs';
 import { crmOrderLabel } from '../utils/order-reference.js';
 import { frequencyBroadcastContacts, initialEvolutionMethod, frequencyDraftRequest, FREQUENCY_FOLLOWUP_INSTRUCTION, purchaseProductLabel, selectableFrequencyCustomers } from '../utils/purchase-frequency.mjs';
@@ -1662,6 +1662,9 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const [detailJourneyId, setDetailJourneyId] = useState(null);
   const [purchaseAge, setPurchaseAge] = useState('all');
   const [leadSince, setLeadSince] = useState('');
+  const [leadUntil, setLeadUntil] = useState('');
+  const hasLeadDates = Boolean(leadSince || leadUntil);
+  const invalidLeadDates = Boolean(leadSince && leadUntil && leadSince > leadUntil);
   const [customPurchaseDays, setCustomPurchaseDays] = useState('45');
   const [audienceType, setAudienceType] = useState('all');
   const [includeActiveOrders, setIncludeActiveOrders] = useState(false);
@@ -1949,7 +1952,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     setDraftPreview(null);
     setReviewPlan(null);
     setReviewedItems(new Set());
-  }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, customOrderCount, purchaseAge, leadSince,
+  }, [directInstruction, directMode, selected, search, audienceType, audienceSegment, customOrderCount, purchaseAge, leadSince, leadUntil,
     customPurchaseDays, prodPhones, deliveryPhones, sendingMethodKey, testMode, testPhoneInput, includeActiveOrders,
     promotionalPricing, promotionalPricingPhones, purchaseDueToday, campaignOffers, campaignShippingEnabled,
     campaignDeliveryFee, campaignFreeFrom, campaignMaxTrays, weeklyLeadPhones, weeklyLeadSelection, campaignExclusion]);
@@ -2056,7 +2059,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   }
 
   function contactMatchesPlan(contact, planAudience, productPhones = null, incidentPhones = null) {
-    if (!matchesLeadSince(contact, leadSince)) return false;
+    if (!matchesLeadDateRange(contact, leadSince, leadUntil)) return false;
     if (!matchesPurchaseDueToday(contact)) return false;
     if (!matchesPromotionalPricing(contact)) return false;
     if (planAudience.type === 'natural' && contact.client_type === 'empresa') return false;
@@ -2087,7 +2090,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         },
       });
       const plan = data.plan;
-      if (leadSince) {
+      if (hasLeadDates) {
         plan.audience = { ...plan.audience, segment: 'lead', purchaseDays: null, orderCountRange: null };
       }
       const keepProducts = plan.audience.keepSelectedProducts && productLabels.length > 0;
@@ -2185,6 +2188,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
         audienceFilters: {
           purchaseAge, purchaseDays, audienceType, audienceSegment, promotionalPricing, product: productLabel || null,
           ...(leadSince ? { leadSince } : {}),
+          ...(leadUntil ? { leadUntil } : {}),
           ...(orderCountRange && { orderCountRange }),
           products: filterProducts.map(({ id, title }) => ({ id, title })),
           productTypes: filterProductTypes,
@@ -2592,7 +2596,11 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
   const weeklyLeadsOnly = weeklyLeadPhones !== null;
   const currentSelection = weeklyLeadsOnly ? weeklyLeadSelection : selected;
   const setCurrentSelection = weeklyLeadsOnly ? setWeeklyLeadSelection : setSelected;
-  const audienceLabel = leadSince ? `Leads desde ${leadSince.split('-').reverse().join('/')}${weeklyLeadsOnly ? ' · sin campaña esta semana' : ''}`
+  const leadDateLabel = [
+    leadSince && `desde ${leadSince.split('-').reverse().join('/')}`,
+    leadUntil && `hasta ${leadUntil.split('-').reverse().join('/')}`,
+  ].filter(Boolean).join(' ');
+  const audienceLabel = hasLeadDates ? `Leads ${leadDateLabel}${weeklyLeadsOnly ? ' · sin campaña esta semana' : ''}`
     : frequencyAudience ? 'Clientes seleccionados por frecuencia de compra'
     : weeklyLeadsOnly ? 'Leads sin campaña esta semana'
       : purchaseDueToday ? 'Compra prevista hoy' : purchaseAgeLabel(purchaseDays);
@@ -2614,7 +2622,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     }))
     : listPhones ? [...contacts, ...listExtras] : contacts;
   const matchingAudience = pool.filter(c => {
-    if (!matchesLeadSince(c, leadSince)) return false;
+    if (!matchesLeadDateRange(c, leadSince, leadUntil)) return false;
     if (!matchesPurchaseDueToday(c)) return false;
     if (!matchesPromotionalPricing(c)) return false;
     if (!allowActiveOrders && (!activeOrderPhones || activeOrderPhones.has(normPhone(c.phone)))) return false;
@@ -3009,8 +3017,8 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
       return;
     }
     if (!checkPurchaseDueDate()) return;
-    if (leadSince && reviewPlan.entries.some(({ contact }) => !matchesLeadSince(contact, leadSince))) {
-      showToast('Vuelve a preparar los mensajes con la fecha de ingreso de los leads aplicada.', 'error');
+    if (hasLeadDates && reviewPlan.entries.some(({ contact }) => !matchesLeadDateRange(contact, leadSince, leadUntil))) {
+      showToast('Vuelve a preparar los mensajes con el rango de fechas de los leads aplicado.', 'error');
       return;
     }
     if (weeklyLeadsOnly && reviewPlan.entries.some(({ item }) => !weeklyLeadPhones.has(normPhone(item.originalPhone || item.phone)))) {
@@ -3327,7 +3335,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
               <div style={{ marginTop: 14, padding: '11px 13px', borderRadius: 10, backgroundColor: `${colors.blue}10`, border: `1px solid ${colors.blue}2d`, color: colors.textSecondary, fontSize: 12 }}>
                 <strong style={{ color: colors.textPrimary }}>Público actual: {audience.length} contacto(s).</strong>{' '}
-                Se guarda una fotografía exacta de los seleccionados y de estos filtros: {audienceType === 'natural' ? 'personas naturales' : audienceType === 'empresa' ? 'empresas' : 'personas y empresas'} · {audienceSegment === 'all' ? 'todos los segmentos' : audienceSegmentLabel(audienceSegment, orderCountRange).toLowerCase()} · {leadSince ? audienceLabel : purchaseAgeLabel(purchaseDays)}{promotionalPricing === 'with' ? ' · con precio promocional' : promotionalPricing === 'without' ? ' · sin precio promocional' : ''}{productLabel ? ` · productos: ${productLabel}` : ''}{deliveryPhones ? ' · no entregados ayer' : ''}.
+                Se guarda una fotografía exacta de los seleccionados y de estos filtros: {audienceType === 'natural' ? 'personas naturales' : audienceType === 'empresa' ? 'empresas' : 'personas y empresas'} · {audienceSegment === 'all' ? 'todos los segmentos' : audienceSegmentLabel(audienceSegment, orderCountRange).toLowerCase()} · {hasLeadDates ? audienceLabel : purchaseAgeLabel(purchaseDays)}{promotionalPricing === 'with' ? ' · con precio promocional' : promotionalPricing === 'without' ? ' · sin precio promocional' : ''}{productLabel ? ` · productos: ${productLabel}` : ''}{deliveryPhones ? ' · no entregados ayer' : ''}.
               </div>
 
               <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -3591,7 +3599,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
             <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
               Segmento
-              <select aria-label="Segmento del público" value={audienceSegment} disabled={!!leadSince || sending || drafting || !!reviewPlan || journeyPlanning}
+              <select aria-label="Segmento del público" value={audienceSegment} disabled={hasLeadDates || sending || drafting || !!reviewPlan || journeyPlanning}
                 onChange={event => {
                   setAudienceSegment(event.target.value);
                   // "Sin compras" no tiene fecha de último pedido: el filtro de fecha quedaría vacío.
@@ -3603,28 +3611,38 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   <option key={value} value={value}>{label}</option>)}
               </select>
             </label>
-            <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
-              Leads desde
-              <input type="date" value={leadSince}
-                title="Fecha del primer mensaje que nos envió el lead, inclusive, en hora de Chile"
+            <div role="group" aria-label="Fecha del primer mensaje del lead"
+              style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: colors.textSecondary }}>
+              {[
+                { label: 'Leads desde', value: leadSince, setValue: setLeadSince, max: leadUntil },
+                { label: 'Hasta', value: leadUntil, setValue: setLeadUntil, min: leadSince },
+              ].map(({ label, value, setValue, min, max }) => (
+                <label key={label} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {label}
+                  <input type="date" value={value} min={min || undefined} max={max || undefined}
+                    title="Fecha del primer mensaje que nos envió el lead, inclusive, en hora de Chile"
+                    aria-invalid={invalidLeadDates}
+                    disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+                    onChange={event => {
+                      const date = event.target.value;
+                      setValue(date);
+                      if (date) {
+                        setAudienceSegment('lead');
+                        setPurchaseAge('all');
+                      }
+                      setPreviewIdx(0);
+                    }}
+                    style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }} />
+                </label>
+              ))}
+              {hasLeadDates && <button type="button" aria-label="Limpiar fechas de leads"
                 disabled={sending || drafting || !!reviewPlan || journeyPlanning}
-                onChange={event => {
-                  const date = event.target.value;
-                  setLeadSince(date);
-                  if (date) {
-                    setAudienceSegment('lead');
-                    setPurchaseAge('all');
-                  }
-                  setPreviewIdx(0);
-                }}
-                style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }} />
-            </label>
-            {leadSince && <button type="button" aria-label="Quitar fecha de ingreso de leads"
-              disabled={sending || drafting || !!reviewPlan || journeyPlanning}
-              onClick={() => { setLeadSince(''); setPreviewIdx(0); }}
-              style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textSecondary, border: `1px solid ${colors.border}` }}>
-              Limpiar fecha
-            </button>}
+                onClick={() => { setLeadSince(''); setLeadUntil(''); setPreviewIdx(0); }}
+                style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textSecondary, border: `1px solid ${colors.border}` }}>
+                Limpiar fechas
+              </button>}
+              {invalidLeadDates && <span role="status">La fecha final debe ser igual o posterior a la inicial.</span>}
+            </div>
             {audienceSegment === 'custom' && (
               <div role="group" aria-label="Rango de cantidad de pedidos" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: colors.textSecondary }}>
                 {[['min', 'Mínimo'], ['max', 'Máximo']].map(([field, label]) => (
@@ -3664,7 +3682,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
 
             <label style={{ fontSize: 12, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
               Último pedido
-              <select aria-label="Tiempo sin pedir" value={purchaseAge} disabled={!!leadSince || sending || !!reviewPlan}
+              <select aria-label="Tiempo sin pedir" value={purchaseAge} disabled={hasLeadDates || sending || !!reviewPlan}
                 onChange={e => {
                   setPurchaseAge(e.target.value);
                   // Sin compras y fecha de último pedido son excluyentes: elegir una fecha quita "Sin compras".
