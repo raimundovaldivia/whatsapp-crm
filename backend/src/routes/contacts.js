@@ -415,21 +415,22 @@ router.get('/broadcast', requireContactsAccess, async (req, res) => {
   const pool = getPool();
   try {
     const { rows } = await pool.query(
-      `WITH first_chats AS (
+      `WITH first_inbound AS (
          SELECT regexp_replace(digits, '^9([0-9]{8})$', '569\\1') AS phone,
-                MIN(created_at) AS first_chat_at
+                MIN(created_at) AS first_message_at
          FROM (
            SELECT regexp_replace(split_part(split_part(phone_number, '@', 1), ':', 1), '[^0-9]', '', 'g') AS digits,
-                  created_at
-           FROM conversations
-           WHERE organization_id = $1
+                  m.created_at
+           FROM conversations c
+           JOIN messages m ON m.conversation_id = c.id AND m.direction = 'inbound'
+           WHERE c.organization_id = $1
          ) chats
          GROUP BY 1
        )
        SELECT contacts.phone, name, email, address, address1, city, contact_type, client_type,
               shopify_id, total_orders, last_order_at, opt_out,
-              to_char(LEAST(contacts.created_at, first_chats.first_chat_at)
-                AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago', 'YYYY-MM-DD') AS first_contact_date,
+              to_char(first_inbound.first_message_at
+                AT TIME ZONE 'UTC' AT TIME ZONE 'America/Santiago', 'YYYY-MM-DD') AS first_inbound_date,
               EXISTS (
                 SELECT 1 FROM scheduled_orders so
                 WHERE so.organization_id = contacts.organization_id
@@ -438,7 +439,7 @@ router.get('/broadcast', requireContactsAccess, async (req, res) => {
               ) AS has_pending_scheduled,
               CASE WHEN shopify_id IS NOT NULL THEN 'shopify' ELSE 'whatsapp' END AS source
        FROM contacts
-       LEFT JOIN first_chats ON first_chats.phone = regexp_replace(
+       LEFT JOIN first_inbound ON first_inbound.phone = regexp_replace(
          regexp_replace(contacts.phone, '[^0-9]', '', 'g'), '^9([0-9]{8})$', '569\\1')
        WHERE organization_id = $1 AND contacts.phone IS NOT NULL AND contacts.phone <> ''
        ORDER BY total_orders DESC NULLS LAST, last_order_at DESC NULLS LAST`,
@@ -459,8 +460,8 @@ router.get('/broadcast', requireContactsAccess, async (req, res) => {
       const current = seen.get(key);
       if (!current) {
         seen.set(key, { ...row, phone: key });
-      } else if (row.first_contact_date && (!current.first_contact_date || row.first_contact_date < current.first_contact_date)) {
-        current.first_contact_date = row.first_contact_date;
+      } else if (row.first_inbound_date && (!current.first_inbound_date || row.first_inbound_date < current.first_inbound_date)) {
+        current.first_inbound_date = row.first_inbound_date;
       }
     }
     const rawContacts = [...seen.values()];
@@ -616,7 +617,6 @@ router.post('/dedup-phones', requireAdminAccess, async (req, res) => {
              city         = COALESCE(contacts.city,     (SELECT city     FROM contacts WHERE id = $2)),
              contact_type = CASE WHEN EXISTS (SELECT 1 FROM contacts WHERE id = $2 AND contact_type = 'customer')
                                  THEN 'customer' ELSE contacts.contact_type END,
-             created_at   = LEAST(contacts.created_at, (SELECT created_at FROM contacts WHERE id = $2)),
              updated_at   = NOW()
            WHERE id = $1`,
           [keepId, deleteId]
@@ -664,7 +664,6 @@ router.post('/dedup-phones', requireAdminAccess, async (req, res) => {
              city         = COALESCE(contacts.city,     (SELECT city FROM contacts WHERE id = $2)),
              contact_type = CASE WHEN EXISTS (SELECT 1 FROM contacts WHERE id = $2 AND contact_type = 'customer')
                                  THEN 'customer' ELSE contacts.contact_type END,
-             created_at   = LEAST(contacts.created_at, (SELECT created_at FROM contacts WHERE id = $2)),
              updated_at   = NOW()
            WHERE id = $1`,
           [keepId, deleteId]
