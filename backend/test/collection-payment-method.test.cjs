@@ -83,6 +83,24 @@ test('corregir el medio de pago actualiza Cobranza y la rendición en la misma t
     return res.statusCode;
   }
 
+  await db.exec(`UPDATE orders SET payment_method='otro', payment_cash_amount=0, payment_transfer_amount=0,
+    status='entregado', payment_marked_at=NULL WHERE id=1206`);
+  assert.equal(await edit(1206, 'transferencia', null, null, true), 200);
+  assert.equal((await orderFor(1206)).status, 'entregado');
+  assert.equal((await routeFor(20)).stop_payments.bot_1206, 'transferencia');
+  assert.equal(await edit(1206, 'otro', null, null, true), 200);
+  assert.equal((await orderFor(1206)).payment_marked_at, null);
+  assert.equal((await routeFor(20)).stop_payments.bot_1206, 'otro');
+  assert.equal(await edit(1206, 'efectivo'), 200);
+  assert.equal(await edit(1206, 'otro', null, '2026-12-22'), 200);
+  const other = await orderFor(1206);
+  assert.equal(other.status, 'paid');
+  assert.equal(Number(other.payment_cash_amount), 0);
+  assert.equal(Number(other.payment_transfer_amount), 0);
+  assert.equal(other.payment_marked_at.toISOString().slice(0, 10), '2026-12-22');
+  assert.deepEqual((await routeFor(20)).stop_payment_amounts.bot_1206, { cash: 0, transfer: 0 });
+  assert.equal(await edit(1206, 'efectivo'), 200);
+
   const before = await orderFor(1206);
   assert.equal(await edit(1206, 'transferencia'), 200);
   const pending = await orderFor(1206);

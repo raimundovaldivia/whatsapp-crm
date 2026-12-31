@@ -1722,7 +1722,7 @@ router.patch('/history-payment-method', async (req, res) => {
   const bot = source === 'bot';
   const validId = bot ? /^[1-9]\d*$/.test(key) && Number(key) <= 2147483647
     : /^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(key);
-  if ((!bot && source !== 'shopify') || !validId || !['efectivo', 'transferencia'].includes(paymentMethod)
+  if ((!bot && source !== 'shopify') || !validId || !['efectivo', 'transferencia', 'otro'].includes(paymentMethod)
       || typeof paymentVersion !== 'string' || !paymentVersion || paymentVersion.length > 80 || typeof keepPending !== 'boolean') {
     return res.status(400).json({ error: 'Indica un pedido y un medio de pago válidos.' });
   }
@@ -1796,7 +1796,8 @@ router.patch('/history-payment-method', async (req, res) => {
     const previousStatus = REVERSIBLE_ORDER_STATUSES.includes(order.payment_previous_status)
       ? order.payment_previous_status : 'nuevo';
     const unpaidStatus = bot ? (delivered ? 'entregado' : wasPaid ? previousStatus : displayedBotStatus(order)) : 'pending';
-    const nextStatus = cash > 0 ? 'paid' : unpaidStatus;
+    const retainOtherPayment = paymentMethod === 'otro' && wasPaid;
+    const nextStatus = cash > 0 || retainOtherPayment ? 'paid' : unpaidStatus;
 
     if (dateOnly) {
       await client.query(`UPDATE ${table} SET payment_marked_at=$3::date + TIME '12:00',
@@ -1807,12 +1808,17 @@ router.patch('/history-payment-method', async (req, res) => {
       await client.query(`UPDATE ${table} SET payment_method=$3, payment_cash_amount=$4, payment_transfer_amount=$5,
         ${statusColumn}=$6, payment_record_source=$9,
         dispatch_details=dispatch_details - 'cashReceivedBy' - 'cashPaymentAt',
-        payment_marked_at=CASE WHEN $4::numeric > 0 THEN
-          COALESCE($8::date + TIME '12:00', delivered_at, payment_marked_at, NOW()) END,
-        payment_marked_by=CASE WHEN $4::numeric > 0 THEN $7::int END, payment_previous_status=NULL, updated_at=NOW()
+        payment_marked_at=CASE WHEN $10::boolean THEN
+          COALESCE($8::date + TIME '12:00', payment_marked_at, delivered_at, NOW())
+          WHEN $4::numeric > 0 THEN COALESCE($8::date + TIME '12:00', delivered_at, payment_marked_at, NOW()) END,
+        payment_marked_by=CASE WHEN $10::boolean THEN COALESCE(payment_marked_by, $7::int)
+          WHEN $4::numeric > 0 THEN $7::int END,
+        payment_previous_status=CASE WHEN $10::boolean THEN COALESCE(payment_previous_status, $11::text) END,
+        updated_at=NOW()
         WHERE ${idColumn}=$2 AND organization_id=$1`,
         [req.orgId, key, paymentMethod, cash, transfer, nextStatus, req.userId, paidOn,
-          cashPending ? 'collection_cash_reset' : order.warehouse_sale ? 'warehouse' : 'collection_payment_edit']
+          cashPending ? 'collection_cash_reset' : order.warehouse_sale ? 'warehouse' : 'collection_payment_edit',
+          retainOtherPayment, unpaidStatus]
       );
     }
     if (routeIds.length && (!dateOnly || cash > 0)) {
