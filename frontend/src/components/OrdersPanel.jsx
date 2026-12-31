@@ -582,15 +582,21 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
   }
   if (searchQuery.trim()) {
     const q = searchQuery.trim().toLowerCase();
-    const qDigits = q.replace(/\D/g, '');
-    filtered = filtered.filter(o =>
-      (o.customerName || '').toLowerCase().includes(q) ||
-      (o.raw.warehouse_payment_receiver_name || '').toLowerCase().includes(q) ||
-      (o.raw.warehouse_sale && !o.raw.customer_name?.trim() && 'cliente sin identificar'.includes(q)) ||
-      (qDigits && (o.phone || '').replace(/\D/g, '').includes(qDigits)) ||
-      String(o.rawId || '').toLowerCase().includes(q) ||
-      (o.shopifyName || '').toLowerCase().includes(q)
-    );
+    const crmReference = /^#?\s*dr\s*-?\s*(\d+)$/.exec(q);
+    if (crmReference) {
+      const label = crmOrderLabel(crmReference[1]);
+      filtered = filtered.filter(order => order.orderName === label);
+    } else {
+      const qDigits = q.replace(/\D/g, '');
+      filtered = filtered.filter(o =>
+        (o.customerName || '').toLowerCase().includes(q) ||
+        (o.raw.warehouse_payment_receiver_name || '').toLowerCase().includes(q) ||
+        (o.raw.warehouse_sale && !o.raw.customer_name?.trim() && 'cliente sin identificar'.includes(q)) ||
+        (qDigits && (o.phone || '').replace(/\D/g, '').includes(qDigits)) ||
+        String(o.rawId || '').toLowerCase().includes(q) ||
+        (o.shopifyName || '').toLowerCase().includes(q)
+      );
+    }
   }
 
   const totalPages  = Math.ceil(filtered.length / PAGE_SIZE);
