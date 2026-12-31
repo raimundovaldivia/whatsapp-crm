@@ -2112,6 +2112,7 @@ function BotOrderCard({ order, onDispatch, onStatusChange, onUnmarkPaid, onResen
                 </div>
               )}
               {deliveryZone}
+              <OrderDispatchDates order={order} />
             </section>
             <ExistingOrderBilling order={order} className="order-card__billing" />
           </div>
@@ -2203,6 +2204,25 @@ function RegisterReturnButton({ onClick }) {
 
 const DISPATCH_PAYMENT_LABELS = { transferencia: 'Transferencia', efectivo: 'Efectivo', mixto: 'Mixto', otro: 'Otro', tarjeta: 'Tarjeta' };
 
+function OrderDispatchDates({ order }) {
+  const scheduledDay = String(order.delivery_date || '').slice(0, 10);
+  const dispatchedDay = order.delivered_at ? orderDay(new Date(order.delivered_at)) : '';
+  const dates = [
+    ['Programado para', scheduledDay],
+    [order.warehouse_sale ? 'Entregado en bodega el' : 'Despachado el', dispatchedDay],
+  ].filter(([, day]) => /^\d{4}-\d{2}-\d{2}$/.test(day));
+
+  if (!dates.length) return null;
+
+  return (
+    <div className="order-card__meta" style={{ marginTop: 6, lineHeight: 1.6 }}>
+      {dates.map(([label, day]) => (
+        <div key={label}>{label} <time dateTime={day}>{day.split('-').reverse().join('/')}</time></div>
+      ))}
+    </div>
+  );
+}
+
 function DispatchAction({ source, id, order, onDispatch }) {
   const { colors } = useTheme();
   const [choosing, setChoosing] = useState(false);
@@ -2230,7 +2250,7 @@ function DispatchAction({ source, id, order, onDispatch }) {
         {status === 'payment_received' ? 'Transferencia por verificar' : 'Transferencia pendiente'}
       </span>}
       {details?.dispatchedBy && <span style={{ color: colors.textSecondary }}>
-        {new Date(order.delivered_at).toLocaleDateString('es-CL', { timeZone: 'America/Santiago' })} · Despachó {details.dispatchedBy.name}
+        Despachó {details.dispatchedBy.name}
       </span>}
       {receiver && <span style={{ color: colors.textSecondary }}>
         {new Date(order.payment_marked_at).toLocaleDateString('es-CL', { timeZone: 'America/Santiago' })} · Recibió {receiver.name}
@@ -2527,6 +2547,7 @@ function ShopifyOrderCard({ order, selected, onToggleSelect, onAddressUpdated, o
               )}
 
               {deliveryZone}
+              <OrderDispatchDates order={order.raw} />
               <div style={{ color: colors.tealSoft }}>🛍️ Canal: Shopify</div>
               {!order.raw.delivered_at && !['cancelled', 'entregado', 'en_camino', 'asignado_ruta'].includes(order.crmStatus) && order.fulfillmentStatus !== 'FULFILLED' && !order.raw?.cancelled_at && (
                 <DeliverySchedule source="shopify" id={order.rawId} currentDate={order.raw?.delivery_date} onSaved={onAddressUpdated} />
