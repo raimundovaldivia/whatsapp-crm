@@ -4298,7 +4298,7 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
     if (!route || !jsonList(route.orders).some(stop => orderKey(stop) === stopKey)) {
       throw Object.assign(new Error('Parada no encontrada o no asignada a ti.'), { status: 404 });
     }
-    if (!['in_progress', 'completed'].includes(route.status) || !['entregado', 'partial'].includes(route.stop_statuses?.[stopKey])) {
+    if (route.status === 'draft' || !['entregado', 'partial'].includes(route.stop_statuses?.[stopKey])) {
       throw Object.assign(new Error('El pago se puede corregir después de registrar la entrega.'), { status: 409 });
     }
     const bot = source === 'bot';
