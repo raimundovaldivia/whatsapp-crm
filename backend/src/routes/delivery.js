@@ -4146,12 +4146,15 @@ async function applyStopUpdate(req, res, id, stopKey) {
               if (charges.length) {
                 const phone = db.normalizePhone(operationalStop.phone);
                 receiptUnderReview = charges.some(charge => ['pending', 'pre_verified'].includes(charge.proof_status))
-                  || (Boolean(phone) && (await collection.getCustomerReviewableProofs(req.orgId, undefined, undefined, charges)).has(phone));
+                  || (Boolean(phone) && (await collection.getCustomerReviewableProofs(
+                    req.orgId, undefined, undefined, charges, { forDelivery: true },
+                  )).has(phone));
                 if (!receiptUnderReview) transferBalance = charges.reduce((sum, charge) => sum + charge.total_price, 0);
               }
             }
             return orderNotices.send(req.orgId, operationalStop, {
               kind: status, queueRef, paymentMethod: noticePaymentMethod, transferBalance, prepaid, receiptUnderReview,
+              orderCount: outcomes.length,
               fields: partial ? { FECHA: deliverDate.split('-').reverse().join('-') } : {},
             });
           },
