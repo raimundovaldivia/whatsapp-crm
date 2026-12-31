@@ -18,18 +18,21 @@ function installedVersion() {
 }
 
 function describe() {
-  if (!Updates.isEnabled) return { line: 'OTA: no disponible en este APK (hay que compilar uno nuevo)', ok: false };
-  const short = Updates.updateId ? String(Updates.updateId).slice(0, 8) : null;
-  const when  = Updates.createdAt ? new Date(Updates.createdAt).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : null;
-  if (Updates.isEmbeddedLaunch || !short) {
-    return { line: `OTA activo · canal ${Updates.channel || '—'} · corriendo la versión del APK (sin update aplicado)`, ok: true };
-  }
-  return { line: `OTA activo · canal ${Updates.channel || '—'} · update ${short}${when ? ` (${when})` : ''}`, ok: true };
+  const channel = Updates.channel || 'sin canal';
+  const id = Updates.updateId?.slice(0, 8);
+  const published = Updates.createdAt?.toLocaleString('es-CL', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+    timeZone: 'America/Santiago',
+  });
+  const revision = Updates.isEnabled && !Updates.isEmbeddedLaunch && id
+    ? `Revisión ${id}${published ? ` · ${published}` : ''}`
+    : 'Versión original de la instalación';
+  return { channel, revision };
 }
 
 export default function UpdateStatus({ style }) {
   const [busy, setBusy] = useState(false);
-  const info = describe();
+  const { channel, revision } = describe();
 
   async function check() {
     if (!Updates.isEnabled) {
@@ -41,8 +44,8 @@ export default function UpdateStatus({ style }) {
       const r = await Updates.checkForUpdateAsync();
       if (!r.isAvailable) {
         Alert.alert(
-          'Sin actualizaciones compatibles',
-          `Tienes instalada la versión ${installedVersion()}. No hay una actualización OTA compatible. Las versiones que agregan funciones nativas deben instalarse desde Google Play.`,
+          'Sin actualizaciones disponibles en este canal',
+          `Canal: ${channel}.\n${revision}.\n\nLa app busca actualizaciones solo en este canal.`,
         );
         return;
       }
@@ -59,8 +62,8 @@ export default function UpdateStatus({ style }) {
 
   return (
     <View style={[s.wrap, style]}>
-      <Text style={s.version}>Versión instalada {installedVersion()}</Text>
-      <Text style={[s.line, !info.ok && s.warn]} numberOfLines={2}>{info.line}</Text>
+      <Text style={s.version}>{revision}</Text>
+      <Text style={s.line}>Versión de la app {installedVersion()} · Canal {channel}</Text>
       <TouchableOpacity onPress={check} disabled={busy} style={s.btn} activeOpacity={0.7}>
         {busy ? <ActivityIndicator size="small" color={C.green} /> : <Text style={s.btnText}>Buscar actualización</Text>}
       </TouchableOpacity>
@@ -72,7 +75,6 @@ const s = StyleSheet.create({
   wrap:    { alignItems: 'center', marginTop: 22, gap: 6, paddingHorizontal: 14, paddingVertical: 14, borderRadius: R.md, backgroundColor: C.bgSoft, borderWidth: 1, borderColor: C.borderSoft },
   version: { color: C.text, fontSize: 13, fontWeight: '700' },
   line:    { color: C.dim, fontSize: 12, lineHeight: 17, textAlign: 'center' },
-  warn:    { color: '#fb923c' },
   btn:     { marginTop: 8, paddingHorizontal: 16, paddingVertical: 9, borderRadius: R.sm, borderWidth: 1, borderColor: C.border, backgroundColor: C.cardHigh },
   btnText: { color: C.text, fontSize: 13, fontWeight: '700' },
 });
