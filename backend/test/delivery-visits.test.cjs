@@ -106,7 +106,7 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
     await query(`INSERT INTO delivery_routes(id, organization_id, status, driver_user_id, orders)
       VALUES (1, 1, 'in_progress', 12, $1::jsonb)`, [JSON.stringify([order(1), order(2), order(3)])]);
     const router = load('src/routes/delivery.js', {
-      '../db/database': { getPool: () => new Pool() },
+      '../db/database': { getPool: () => new Pool(), normalizePhone: value => String(value || '').replace(/\D/g, '') },
       '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
       './order-returns': noop,
       './delivery-cash-collections': noop,
@@ -124,6 +124,7 @@ test('confirmar una visita actualiza todos los pedidos en una transacción y rec
         getChargeSettings: async () => ({ autoSendOnTransfer: true }),
         getOrderForCharge: async () => ({ source: 'bot', id: 2 }),
         sendChargeRequest: async () => { automaticCharges++; return { ok: true }; },
+        getCustomerReviewableProofs: async () => new Map(),
         getPendingCharges: async orgId => {
           assert.equal(orgId, 1);
           const { rows } = await engine.query("SELECT id FROM orders WHERE status = 'entregado' AND payment_method = 'transferencia'");
