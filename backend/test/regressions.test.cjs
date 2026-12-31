@@ -60,7 +60,8 @@ test('al confirmar una entrega se avisa una vez, después de guardar, incluso si
     await f.query("UPDATE orders SET customer_phone='56911112222', payment_method='transferencia' WHERE id=1");
     const notices = [];
     const router = load('src/routes/delivery.js', {
-      '../db/database': f.db, '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
+      '../db/database': { ...f.db, normalizePhone: value => String(value || '').replace(/\D/g, '') },
+      '../middleware/auth': { requireAuth: noop, requireRole: () => noop },
       '../services/order-notices': { enabled: async () => true, send: async (_org, stop, notice) => {
         const { rows: [order] } = await f.query('SELECT delivered_at FROM orders WHERE id=1');
         assert.ok(order.delivered_at);
