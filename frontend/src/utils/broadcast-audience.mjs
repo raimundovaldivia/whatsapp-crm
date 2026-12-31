@@ -1,8 +1,10 @@
 import { matchesAudienceSegment } from './audience-segments.mjs';
 
-export function matchesLeadSince(contact, since) {
-  if (!since) return true;
-  return Boolean(contact?.first_inbound_date && contact.first_inbound_date >= since && matchesAudienceSegment(contact, 'lead'));
+export function matchesLeadDateRange(contact, since, until) {
+  if (!since && !until) return true;
+  const firstDate = contact?.first_inbound_date;
+  return Boolean(firstDate && (!since || firstDate >= since) && (!until || firstDate <= until)
+    && matchesAudienceSegment(contact, 'lead'));
 }
 
 function chileBusinessDate(value) {
