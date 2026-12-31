@@ -1,28 +1,28 @@
 const { addressDetails, shippingObject, shopifyAddress, orderDeliveryFee, withOrderDeliveryFee, legacyDriverResponse, readLegacyDriverAddress } = require('../utils/address-details');
 const { saveMissingCustomerLocation } = require('../services/customer-delivery-location');
 /**
- * delivery.js - API de repartos
+ * delivery.js — API de repartos
  *
  * ADMIN (desde el panel web):
- *   GET  /api/delivery/orders            Pedidos pendientes de despachar para seleccionar
- *   POST /api/delivery/optimize          Optimiza una lista de pedidos con Google Maps
- *   GET  /api/delivery/routes            Lista de rutas creadas (historial)
- *   POST /api/delivery/routes            Crea y guarda una ruta (con pedidos + ruta optimizada)
- *   POST /api/delivery/routes/:id/reoptimize  Recalcula solo las paradas pendientes de una ruta activa
- *   PATCH /api/delivery/routes/:id       Actualiza ruta (enviar, cancelar, cambiar datos)
- *   DELETE /api/delivery/routes/:id      Elimina ruta en borrador
+ *   GET  /api/delivery/orders           → Pedidos pendientes de despachar para seleccionar
+ *   POST /api/delivery/optimize         → Optimiza una lista de pedidos con Google Maps
+ *   GET  /api/delivery/routes           → Lista de rutas creadas (historial)
+ *   POST /api/delivery/routes           → Crea y guarda una ruta (con pedidos + ruta optimizada)
+ *   POST /api/delivery/routes/:id/reoptimize → Recalcula solo las paradas pendientes de una ruta activa
+ *   PATCH /api/delivery/routes/:id      → Actualiza ruta (enviar, cancelar, cambiar datos)
+ *   DELETE /api/delivery/routes/:id     → Elimina ruta en borrador
  *
- *   GET  /api/delivery/drivers           Usuarios con rol 'repartidor' (selector al asignar)
+ *   GET  /api/delivery/drivers          → Usuarios con rol 'repartidor' (selector al asignar)
  *
- * REPARTIDOR (desde la app mobile - rol 'repartidor', ver middleware/auth.js):
- *   GET  /api/delivery/routes/active     Sus rutas activas (sent o in_progress)
- *   GET  /api/delivery/routes/:id        Detalle de una ruta (refresco de paradas)
- *   PATCH /api/delivery/routes/:id/stops  Marcar parada. Body: { stopKey, status, paymentMethod? }
+ * REPARTIDOR (desde la app mobile — rol 'repartidor', ver middleware/auth.js):
+ *   GET  /api/delivery/routes/active    → Sus rutas activas (sent o in_progress)
+ *   GET  /api/delivery/routes/:id       → Detalle de una ruta (refresco de paradas)
+ *   PATCH /api/delivery/routes/:id/stops → Marcar parada. Body: { stopKey, status, paymentMethod? }
  *        paymentMethod ('efectivo'|'transferencia'|'otro') se guarda en el pedido
  *        al entregar y alimenta el tab "Por cobrar".
  *
- * Asignaci�n: una ruta tiene driver_user_id (usuario repartidor). El chofer ve
- * las rutas asignadas a �l y las que quedaron sin asignar.
+ * Asignación: una ruta tiene driver_user_id (usuario repartidor). El chofer ve
+ * las rutas asignadas a él y las que quedaron sin asignar.
  */
 
 const express = require('express');
@@ -52,9 +52,9 @@ const { requireAuth, requireRole } = require('../middleware/auth');
 
 const { importedShopifyClosed } = require('../services/shopify-dispatch-state');
 
-// La bandeja de reparto no es un espejo del historial de Shopify. Las �rdenes
-// importadas requieren una decisi�n log�stica local; los pedidos creados por
-// el bot s� entran mientras est�n activos, porque representan la cola operativa
+// La bandeja de reparto no es un espejo del historial de Shopify. Las órdenes
+// importadas requieren una decisión logística local; los pedidos creados por
+// el bot sí entran mientras estén activos, porque representan la cola operativa
 // real. Los reintentos permanecen visibles hasta completar la entrega.
 const chileTodaySql = `(CURRENT_TIMESTAMP AT TIME ZONE 'America/Santiago')::date`;
 const shopifyDispatchReady = `(
@@ -105,8 +105,8 @@ function notifyAssignedDriver(orgId, route, message = null) {
     const retryCount = orders.filter(isRetryDelivery).length;
     const outsideCount = orders.filter(order => order?.coverage?.status === 'outside').length;
     const pending = push.pushUser(orgId, route.driver_user_id, {
-      title: '?? Nueva ruta asignada',
-      body: message || `${route.name || 'Tienes una nueva ruta'} � ${orders.length} paradas${retryCount ? ` � ?? ${retryCount} reintento${retryCount === 1 ? '' : 's'} prioritario${retryCount === 1 ? '' : 's'}` : ''}${outsideCount ? ` � ?? ${outsideCount} direcci�n${outsideCount === 1 ? '' : 'es'} fuera de cobertura por revisar` : ''}`,
+      title: '🚚 Nueva ruta asignada',
+      body: message || `${route.name || 'Tienes una nueva ruta'} · ${orders.length} paradas${retryCount ? ` · ⚠️ ${retryCount} reintento${retryCount === 1 ? '' : 's'} prioritario${retryCount === 1 ? '' : 's'}` : ''}${outsideCount ? ` · 📍 ${outsideCount} dirección${outsideCount === 1 ? '' : 'es'} fuera de cobertura por revisar` : ''}`,
       data: { kind: 'delivery_route', routeId: String(route.id), routeName: route.name || 'Ruta' },
     });
     pending?.catch?.(() => {});
@@ -252,7 +252,7 @@ async function notifyConsolidatedRouteCustomers(orgId, route) {
   };
 }
 
-// Las rutas antiguas tambi�n recuperan de la orden sus productos y el pago vigente.
+// Las rutas antiguas también recuperan de la orden sus productos y el pago vigente.
 function markRouteLoadItems(items) {
   return items.map(item => {
     const name = String(item?.raw_name || item?.name || item?.title || item?.product_name || '')
@@ -394,7 +394,7 @@ async function markOrdersEnRoute(client, orgId, orders) {
 /**
  * Reserva pedidos al enviar una ruta. El estado intermedio evita que vuelvan
  * a aparecer en el selector mientras el chofer consolida la carga.
- * Si otra solicitud alcanz� a reservar uno, se aborta para evitar duplicados.
+ * Si otra solicitud alcanzó a reservar uno, se aborta para evitar duplicados.
  */
 async function reserveOrdersForRoute(client, orgId, orders, routeId = null, driverUserId = null) {
   const list = dedupeOrders(Array.isArray(orders) ? orders : JSON.parse(orders || '[]'));
@@ -436,7 +436,7 @@ async function reserveOrdersForRoute(client, orgId, orders, routeId = null, driv
   ]);
   const reserved = (shopifyResult?.rowCount || 0) + (botResult?.rowCount || 0) + (returnResult?.rowCount || 0);
   if (reserved !== shopifyIds.length + botIds.length + returnIds.length) {
-    throw Object.assign(new Error('Uno o m�s pedidos o devoluciones ya est�n asignados a otra ruta. Actualiza la lista e intenta nuevamente.'), { status: 409 });
+    throw Object.assign(new Error('Uno o más pedidos o devoluciones ya están asignados a otra ruta. Actualiza la lista e intenta nuevamente.'), { status: 409 });
   }
 }
 
@@ -475,10 +475,10 @@ async function releaseOrdersFromRoute(client, orgId, orders) {
   return results.reduce((total, result) => total + (result?.rowCount || 0), 0);
 }
 
-// ��� Geocodificaci�n (direcci�n  lat/lng) �����������������������������������
+// ─── Geocodificación (dirección → lat/lng) ───────────────────────────────────
 // Convierte direcciones en coordenadas para pintar el mapa. Usa la misma
-// GOOGLE_MAPS_API_KEY que la optimizaci�n (Geocoding API) y cachea el resultado
-// en geocode_cache para no pagar la misma direcci�n dos veces.
+// GOOGLE_MAPS_API_KEY que la optimización (Geocoding API) y cachea el resultado
+// en geocode_cache para no pagar la misma dirección dos veces.
 
 const deliveryGeocoding = require('../services/delivery-geocoding');
 const { addressKey } = deliveryGeocoding;
@@ -499,7 +499,7 @@ async function geocodeMany(orgId, addresses, retryNegative = false) {
   });
 }
 
-/** Agrega lat/lng a cada pedido seg�n su fullAddress. Muta y devuelve la lista. */
+/** Agrega lat/lng a cada pedido según su fullAddress. Muta y devuelve la lista. */
 async function attachCoords(orgId, orders) {
   const automatic = orders.filter(order => !order.manualLocation);
   const geo = await geocodeMany(orgId, automatic.map(o => o.fullAddress));
@@ -541,7 +541,7 @@ async function attachCoverage(orgId, orders, warehouse = null) {
   return config;
 }
 
-// ��� Helpers ����������������������������������������������������������������
+// ─── Helpers ────────────────────────────────────────────────────────────────
 
 // pg entrega DATE como Date (medianoche local del servidor); devolver YYYY-MM-DD sin corrimientos
 function dateOnly(v) {
@@ -555,7 +555,7 @@ function orderKey(order) {
   return `${order.source}_${String(order.id)}`;
 }
 
-/** Conserva una sola aparici�n de cada pedido, respetando el primer orden. */
+/** Conserva una sola aparición de cada pedido, respetando el primer orden. */
 function dedupeOrders(orders) {
   const seen = new Set();
   return (Array.isArray(orders) ? orders : []).filter(order => {
@@ -582,7 +582,7 @@ function retryReason(order) {
   if (order?.deliveryNote || order?.delivery_note) return order.deliveryNote || order.delivery_note;
   const status = String(order?.lastAttemptStatus ?? order?.last_attempt_status ?? '').toLowerCase();
   if (status === 'reprogramado') return 'Entrega reprogramada por el cliente';
-  if (status === 'sin_resolver') return 'La ruta anterior termin� sin registrar la entrega';
+  if (status === 'sin_resolver') return 'La ruta anterior terminó sin registrar la entrega';
   if (status === 'no_entregado') return 'No se pudo completar la entrega anterior';
   return 'Pedido pendiente de una ruta anterior';
 }
@@ -595,13 +595,13 @@ function decorateDeliveryPriority(order) {
     dispatchCount: attempts,
     isRetry: retry,
     deliveryPriority: retry ? 'retry' : 'normal',
-    priorityLabel: retry ? 'PRIORIDAD � REINTENTO DE ENTREGA' : null,
+    priorityLabel: retry ? 'PRIORIDAD · REINTENTO DE ENTREGA' : null,
     priorityReason: retry ? retryReason(order) : null,
     previousAttempts: retry ? attempts : 0,
   };
 }
 
-/** Partici�n estable: conserva el orden relativo, pero pone reintentos primero. */
+/** Partición estable: conserva el orden relativo, pero pone reintentos primero. */
 function prioritizeOrders(orders) {
   const decorated = dedupeOrders(orders).map(decorateDeliveryPriority);
   return [
@@ -633,7 +633,7 @@ function normalizeShopifyOrder(row) {
 function normalizeBotOrder(row, normalizeItem = normalizeDeliveryItem) {
   const addr = shippingObject(row.shipping_address);
   // Fallback 1: contacts table (local DB)
-  // Fallback 2: shopify_orders shipping address (m�s completo)
+  // Fallback 2: shopify_orders shipping address (más completo)
   const shopifyAddr = jsonObject(row.shopify_shipping);
 
   const street = addr.address || addr.address1
@@ -690,18 +690,18 @@ function normalizeReturnTask(row) {
     loadItem: true,
   });
   if (row.money_direction !== 'none' && Number(row.money_amount) > 0) routeItems.push({
-    name: `${row.money_direction === 'refund' ? 'Devolver' : 'Cobrar'} $${Number(row.money_amount).toLocaleString('es-CL')} � ${row.money_method}`,
-    title: `${row.money_direction === 'refund' ? 'Devolver' : 'Cobrar'} $${Number(row.money_amount).toLocaleString('es-CL')} � ${row.money_method}`,
+    name: `${row.money_direction === 'refund' ? 'Devolver' : 'Cobrar'} $${Number(row.money_amount).toLocaleString('es-CL')} · ${row.money_method}`,
+    title: `${row.money_direction === 'refund' ? 'Devolver' : 'Cobrar'} $${Number(row.money_amount).toLocaleString('es-CL')} · ${row.money_method}`,
     quantity: 1,
     price: 0,
     loadItem: false,
   });
-  const kindLabel = row.kind === 'exchange' ? 'CAMBIO' : row.kind === 'issue' ? 'PROBLEMA' : 'DEVOLUCI�N';
+  const kindLabel = row.kind === 'exchange' ? 'CAMBIO' : row.kind === 'issue' ? 'PROBLEMA' : 'DEVOLUCIÓN';
   return {
     id: String(row.id), source: 'return', isReturn: true,
     ...manualLocationFields(row.manual_delivery_point),
-    orderName: `? ${kindLabel} #${row.id} � Pedido ${row.order_source === 'bot' ? crmOrderLabel(row.order_id) : row.order_id}`,
-    customerName: `? ${kindLabel} � ${customer.name || 'Cliente'}`,
+    orderName: `↩ ${kindLabel} #${row.id} · Pedido ${row.order_source === 'bot' ? crmOrderLabel(row.order_id) : row.order_id}`,
+    customerName: `↩ ${kindLabel} · ${customer.name || 'Cliente'}`,
     phone: customer.phone || '', address: street, city, address2, addressDescription, fullAddress,
     items: routeItems, totalPrice: 0, status: row.status,
     deliveryDate: dateOnly(row.scheduled_date), deliveryNote: row.reason || null,
@@ -717,7 +717,7 @@ function normalizeReturnTask(row) {
   };
 }
 
-// ��� ADMIN: Pedidos pendientes para seleccionar ������������������������������
+// ─── ADMIN: Pedidos pendientes para seleccionar ──────────────────────────────
 
 async function pendingDeliveryOrders(pool, orgId, customers = null) {
   const [shopifyRes, botRes, returnRes, catalogRes] = await Promise.all([
@@ -742,7 +742,7 @@ async function pendingDeliveryOrders(pool, orgId, customers = null) {
         AND ($2::text[] IS NULL OR RIGHT(REGEXP_REPLACE(COALESCE(customer_phone, ''), '[^0-9]', '', 'g'), 9) = ANY($2))
         AND (crm_status IS NULL OR crm_status NOT IN ('asignado_ruta', 'en_camino', 'entregado', 'cancelled'))
         AND (delivery_date IS NULL OR delivery_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'America/Santiago')::date)
-        AND delivered_at IS NULL   -- ya se reparti�: no vuelve a la lista
+        AND delivered_at IS NULL   -- ya se repartió: no vuelve a la lista
         AND NOT ${importedShopifyClosed}
         AND ${shopifyDispatchReady}
       ORDER BY synced_at ASC
@@ -803,7 +803,7 @@ async function pendingDeliveryOrders(pool, orgId, customers = null) {
           OR o.delivery_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'America/Santiago')::date
           OR o.status = 'no_entregado'
         )
-        AND o.delivered_at IS NULL   -- ya se reparti� (aunque quede en 'paid'): no vuelve a la lista
+        AND o.delivered_at IS NULL   -- ya se repartió (aunque quede en 'paid'): no vuelve a la lista
         AND ${botDispatchReady}
       ORDER BY o.created_at ASC
     `, [orgId, customers]),
@@ -882,7 +882,7 @@ async function rejectOtherDeliveryVisits(client, orgId, orders, routeId = null) 
     const route = conflict.name || 'la ruta ' + conflict.id;
     const message = conflict.status === 'pending'
       ? `${customer} ya tiene una parada pendiente en ${route}. Agrega los pedidos a esa ruta.`
-      : `${customer} ya recibi� un despacho hoy en ${route}. Programa el siguiente pedido para otro d�a.`;
+      : `${customer} ya recibió un despacho hoy en ${route}. Programa el siguiente pedido para otro día.`;
     throw Object.assign(new Error(message), { status: 409 });
   }
 }
@@ -892,13 +892,13 @@ router.get('/orders', requireRole('owner', 'admin', 'supervisor', 'coordinador')
   try {
     const { orders, shopifyOrders, botOrders, returnTasks, botRes } = await pendingDeliveryOrders(pool, req.orgId);
 
-    // Las ubicaciones manuales ya est�n cargadas. Buscar solo las autom�ticas.
+    // Las ubicaciones manuales ya están cargadas. Buscar solo las automáticas.
     await attachCoords(req.orgId, orders).catch(err =>
-      console.warn('[Delivery/orders] geocode fall�:', err.message));
+      console.warn('[Delivery/orders] geocode falló:', err.message));
     await attachCoverage(req.orgId, orders).catch(err =>
-      console.warn('[Delivery/orders] cobertura fall�:', err.message));
+      console.warn('[Delivery/orders] cobertura falló:', err.message));
 
-    // Debug temporal: qu� encontr� para los pedidos bot sin direcci�n
+    // Debug temporal: qué encontró para los pedidos bot sin dirección
     const botDebug = botRes.rows.map(r => ({
       id: r.id, phone: r.phone, hasShipping: !!r.shipping_address,
       contactAddr: r.contact_address, contactCity: r.contact_city,
@@ -917,12 +917,12 @@ router.get('/orders', requireRole('owner', 'admin', 'supervisor', 'coordinador')
   }
 });
 
-// ��� Multi-veh�culo: agrupar paradas por cercan�a (k-means balanceado) ��������
+// ─── Multi-vehículo: agrupar paradas por cercanía (k-means balanceado) ────────
 //
-// Divide las paradas en `k` grupos geogr�ficos para repartir entre k veh�culos.
-// k-means cl�sico sobre lat/lng, con un paso de balanceo para que ning�n
-// veh�culo quede muy cargado y otro casi vac�o. Determinista (misma entrada 
-// mismo resultado) para que "Optimizar" no d� grupos distintos cada vez.
+// Divide las paradas en `k` grupos geográficos para repartir entre k vehículos.
+// k-means clásico sobre lat/lng, con un paso de balanceo para que ningún
+// vehículo quede muy cargado y otro casi vacío. Determinista (misma entrada →
+// mismo resultado) para que "Optimizar" no dé grupos distintos cada vez.
 
 function kmeansBalanced(points, k) {
   const n = points.length;
@@ -934,8 +934,8 @@ function kmeansBalanced(points, k) {
 
   const dist2 = (a, b) => (a.lat - b.lat) ** 2 + (a.lng - b.lng) ** 2;
 
-  // Inicializaci�n determinista tipo k-means++ (semilla fija: el punto m�s al
-  // noroeste), eligiendo luego los m�s lejanos entre s�.
+  // Inicialización determinista tipo k-means++ (semilla fija: el punto más al
+  // noroeste), eligiendo luego los más lejanos entre sí.
   const seeds = [];
   let first = 0;
   for (let i = 1; i < n; i++) {
@@ -953,7 +953,7 @@ function kmeansBalanced(points, k) {
   }
   let centers = seeds.map(i => ({ lat: points[i].lat, lng: points[i].lng }));
 
-  // Cada centro recibe una capacidad exacta. Esto evita grupos vac�os cuando
+  // Cada centro recibe una capacidad exacta. Esto evita grupos vacíos cuando
   // varias direcciones tienen las mismas coordenadas y garantiza que cada
   // punto quede asignado exactamente una vez.
   const targetSizes = Array.from({ length: k }, (_, index) =>
@@ -999,7 +999,7 @@ async function fetchDirections(stops, warehouse, apiKey, optimize) {
     },
     timeout: 12000,
   });
-  if (data.status !== 'OK') throw new Error(`Google Maps: ${data.status} - ${data.error_message || ''}`);
+  if (data.status !== 'OK') throw new Error(`Google Maps: ${data.status} — ${data.error_message || ''}`);
   return data.routes[0];
 }
 
@@ -1054,8 +1054,8 @@ async function optimizeOneRoute(stops, warehouse, apiKey) {
 }
 
 async function optimizeVisitDirections(stops, warehouse, apiKey) {
-  // Directions omite los waypoints vac�os. Sus �ndices se deben leer sobre
-  // exactamente la misma lista que recibi�, nunca sobre el manifiesto completo.
+  // Directions omite los waypoints vacíos. Sus índices se deben leer sobre
+  // exactamente la misma lista que recibió, nunca sobre el manifiesto completo.
   const destinations = stops.filter(stop => routeDestination(stop)?.trim());
   const candidates = destinations.slice(0, 25);
   if (!candidates.length) throw new Error('La ruta no tiene ubicaciones para calcular el recorrido');
@@ -1064,7 +1064,7 @@ async function optimizeVisitDirections(stops, warehouse, apiKey) {
   const googleOrder = first.waypoint_order?.length ? first.waypoint_order : candidates.map((_, index) => index);
   const googleOptimized = googleOrder.map(index => candidates[index]);
   if (googleOptimized.some(stop => !stop) || new Set(googleOrder).size !== googleOrder.length) {
-    throw new Error('Google Maps devolvi� un orden de paradas inv�lido');
+    throw new Error('Google Maps devolvió un orden de paradas inválido');
   }
   const prioritized = prioritizeOrders(googleOptimized);
   const changed = prioritized.some((stop, index) => orderKey(stop) !== orderKey(googleOptimized[index]));
@@ -1083,10 +1083,10 @@ async function optimizeVisitDirections(stops, warehouse, apiKey) {
   };
 }
 
-// ��� ADMIN: Optimizar ruta(s) con Google Maps ��������������������������������
+// ─── ADMIN: Optimizar ruta(s) con Google Maps ────────────────────────────────
 //
 // Origen y destino = bodega (round trip). Con `vehicles` > 1 divide las paradas
-// entre veh�culos por cercan�a y optimiza cada ruta por separado.
+// entre vehículos por cercanía y optimiza cada ruta por separado.
 // Devuelve `routes: [{ vehicle, stops, totalDistance, totalDuration, mapsUrl }]`.
 
 router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
@@ -1127,10 +1127,10 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
     ? { address: whAddress, lat: whLat, lng: whLng } : null;
   await attachCoords(req.orgId, orders.filter(order => !validGeoPoint(order))).catch(() => {});
   await attachCoverage(req.orgId, orders, warehouse).catch(err =>
-    console.warn('[Delivery/optimize] cobertura fall�:', err.message));
+    console.warn('[Delivery/optimize] cobertura falló:', err.message));
 
   // Sin API key o sin bodega: no se puede optimizar. Devolver orden simple,
-  // dividido en tandas iguales si hay varios veh�culos, para no bloquear el flujo.
+  // dividido en tandas iguales si hay varios vehículos, para no bloquear el flujo.
   if (!apiKey || !warehouse) {
     const per = Math.ceil(orders.length / vehicles);
     const routes = [];
@@ -1146,26 +1146,26 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
       success: true, optimized: false, warehouse, routes, skipped,
       route: routes[0]?.stops || [],   // compat con clientes viejos
       warning: `${skipped.length ? `${skipped.length} pedido${skipped.length === 1 ? '' : 's'} antiguo${skipped.length === 1 ? '' : 's'} o no disponible${skipped.length === 1 ? '' : 's'} se omitieron. ` : ''}${!warehouse
-        ? 'Configura la direcci�n de la bodega en Ajustes para optimizar las rutas.'
+        ? 'Configura la dirección de la bodega en Ajustes para optimizar las rutas.'
         : 'Sin GOOGLE_MAPS_API_KEY - orden sin optimizar.'}`,
     });
   }
 
   try {
-    // Agrupar por cercan�a. Solo se pueden clusterizar los que tienen coords.
+    // Agrupar por cercanía. Solo se pueden clusterizar los que tienen coords.
     const located   = orders.filter(validGeoPoint).map(order => ({ ...order, lat: Number(order.lat), lng: Number(order.lng) }));
     const locatedKeys = new Set(located.map(orderKey));
     const unlocated  = orders.filter(order => !locatedKeys.has(orderKey(order)));
     const wantedGroups = Math.min(vehicles, orders.length);
     const locatedGroupCount = Math.min(wantedGroups, located.length);
-    // kmeansBalanced devuelve �ndices EXCLUSIVAMENTE sobre `located`. Convertir
-    // primero a objetos evita mezclar esos �ndices con posiciones de `orders`.
+    // kmeansBalanced devuelve índices EXCLUSIVAMENTE sobre `located`. Convertir
+    // primero a objetos evita mezclar esos índices con posiciones de `orders`.
     const groupsAsObjs = locatedGroupCount
       ? kmeansBalanced(located, locatedGroupCount).map(group => group.map(index => located[index]))
       : [];
     while (groupsAsObjs.length < wantedGroups) groupsAsObjs.push([]);
-    // Las direcciones a�n sin coordenadas tambi�n deben aparecer una sola vez.
-    // Se incorporan siempre al grupo menos cargado, sin reutilizar �ndices.
+    // Las direcciones aún sin coordenadas también deben aparecer una sola vez.
+    // Se incorporan siempre al grupo menos cargado, sin reutilizar índices.
     for (const order of unlocated) {
       let target = 0;
       for (let i = 1; i < groupsAsObjs.length; i++) {
@@ -1182,7 +1182,7 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
         const r = await optimizeOneRoute(stops, warehouse, apiKey);
         routes.push(expand({ vehicle: v + 1, ...r }));
       } catch (e) {
-        console.error(`[Delivery/optimize] veh�culo ${v + 1}:`, e.message);
+        console.error(`[Delivery/optimize] vehículo ${v + 1}:`, e.message);
         routes.push(expand({ vehicle: v + 1, stops: stops.map((o, i) => ({ ...o, stopNumber: i + 1 })), totalDistance: '', totalDuration: '', mapsUrl: null, error: e.message }));
       }
     }
@@ -1206,7 +1206,7 @@ router.post('/optimize', requireRole('owner', 'admin', 'supervisor', 'coordinado
   }
 });
 
-// ��� ADMIN: Listar rutas �����������������������������������������������������
+// ─── ADMIN: Listar rutas ─────────────────────────────────────────────────────
 
 router.get('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   // IMPORTANTE: Esta ruta debe estar antes de /routes/active para no ser interceptada
@@ -1231,8 +1231,8 @@ router.get('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador')
     params.push(parseInt(limit), (parseInt(page) - 1) * parseInt(limit));
 
     const { rows } = await pool.query(query, params);
-    // Rutas antiguas pod�an guardar la parada sin copiar sus productos. El
-    // panel de auditor�a necesita el mismo manifiesto completo que recibe la
+    // Rutas antiguas podían guardar la parada sin copiar sus productos. El
+    // panel de auditoría necesita el mismo manifiesto completo que recibe la
     // app del repartidor, incluso para esas rutas ya existentes.
     const routes = await Promise.all(rows.map(route => hydrateRouteItems(pool, route, req.orgId)));
     if (req.query.includeFirstPurchases === '1') {
@@ -1255,18 +1255,18 @@ router.get('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador')
   }
 });
 
-// ��� REPARTIDOR: Ruta activa asignada ����������������������������������������
-// DEBE estar despu�s de GET /routes para no colisionar (express lo resuelve por orden)
+// ─── REPARTIDOR: Ruta activa asignada ────────────────────────────────────────
+// DEBE estar después de GET /routes para no colisionar (express lo resuelve por orden)
 
 /**
  * Rutas activas para el que consulta.
  *
- * - Repartidor: sus rutas ('driver_user_id' = �l) m�s las que quedaron sin
+ * - Repartidor: sus rutas ('driver_user_id' = él) más las que quedaron sin
  *   asignar (para orgs con un solo chofer que no crearon usuario aparte).
  * - Admin/supervisor: todas las activas de la org (para monitoreo).
  *
- * Devuelve `routes` (todas) y `route` (la m�s reciente) - la app anterior
- * solo le�a `route`, as� se mantiene compatible.
+ * Devuelve `routes` (todas) y `route` (la más reciente) — la app anterior
+ * solo leía `route`, así se mantiene compatible.
  */
 router.get('/routes/active', async (req, res) => {
   const pool = getPool();
@@ -1298,10 +1298,10 @@ router.get('/routes/active', async (req, res) => {
 });
 
 /**
- * Historial de rutas del repartidor: las que ya termin� o se cancelaron.
+ * Historial de rutas del repartidor: las que ya terminó o se cancelaron.
  * El repartidor ve solo las suyas; admin/supervisor ven todas (monitoreo).
  * Se usa para que el chofer revise rutas pasadas y corrija una parada si se
- * equivoc� (la correccion usa el mismo PATCH /routes/:id/stops).
+ * equivocó (la correccion usa el mismo PATCH /routes/:id/stops).
  * IMPORTANTE: va antes de /routes/:id para que "history" no se tome como id.
  */
 router.get('/routes/history', async (req, res) => {
@@ -1399,7 +1399,7 @@ async function routeFinancialSummary(pool, route, orgId) {
 
 /**
  * Detalle de una ruta. La app lo usa para refrescar el estado de las paradas
- * al volver a la pantalla (en vez de pasar callbacks por navegaci�n).
+ * al volver a la pantalla (en vez de pasar callbacks por navegación).
  */
 router.get('/routes/:id', async (req, res) => {
   const pool = getPool();
@@ -1441,14 +1441,14 @@ router.get('/routes/:id', async (req, res) => {
 });
 
 /**
- * Guarda el orden manual definido por el repartidor en la app m�vil.
- * Se exige una permutaci�n exacta de las paradas actuales para impedir que
- * una actualizaci�n atrasada agregue o quite pedidos de la ruta.
+ * Guarda el orden manual definido por el repartidor en la app móvil.
+ * Se exige una permutación exacta de las paradas actuales para impedir que
+ * una actualización atrasada agregue o quite pedidos de la ruta.
  */
 router.patch('/routes/:id/reorder', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
   const stopKeys = req.body?.stopKeys;
   if (!Array.isArray(stopKeys) || stopKeys.length > 500 || stopKeys.some(key => typeof key !== 'string' || !key.trim())) {
-    return res.status(400).json({ success: false, error: 'El orden de paradas no es v�lido' });
+    return res.status(400).json({ success: false, error: 'El orden de paradas no es válido' });
   }
   if (new Set(stopKeys).size !== stopKeys.length) {
     return res.status(400).json({ success: false, error: 'El orden contiene paradas repetidas' });
@@ -1478,7 +1478,7 @@ router.patch('/routes/:id/reorder', requireRole('owner', 'admin', 'supervisor', 
     const exactSameStops = currentKeys.length === stopKeys.length
       && currentKeys.every(key => key && requested.has(key));
     if (!exactSameStops) {
-      throw Object.assign(new Error('La ruta cambi� mientras la estabas ordenando. Rec�rgala e intenta nuevamente.'), { status: 409 });
+      throw Object.assign(new Error('La ruta cambió mientras la estabas ordenando. Recárgala e intenta nuevamente.'), { status: 409 });
     }
 
     const stopsByKey = new Map(currentStops.map(stop => [orderKey(stop), stop]));
@@ -1513,7 +1513,7 @@ const EDITABLE_DELIVERY_ROUTE_STATUSES = ['draft', 'sent', 'in_progress'];
 
 async function reoptimizeDeliveryRoute(orgId, routeId, driverScope = null) {
   if (!Number.isInteger(routeId) || routeId <= 0) {
-    throw Object.assign(new Error('La ruta indicada no es v�lida'), { status: 400 });
+    throw Object.assign(new Error('La ruta indicada no es válida'), { status: 400 });
   }
 
   const pool = getPool();
@@ -1542,7 +1542,7 @@ async function reoptimizeDeliveryRoute(orgId, routeId, driverScope = null) {
   const originalStops = routeStops(originalRoute);
   const originalKeys = originalStops.map(orderKey);
   if (originalKeys.some(key => !key) || new Set(originalKeys).size !== originalKeys.length) {
-    throw Object.assign(new Error('La ruta contiene paradas inv�lidas o repetidas. El orden anterior se mantuvo.'), { status: 409 });
+    throw Object.assign(new Error('La ruta contiene paradas inválidas o repetidas. El orden anterior se mantuvo.'), { status: 409 });
   }
   const originalStatuses = originalRoute.stop_statuses || {};
   const pendingStops = originalStops.filter(stop => !terminalStatuses.has(originalStatuses[orderKey(stop)]));
@@ -1561,8 +1561,8 @@ async function reoptimizeDeliveryRoute(orgId, routeId, driverScope = null) {
     : null;
   if (!apiKey || !warehouse) {
     const error = !warehouse
-      ? 'No se pudo reoptimizar: falta configurar la direcci�n de la bodega. El orden anterior se mantuvo.'
-      : 'No se pudo reoptimizar: Google Maps no est� configurado. El orden anterior se mantuvo.';
+      ? 'No se pudo reoptimizar: falta configurar la dirección de la bodega. El orden anterior se mantuvo.'
+      : 'No se pudo reoptimizar: Google Maps no está configurado. El orden anterior se mantuvo.';
     throw Object.assign(new Error(error), { status: 503 });
   }
 
@@ -1588,7 +1588,7 @@ async function reoptimizeDeliveryRoute(orgId, routeId, driverScope = null) {
     );
     if (!latestRoute) throw Object.assign(new Error('Ruta no encontrada'), { status: 404 });
     if (latestRoute.status !== originalRoute.status) {
-      throw Object.assign(new Error('La ruta cambi� de estado mientras se optimizaba. El orden anterior se mantuvo.'), { status: 409 });
+      throw Object.assign(new Error('La ruta cambió de estado mientras se optimizaba. El orden anterior se mantuvo.'), { status: 409 });
     }
 
     const latestStops = routeStops(latestRoute);
@@ -1605,14 +1605,14 @@ async function reoptimizeDeliveryRoute(orgId, routeId, driverScope = null) {
       && latestPendingKeys.length === originalPendingKeys.length
       && latestPendingKeys.every((key, index) => key === originalPendingKeys[index]);
     if (!routeUnchanged) {
-      throw Object.assign(new Error('La ruta cambi� mientras se optimizaba. Actual�zala e intenta nuevamente.'), { status: 409 });
+      throw Object.assign(new Error('La ruta cambió mientras se optimizaba. Actualízala e intenta nuevamente.'), { status: 409 });
     }
 
     const optimizedKeys = optimizedPending.stops.map(orderKey);
     if (optimizedKeys.length !== originalPendingKeys.length
       || new Set(optimizedKeys).size !== optimizedKeys.length
       || optimizedKeys.some(key => !originalPendingKeys.includes(key))) {
-      throw Object.assign(new Error('Google devolvi� un recorrido incompleto. El orden anterior se mantuvo.'), { status: 502 });
+      throw Object.assign(new Error('Google devolvió un recorrido incompleto. El orden anterior se mantuvo.'), { status: 502 });
     }
 
     const optimizedRoute = [...handledStops, ...optimizedPending.stops]
@@ -1672,7 +1672,7 @@ router.post('/routes/:id/reoptimize', requireRole('owner', 'admin', 'supervisor'
 
 router.patch('/routes/:id/load-checklist', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
   // Conserva la clave completa: los reemplazos pueden superar 160 caracteres.
-  // M�s abajo se exige que coincida exactamente con un producto de esta ruta.
+  // Más abajo se exige que coincida exactamente con un producto de esta ruta.
   const itemName = typeof req.body?.itemName === 'string' ? req.body.itemName.trim() : '';
   const checked = req.body?.checked;
   if (!itemName || itemName === '__routeLoadExtras' || typeof checked !== 'boolean') return res.status(400).json({ success: false, error: 'Falta producto o estado de carga' });
@@ -1699,7 +1699,7 @@ router.patch('/routes/:id/load-checklist', requireRole('owner', 'admin', 'superv
         RETURNING load_checklist`,
       [itemName, checked, route.id, req.orgId, JSON.stringify(jsonList(storedRoute.orders))]
     );
-    if (!updated) return res.status(409).json({ success: false, error: 'La ruta cambi�. Actualiza la carga e intenta nuevamente.' });
+    if (!updated) return res.status(409).json({ success: false, error: 'La ruta cambió. Actualiza la carga e intenta nuevamente.' });
     res.json({ success: true, loadChecklist: updated.load_checklist || {} });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -1711,7 +1711,7 @@ router.patch('/routes/:id/load-extras', requireRole('owner', 'admin', 'superviso
   if (!Array.isArray(orders) || !orders.length || orders.length > 500 ||
       orders.some(order => typeof order?.key !== 'string' || order.key.length > 200 ||
         typeof order.revision !== 'string' || order.revision.length > 64)) {
-    return res.status(400).json({ success: false, error: 'Faltan pedidos v�lidos para revisar' });
+    return res.status(400).json({ success: false, error: 'Faltan pedidos válidos para revisar' });
   }
   const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
   let client;
@@ -1727,7 +1727,7 @@ router.patch('/routes/:id/load-extras', requireRole('owner', 'admin', 'superviso
     );
     if (!route) throw Object.assign(new Error('Ruta no encontrada o no asignada a ti'), { status: 404 });
     if (!['sent', 'in_progress'].includes(route.status)) {
-      throw Object.assign(new Error('La ruta ya no est� activa'), { status: 409 });
+      throw Object.assign(new Error('La ruta ya no está activa'), { status: 409 });
     }
     const activeKeys = new Set(jsonList(route.orders).filter(order =>
       (route.stop_statuses?.[orderKey(order)] || 'pending') === 'pending').map(orderKey));
@@ -1743,7 +1743,7 @@ router.patch('/routes/:id/load-extras', requireRole('owner', 'admin', 'superviso
     res.json({ success: true });
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
-    res.status(err.status || 500).json({ success: false, error: err.status ? err.message : 'No se pudo guardar la revisi�n de carga' });
+    res.status(err.status || 500).json({ success: false, error: err.status ? err.message : 'No se pudo guardar la revisión de carga' });
   } finally {
     client?.release();
   }
@@ -1768,7 +1768,7 @@ router.patch('/routes/:id/start', requireRole('owner', 'admin', 'supervisor', 'c
     if (route.status === 'in_progress') {
       started = route;
     } else {
-      if (route.status !== 'sent') throw Object.assign(new Error('La ruta no est� lista para comenzar'), { status: 409 });
+      if (route.status !== 'sent') throw Object.assign(new Error('La ruta no está lista para comenzar'), { status: 409 });
 
       const statuses = route.stop_statuses || {};
       const pendingOrders = jsonList(route.orders).filter(order => !['entregado', 'partial', 'cancelled', 'postponed', 'not_delivered'].includes(statuses[orderKey(order)]));
@@ -1824,7 +1824,7 @@ router.patch('/routes/:id/start', requireRole('owner', 'admin', 'supervisor', 'c
     try {
       customerNotifications = await notifyConsolidatedRouteCustomers(req.orgId, started);
     } catch (notificationError) {
-      console.error('[Delivery/start] La ruta inici�, pero fall� el proceso de avisos:', notificationError.message);
+      console.error('[Delivery/start] La ruta inició, pero falló el proceso de avisos:', notificationError.message);
       customerNotifications = { sent: 0, failed: routeStops(started).length, skipped: 0, results: [], error: 'NOTIFICATION_PROCESS_FAILED' };
     }
     res.json({ success: true, route: started, customerNotifications });
@@ -1867,7 +1867,7 @@ async function getOwnedActiveStop(req, routeId, stopKey) {
   const stop = orders.find(item => `${item.source}_${item.id}` === stopKey);
   if (!stop) throw Object.assign(new Error('El pedido no pertenece a la ruta'), { status: 404 });
   if (!isDeliveryChatAvailable(route, stopKey)) {
-    throw Object.assign(new Error('El chat est� disponible durante el reparto y por 7 d�as cuando queda una entrega por resolver'), { status: 409 });
+    throw Object.assign(new Error('El chat está disponible durante el reparto y por 7 días cuando queda una entrega por resolver'), { status: 409 });
   }
   return { ...stop, driver_user_id: route.driver_user_id || driverScope };
 }
@@ -1917,7 +1917,7 @@ async function primaryDeliveryChatChannel(orgId) {
 
 async function primaryDeliveryChatRoute(orgId, stop) {
   const channel = await primaryDeliveryChatChannel(orgId);
-  if (!channel) return { available: false, message: 'La l�nea principal 6413 no est� configurada.' };
+  if (!channel) return { available: false, message: 'La línea principal 6413 no está configurada.' };
 
   const { rows: [match] } = await getPool().query(`
     SELECT id FROM conversations
@@ -1930,7 +1930,7 @@ async function primaryDeliveryChatRoute(orgId, stop) {
   return {
     available: false,
     conversation: match ? await db.getConversationById(match.id, orgId) : null,
-    message: 'Historial del WhatsApp principal. Puedes responder desde la pesta�a Repartidor.',
+    message: 'Historial del WhatsApp principal. Puedes responder desde la pestaña Repartidor.',
   };
 }
 
@@ -1940,14 +1940,14 @@ function requestedDeliveryChatLine(value, sending = false) {
     if (!sending) return value;
     throw Object.assign(new Error('El historial principal es de solo lectura desde Despachos.'), { status: 403 });
   }
-  throw Object.assign(new Error('L�nea de chat inv�lida'), { status: 400 });
+  throw Object.assign(new Error('Línea de chat inválida'), { status: 400 });
 }
 
 async function deliveryChatRoute(orgId, stop, { create = false, line } = {}) {
   if (line === 'primary') return primaryDeliveryChatRoute(orgId, stop);
   const personal = await require('../services/driver-whatsapp').route(orgId, stop, create);
   if (personal) return personal;
-  if (line === 'dispatcher') return { available: false, message: 'El repartidor a�n no tiene un WhatsApp vinculado.' };
+  if (line === 'dispatcher') return { available: false, message: 'El repartidor aún no tiene un WhatsApp vinculado.' };
 
   const resolved = await conversationForStop(orgId, stop);
   const primaryConversation = resolved.conversation;
@@ -2073,15 +2073,15 @@ router.get('/chats', requireRole('owner', 'admin', 'supervisor', 'coordinador', 
   }
 });
 
-// Chat acotado a una parada de la ruta. El tel�fono y la conversaci�n siempre
+// Chat acotado a una parada de la ruta. El teléfono y la conversación siempre
 // se resuelven en el servidor para impedir que un repartidor consulte clientes
-// ajenos enviando un n�mero o conversationId arbitrario.
+// ajenos enviando un número o conversationId arbitrario.
 router.get('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
   try {
     const stopKey = String(req.query.stopKey || '');
     if (!stopKey) return res.status(400).json({ success: false, error: 'Falta stopKey' });
     const stop = await getOwnedActiveStop(req, req.params.id, stopKey);
-    if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene tel�fono registrado' });
+    if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene teléfono registrado' });
     res.set('Cache-Control', 'no-store');
     const line = requestedDeliveryChatLine(req.query.line);
     const routing = await deliveryChatRoute(req.orgId, stop, { line });
@@ -2112,9 +2112,9 @@ router.get('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor',
           line: line || null,
           message: routing.message || (routing.available
             ? routing.fallback
-              ? 'La ventana de Kapso est� cerrada. Los mensajes se enviar�n autom�ticamente por Evolution.'
-              : 'El canal de WhatsApp est� disponible.'
-            : 'La ventana de Kapso est� cerrada y Evolution no est� disponible.'),
+              ? 'La ventana de Kapso está cerrada. Los mensajes se enviarán automáticamente por Evolution.'
+              : 'El canal de WhatsApp está disponible.'
+            : 'La ventana de Kapso está cerrada y Evolution no está disponible.'),
         },
         customer: { name: stop.customerName || stop.customer_name || 'Cliente', phone: stop.phone },
       },
@@ -2133,16 +2133,16 @@ router.post('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor'
     if (text.length > 1000) return res.status(400).json({ success: false, error: 'El mensaje no puede superar 1.000 caracteres' });
 
     const stop = await getOwnedActiveStop(req, req.params.id, stopKey);
-    if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene tel�fono registrado' });
+    if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene teléfono registrado' });
     const line = requestedDeliveryChatLine(req.body?.line, true);
     let routing = await deliveryChatRoute(req.orgId, stop, { create: true, line });
     let { conversation, config } = routing;
-    if (!config) return res.status(400).json({ success: false, error: 'WhatsApp no est� configurado para esta cuenta' });
+    if (!config) return res.status(400).json({ success: false, error: 'WhatsApp no está configurado para esta cuenta' });
     if (!routing.available) {
       return res.status(409).json({
         success: false,
         error: 'WINDOW_EXPIRED',
-        message: routing.message || 'La ventana de Kapso est� cerrada y no hay un canal Evolution disponible.',
+        message: routing.message || 'La ventana de Kapso está cerrada y no hay un canal Evolution disponible.',
         window: routing.window,
       });
     }
@@ -2162,7 +2162,7 @@ router.post('/routes/:id/stops/chat', requireRole('owner', 'admin', 'supervisor'
           return res.status(409).json({
             success: false,
             error: 'WINDOW_EXPIRED',
-            message: 'La ventana de Kapso se cerr� y no hay un canal Evolution disponible.',
+            message: 'La ventana de Kapso se cerró y no hay un canal Evolution disponible.',
           });
         }
       } else if (sendError.is24hWindow) {
@@ -2206,17 +2206,17 @@ router.post('/routes/:id/stops/chat/media', requireRole('owner', 'admin', 'super
     const stopKey = String(req.body?.stopKey || '');
     if (!stopKey) return res.status(400).json({ success: false, error: 'Falta stopKey' });
     const stop = await getOwnedActiveStop(req, req.params.id, stopKey);
-    if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene tel�fono registrado' });
+    if (!String(stop.phone || '').replace(/\D/g, '')) return res.status(400).json({ success: false, error: 'Este pedido no tiene teléfono registrado' });
 
     const line = requestedDeliveryChatLine(req.body?.line, true);
     let routing = await deliveryChatRoute(req.orgId, stop, { create: true, line });
     let { conversation, config } = routing;
-    if (!config) return res.status(400).json({ success: false, error: 'WhatsApp no est� configurado para esta cuenta' });
+    if (!config) return res.status(400).json({ success: false, error: 'WhatsApp no está configurado para esta cuenta' });
     if (!routing.available) {
       return res.status(409).json({
         success: false,
         error: 'WINDOW_EXPIRED',
-        message: routing.message || 'La ventana de Kapso est� cerrada y no hay un canal Evolution disponible para enviar archivos.',
+        message: routing.message || 'La ventana de Kapso está cerrada y no hay un canal Evolution disponible para enviar archivos.',
       });
     }
 
@@ -2235,7 +2235,7 @@ router.post('/routes/:id/stops/chat/media', requireRole('owner', 'admin', 'super
       if (sendErr.is24hWindow && config.provider !== 'evolution') {
         const fallback = await evolutionChatRoute(req.orgId, stop, { create: true, window: routing.window });
         if (!fallback) {
-          return res.status(409).json({ success: false, error: 'WINDOW_EXPIRED', message: 'La ventana de Kapso se cerr� y no hay un canal Evolution disponible para enviar archivos.' });
+          return res.status(409).json({ success: false, error: 'WINDOW_EXPIRED', message: 'La ventana de Kapso se cerró y no hay un canal Evolution disponible para enviar archivos.' });
         }
         routing = fallback;
         conversation = fallback.conversation;
@@ -2264,8 +2264,8 @@ router.post('/routes/:id/stops/chat/media', requireRole('owner', 'admin', 'super
   }
 });
 
-// La app consulta esta ruta al abrir una parada para habilitar el bot�n solo
-// cuando el cliente escribi� durante las �ltimas 24 horas.
+// La app consulta esta ruta al abrir una parada para habilitar el botón solo
+// cuando el cliente escribió durante las últimas 24 horas.
 router.get('/routes/:id/en-route-status', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
   try {
     const stopKey = String(req.query.stopKey || '');
@@ -2274,7 +2274,7 @@ router.get('/routes/:id/en-route-status', requireRole('owner', 'admin', 'supervi
     if (await orderNotices.enabled(req.orgId)) {
       const available = !!stop.phone && !!await orderNotices.channel(req.orgId);
       return res.json({ success: true, available, mode: available ? 'text' : 'unavailable', templateName: null,
-        message: available ? 'La IA redactar� el aviso y lo enviar� por Evolution.' : 'Falta el tel�fono o la conexi�n a Evolution.' });
+        message: available ? 'La IA redactará el aviso y lo enviará por Evolution.' : 'Falta el teléfono o la conexión a Evolution.' });
     }
     const window = await deliveryNotifications.getCustomerServiceWindow(req.orgId, stop.phone);
     const template = window.available
@@ -2290,17 +2290,17 @@ router.get('/routes/:id/en-route-status', requireRole('owner', 'admin', 'supervi
       message: window.available
         ? 'Puedes avisarle desde Diva sin usar un template.'
         : template
-          ? `La ventana est� cerrada. Se usar� el template ${template.name}.`
-          : 'La ventana de 24 horas est� cerrada y falta asignar un template en Configuraci�n  Templates.',
+          ? `La ventana está cerrada. Se usará el template ${template.name}.`
+          : 'La ventana de 24 horas está cerrada y falta asignar un template en Configuración → Templates.',
     });
   } catch (error) {
     res.status(error.status || 500).json({ success: false, error: error.message });
   }
 });
 
-// Env�a un texto operativo desde el n�mero del negocio. Se vuelve a validar la
+// Envía un texto operativo desde el número del negocio. Se vuelve a validar la
 // ventana justo antes de enviar para cubrir el caso en que haya expirado desde
-// que el repartidor abri� la parada.
+// que el repartidor abrió la parada.
 router.post('/routes/:id/notify-en-route', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
   try {
     const stopKey = String(req.body?.stopKey || '');
@@ -2327,13 +2327,13 @@ router.post('/routes/:id/notify-en-route', requireRole('owner', 'admin', 'superv
   }
 });
 
-// La app del repartidor publica una �nica ubicaci�n para todos los enlaces
+// La app del repartidor publica una única ubicación para todos los enlaces
 // activos de SU ruta. Nunca acepta organization_id, stopKey ni cliente desde
-// el tel�fono: ese alcance se resuelve con JWT y la asignaci�n de la ruta.
+// el teléfono: ese alcance se resuelve con JWT y la asignación de la ruta.
 router.patch('/routes/:id/location', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
   try {
     const routeId = Number(req.params.id);
-    if (!Number.isInteger(routeId) || routeId <= 0) return res.status(400).json({ success: false, error: 'Ruta inv�lida' });
+    if (!Number.isInteger(routeId) || routeId <= 0) return res.status(400).json({ success: false, error: 'Ruta inválida' });
     const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
     const { rows: [route] } = await getPool().query(
       `SELECT id FROM delivery_routes
@@ -2372,8 +2372,8 @@ router.get('/drivers', async (req, res) => {
 });
 
 /**
- * Cat�logo para venta en ruta ("bandejas extras"). Solo devuelve productos si la
- * tienda activ� driver_sell_enabled. Accesible por el repartidor (rutas /delivery).
+ * Catálogo para venta en ruta ("bandejas extras"). Solo devuelve productos si la
+ * tienda activó driver_sell_enabled. Accesible por el repartidor (rutas /delivery).
  */
 router.get('/catalog', async (req, res) => {
   try {
@@ -2398,16 +2398,16 @@ router.get('/catalog', async (req, res) => {
   }
 });
 
-// ��� Gastos del repartidor (rendici�n: petr�leo, peaje, comida, etc.) ��������
+// ─── Gastos del repartidor (rendición: petróleo, peaje, comida, etc.) ────────
 // El repartidor crea gastos con foto opcional; el admin los ve en Repartos.
 
 router.post('/expenses', async (req, res) => {
   const pool = getPool();
   try {
     const { amount, category, note, routeId, photoBase64, photoMime, clientRequestId } = req.body;
-    if (clientRequestId != null && !/^[a-zA-Z0-9_-]{8,100}$/.test(clientRequestId)) return res.status(400).json({ error: 'Identificador inv�lido' });
+    if (clientRequestId != null && !/^[a-zA-Z0-9_-]{8,100}$/.test(clientRequestId)) return res.status(400).json({ error: 'Identificador inválido' });
     const amt = Math.round(parseFloat(amount) || 0);
-    if (!Number.isSafeInteger(amt) || amt <= 0 || amt > 2147483647) return res.status(400).json({ success: false, error: 'Monto inv�lido' });
+    if (!Number.isSafeInteger(amt) || amt <= 0 || amt > 2147483647) return res.status(400).json({ success: false, error: 'Monto inválido' });
     if (routeId) {
       const { rows } = await pool.query('SELECT id FROM delivery_routes WHERE id = $1 AND organization_id = $2 AND ($3::integer IS NULL OR driver_user_id = $3)', [Number(routeId), req.orgId, req.role === 'repartidor' ? req.userId : null]);
       if (!rows.length) return res.status(404).json({ error: 'Ruta no encontrada' });
@@ -2429,7 +2429,7 @@ router.post('/expenses', async (req, res) => {
        (category || '').slice(0, 40), (note || '').slice(0, 300),
        photoBuf, photoBuf ? (photoMime || 'image/jpeg') : null, clientRequestId || null]
     );
-    console.log(`[Delivery/expenses POST] ? id=${row.id} org=${req.orgId} driver=${driverName || req.userId} $${amt} ${category || ''} foto=${photoBuf ? Math.round(photoBuf.length / 1024) + 'KB' : 'no'}`);
+    console.log(`[Delivery/expenses POST] ✅ id=${row.id} org=${req.orgId} driver=${driverName || req.userId} $${amt} ${category || ''} foto=${photoBuf ? Math.round(photoBuf.length / 1024) + 'KB' : 'no'}`);
     res.status(201).json({ success: true, id: row.id, created_at: row.created_at });
   } catch (err) {
     console.error('[Delivery/expenses POST]', err.message);
@@ -2442,7 +2442,7 @@ router.get('/expenses', async (req, res) => {
   try {
     const datePattern = /^\d{4}-\d{2}-\d{2}$/;
     if ((req.query.from && !datePattern.test(req.query.from)) || (req.query.to && !datePattern.test(req.query.to))) {
-      return res.status(400).json({ success: false, error: 'Fechas inv�lidas. Usa YYYY-MM-DD' });
+      return res.status(400).json({ success: false, error: 'Fechas inválidas. Usa YYYY-MM-DD' });
     }
     const own = req.role === 'repartidor';
     const params = [req.orgId];
@@ -2482,7 +2482,7 @@ router.get('/cash-register', requireRole('owner', 'admin', 'supervisor', 'coordi
   const cashRegister = require('../services/cash-register');
   const { from, to } = req.query;
   if (!cashRegister.validDate(from) || !cashRegister.validDate(to) || from > to) {
-    return res.status(400).json({ error: 'Indica un per�odo de fechas v�lido.' });
+    return res.status(400).json({ error: 'Indica un período de fechas válido.' });
   }
   try {
     res.json({ success: true, ...await cashRegister.report(getPool(), req.orgId, from, to) });
@@ -2519,7 +2519,7 @@ router.delete('/expenses/:id', requireRole('owner', 'admin', 'supervisor', 'coor
 });
 
 /**
- * Separa una lista de pedidos entre los que TODAV�A hay que repartir y los que
+ * Separa una lista de pedidos entre los que TODAVÍA hay que repartir y los que
  * ya no corresponde despachar (entregados, pagados, cancelados). Evita que un
  * borrador viejo mande al repartidor pedidos que ya se entregaron (doble
  * entrega). Devuelve { keep, skip }.
@@ -2619,7 +2619,7 @@ async function partitionDispatchable(pool, orgId, orders, { allowAssigned = fals
       Object.assign(fresh.get(key), { lat: point?.lat ?? null, lng: point?.lng ?? null });
     }
   }
-  // Un id inexistente o perteneciente a otra organizaci�n nunca debe viajar
+  // Un id inexistente o perteneciente a otra organización nunca debe viajar
   // confiando solo en la copia que conserva el navegador.
   for (const order of list) {
     const key = orderKey(order);
@@ -2648,9 +2648,9 @@ function filterStops(stops, keepOrders) {
     .map(stop => {
       const fresh = keepMap.get(orderKey(stop));
       const location = fresh.manualLocation || stop.manualLocation || !validGeoPoint(stop) ? fresh : stop;
-      // Los datos operacionales se refrescan desde BD, pero la geometr�a fue
-      // calculada por Directions y no debe perderse si el pedido original a�n
-      // ten�a lat/lng nulos.
+      // Los datos operacionales se refrescan desde BD, pero la geometría fue
+      // calculada por Directions y no debe perderse si el pedido original aún
+      // tenía lat/lng nulos.
       return {
         ...stop,
         ...fresh,
@@ -2666,7 +2666,7 @@ function filterStops(stops, keepOrders) {
 
 /**
  * Resuelve el repartidor asignado: valida que el usuario exista en la org con
- * rol repartidor y completa nombre/tel�fono si el admin no los escribi�.
+ * rol repartidor y completa nombre/teléfono si el admin no los escribió.
  */
 async function resolveDriver(pool, orgId, { driverUserId, driverName, driverPhone }) {
   if (!driverUserId) return { driverUserId: null, driverName: driverName || null, driverPhone: driverPhone || null };
@@ -2683,14 +2683,14 @@ async function resolveDriver(pool, orgId, { driverUserId, driverName, driverPhon
   };
 }
 
-// ��� ADMIN: Crear ruta �������������������������������������������������������
+// ─── ADMIN: Crear ruta ───────────────────────────────────────────────────────
 
 router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const { name, orders, optimizedRoute, totalDistance, totalDuration, mapsUrl, driverName, driverPhone, driverUserId, send, notifyDriver = true, cashCollectionIds = [] } = req.body;
   if (!Array.isArray(orders) || !Array.isArray(cashCollectionIds) || (!orders.length && !cashCollectionIds.length)
       || cashCollectionIds.some(id => typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
       || new Set(cashCollectionIds).size !== cashCollectionIds.length)
-    return res.status(400).json({ success: false, error: 'Selecciona pedidos o cobros v�lidos para la ruta.' });
+    return res.status(400).json({ success: false, error: 'Selecciona pedidos o cobros válidos para la ruta.' });
   if (cashCollectionIds.length && (!driverUserId || !send))
     return res.status(400).json({ success: false, error: 'Asigna un repartidor para enviar los cobros.' });
 
@@ -2715,10 +2715,10 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
       await rejectOtherDeliveryVisits(client, req.orgId, finalOrders);
       skipped = part.skip;
       if (finalOrders.length === 0 && !cashCollectionIds.length)
-        throw Object.assign(new Error('No hay pedidos para despachar hoy: ya fueron entregados, cancelados o est�n programados para otro d�a.'), { status: 400, skipped });
+        throw Object.assign(new Error('No hay pedidos para despachar hoy: ya fueron entregados, cancelados o están programados para otro día.'), { status: 400, skipped });
     }
 
-    // Si no se optimiz�, igual guardar las paradas en orden de selecci�n:
+    // Si no se optimizó, igual guardar las paradas en orden de selección:
     // la app necesita optimized_route para mostrar algo.
     const stopsBase = Array.isArray(optimizedRoute) && optimizedRoute.length > 0
       ? optimizedRoute
@@ -2743,9 +2743,9 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
     if (send) await reserveOrdersForRoute(client, req.orgId, finalOrders, route.id, driver.driverUserId);
     await client.query('COMMIT');
 
-    if (skipped.length) console.log(`[Delivery/routes POST] ?? ${skipped.length} pedido(s) ya entregados omitidos al enviar`);
+    if (skipped.length) console.log(`[Delivery/routes POST] ⏭️ ${skipped.length} pedido(s) ya entregados omitidos al enviar`);
     if (send && notifyDriver !== false) notifyAssignedDriver(req.orgId, route, cashCollectionIds.length
-      ? `${routeName} � ${finalOrders.length} entregas y ${cashCollectionIds.length} cobros` : null);
+      ? `${routeName} · ${finalOrders.length} entregas y ${cashCollectionIds.length} cobros` : null);
     res.json({ success: true, route, skipped, visitCount: groupDeliveryOrders(finalOrders).length });
   } catch (err) {
     if (client) await client.query('ROLLBACK').catch(() => {});
@@ -2756,13 +2756,13 @@ router.post('/routes', requireRole('owner', 'admin', 'supervisor', 'coordinador'
   }
 });
 
-// ��� ADMIN: Duplicar una ruta como prueba segura para la app m�vil ����������
-// Copia solamente la geometr�a y la carga. Nunca conserva nombres, tel�fonos,
+// ─── ADMIN: Duplicar una ruta como prueba segura para la app móvil ──────────
+// Copia solamente la geometría y la carga. Nunca conserva nombres, teléfonos,
 // conversaciones, ids de pedidos ni datos de pago de clientes reales.
 router.post('/routes/:id/test-clone', requireRole('owner', 'admin', 'supervisor'), async (req, res) => {
   const pool = getPool();
   const sourceId = parseInt(req.params.id);
-  if (!Number.isFinite(sourceId)) return res.status(400).json({ success: false, error: 'Ruta inv�lida' });
+  if (!Number.isFinite(sourceId)) return res.status(400).json({ success: false, error: 'Ruta inválida' });
 
   try {
     const { rows: [source] } = await pool.query(
@@ -2835,7 +2835,7 @@ router.post('/routes/:id/test-clone', requireRole('owner', 'admin', 'supervisor'
     const suffix = new Intl.DateTimeFormat('es-CL', {
       timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
     }).format(new Date());
-    const name = `[PRUEBA M�VIL] ${source.name} � ${suffix}`;
+    const name = `[PRUEBA MÓVIL] ${source.name} · ${suffix}`;
     const { rows: [route] } = await pool.query(
       `INSERT INTO delivery_routes
         (organization_id, name, status, driver_name, driver_user_id,
@@ -2853,7 +2853,7 @@ router.post('/routes/:id/test-clone', requireRole('owner', 'admin', 'supervisor'
   }
 });
 
-// ��� ADMIN: Actualizar ruta (enviar, cancelar, cambiar datos) ����������������
+// ─── ADMIN: Actualizar ruta (enviar, cancelar, cambiar datos) ────────────────
 
 router.patch('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const { id } = req.params;
@@ -2863,9 +2863,9 @@ router.patch('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordin
 
   const VALID = ['draft', 'sent', 'in_progress', 'completed', 'cancelled'];
   if (status && !VALID.includes(status))
-    return res.status(400).json({ success: false, error: 'Estado inv�lido' });
+    return res.status(400).json({ success: false, error: 'Estado inválido' });
   if (status === 'in_progress')
-    return res.status(409).json({ success: false, error: 'El reparto debe iniciarse desde la app despu�s de completar el checklist de carga' });
+    return res.status(409).json({ success: false, error: 'El reparto debe iniciarse desde la app después de completar el checklist de carga' });
 
   try {
     client = await pool.connect();
@@ -2885,14 +2885,14 @@ router.patch('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordin
         await rejectOtherDeliveryVisits(client, req.orgId, part.keep, Number(id));
         skipped = part.skip;
         if (part.keep.length === 0)
-          throw Object.assign(new Error('No hay pedidos para despachar hoy: ya fueron entregados, cancelados o est�n programados para otro d�a.'), { status: 400, skipped });
+          throw Object.assign(new Error('No hay pedidos para despachar hoy: ya fueron entregados, cancelados o están programados para otro día.'), { status: 400, skipped });
         {
           const curStops = Array.isArray(cur.optimized_route) ? cur.optimized_route : JSON.parse(cur.optimized_route || '[]');
           await client.query(
             `UPDATE delivery_routes SET orders = $3, optimized_route = $4 WHERE id = $1 AND organization_id = $2`,
             [parseInt(id), req.orgId, JSON.stringify(part.keep), JSON.stringify(filterStops(curStops, part.keep))]
           );
-          if (skipped.length) console.log(`[Delivery/routes PATCH] ?? ${skipped.length} pedido(s) ya entregados omitidos al enviar ruta ${id}`);
+          if (skipped.length) console.log(`[Delivery/routes PATCH] ⏭️ ${skipped.length} pedido(s) ya entregados omitidos al enviar ruta ${id}`);
         }
       }
     }
@@ -2900,7 +2900,7 @@ router.patch('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordin
     const sets = []; const params = [req.orgId, parseInt(id)];
     if (status)      { sets.push(`status = $${params.length + 1}`); params.push(status); }
     if (driverUserId !== undefined) {
-      // Reasignar (o desasignar con null). Completa nombre/tel�fono desde el usuario.
+      // Reasignar (o desasignar con null). Completa nombre/teléfono desde el usuario.
       const driver = await resolveDriver(client, req.orgId, { driverUserId, driverName, driverPhone });
       sets.push(`driver_user_id = $${params.length + 1}`); params.push(driver.driverUserId);
       sets.push(`driver_name = $${params.length + 1}`);    params.push(driver.driverName);
@@ -2946,7 +2946,7 @@ router.patch('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordin
   }
 });
 
-// ��� ADMIN: Dar por terminada una ruta ���������������������������������������
+// ─── ADMIN: Dar por terminada una ruta ───────────────────────────────────────
 //
 // POST /api/delivery/routes/:id/finish
 //
@@ -2959,7 +2959,7 @@ const RESOLVED_STOP_STATUSES = ['entregado', 'partial', 'cancelled', 'postponed'
 router.post('/routes/:id/finish', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const routeId = Number(req.params.id);
   if (!/^\d+$/.test(req.params.id) || !Number.isSafeInteger(routeId) || routeId < 1) {
-    return res.status(400).json({ success: false, error: 'Ruta inv�lida' });
+    return res.status(400).json({ success: false, error: 'Ruta inválida' });
   }
   const pool = getPool();
   let client;
@@ -3029,11 +3029,11 @@ router.post('/routes/:id/finish', requireRole('owner', 'admin', 'supervisor', 'c
   }
 });
 
-// ��� ADMIN: Devolver los pedidos de una ruta cancelada a "por despachar" ���
+// ─── ADMIN: Devolver los pedidos de una ruta cancelada a "por despachar" ───
 //
 // POST /api/delivery/routes/:id/release
 //
-// Para rutas ya canceladas cuyos pedidos quedaron atascados en preparaci�n o 'en_camino'
+// Para rutas ya canceladas cuyos pedidos quedaron atascados en preparación o 'en_camino'
 // (antes de que el cancelar los devolviera solo). Los devuelve a
 // 'por_despachar' para que reaparezcan en Despachos. No toca los entregados.
 router.post('/routes/:id/release', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
@@ -3053,7 +3053,7 @@ router.post('/routes/:id/release', requireRole('owner', 'admin', 'supervisor', '
   }
 });
 
-// ��� ADMIN: Agregar pedidos a una ruta ya creada �����������������������������
+// ─── ADMIN: Agregar pedidos a una ruta ya creada ─────────────────────────────
 //
 // POST /api/delivery/routes/:id/orders   body: { orders: [ {source,id,...} ] }
 //
@@ -3096,7 +3096,7 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
     const served = new Set(cur.filter(order => RESOLVED_STOP_STATUSES.includes(route.stop_statuses?.[orderKey(order)]))
       .map(customerKey).filter(Boolean));
     if (hydratedToAdd.some(order => served.has(customerKey(order)))) {
-      throw Object.assign(new Error('Ese cliente ya fue atendido en esta ruta. Coordina el siguiente despacho para otro d�a.'), { status: 409 });
+      throw Object.assign(new Error('Ese cliente ya fue atendido en esta ruta. Coordina el siguiente despacho para otro día.'), { status: 409 });
     }
     const routeStarted = route.status === 'in_progress';
     const newOrders = routeStarted ? [...cur, ...hydratedToAdd] : prioritizeOrders([...cur, ...hydratedToAdd]);
@@ -3123,7 +3123,7 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
       [route.id, req.orgId]
     );
     await client.query('COMMIT');
-    console.log(`[Delivery/routes ADD] ? ${toAdd.length} pedido(s) agregados a ruta ${route.id} (${route.status})`);
+    console.log(`[Delivery/routes ADD] ✅ ${toAdd.length} pedido(s) agregados a ruta ${route.id} (${route.status})`);
     if (['sent', 'in_progress'].includes(route.status)) {
       const added = hydratedToAdd.length;
       notifyAssignedDriver(req.orgId, updated, `${updated.name || 'Tu ruta'} fue actualizada con ${added} pedido${added === 1 ? '' : 's'}. Revisa la carga adicional en Despachos.`);
@@ -3138,13 +3138,13 @@ router.post('/routes/:id/orders', requireRole('owner', 'admin', 'supervisor', 'c
   }
 });
 
-// ��� ADMIN: Eliminar ruta borrador �������������������������������������������
+// ─── ADMIN: Eliminar ruta borrador ───────────────────────────────────────────
 
 async function removeOrderFromDeliveryRoute(req, res) {
   const routeId = req.params.id === undefined ? null : Number(req.params.id);
   const { stopKey } = req.params;
   if ((routeId !== null && (!Number.isSafeInteger(routeId) || routeId <= 0)) || !/^(bot|shopify)_\d+$/.test(stopKey)) {
-    return res.status(400).json({ success: false, error: 'La ruta o el pedido indicado no es v�lido' });
+    return res.status(400).json({ success: false, error: 'La ruta o el pedido indicado no es válido' });
   }
   let client;
   try {
@@ -3167,8 +3167,8 @@ async function removeOrderFromDeliveryRoute(req, res) {
           ORDER BY id LIMIT 2 FOR UPDATE`,
         [req.orgId, ...stopKey.split('_')]
       );
-    if (!route) throw Object.assign(new Error('El pedido no est� en una ruta disponible para quitarlo'), { status: 404 });
-    if (duplicate) throw Object.assign(new Error('El pedido figura en m�s de una ruta. Revisa la asignaci�n en Repartos.'), { status: 409 });
+    if (!route) throw Object.assign(new Error('El pedido no está en una ruta disponible para quitarlo'), { status: 404 });
+    if (duplicate) throw Object.assign(new Error('El pedido figura en más de una ruta. Revisa la asignación en Repartos.'), { status: 409 });
     if (!['draft', 'sent'].includes(route.status)) {
       throw Object.assign(new Error('Solo se pueden quitar pedidos antes de iniciar el reparto'), { status: 409 });
     }
@@ -3180,7 +3180,7 @@ async function removeOrderFromDeliveryRoute(req, res) {
     }
     const remainingOrders = orders.filter(order => orderKey(order) !== stopKey);
     if (!remainingOrders.length) {
-      throw Object.assign(new Error('Para quitar el �ltimo pedido, cancela la ruta desde Repartos'), { status: 409 });
+      throw Object.assign(new Error('Para quitar el último pedido, cancela la ruta desde Repartos'), { status: 409 });
     }
 
     const remainingStops = jsonList(route.optimized_route).filter(stop => orderKey(stop) !== stopKey);
@@ -3190,7 +3190,7 @@ async function removeOrderFromDeliveryRoute(req, res) {
       await lockDeliveryAssignments(client, req.orgId, [target]);
       const released = await releaseOrdersFromRoute(client, req.orgId, [target]);
       if (released !== 1) {
-        throw Object.assign(new Error('El estado del pedido cambi�. Actualiza la ruta e intenta nuevamente.'), { status: 409 });
+        throw Object.assign(new Error('El estado del pedido cambió. Actualiza la ruta e intenta nuevamente.'), { status: 409 });
       }
     }
     const { [stopKey]: removedExtra, ...extras } = routeLoadExtras(route.load_checklist);
@@ -3236,7 +3236,7 @@ router.delete('/routes/:id', requireRole('owner', 'admin', 'supervisor', 'coordi
   }
 });
 
-// ��� REPARTIDOR: Actualizar estado de una parada �����������������������������
+// ─── REPARTIDOR: Actualizar estado de una parada ─────────────────────────────
 
 function cleanAddressPayload(body) {
   if (body?.coordinates !== undefined) {
@@ -3247,14 +3247,14 @@ function cleanAddressPayload(body) {
       || text.match(/^([+-]?\d+(?:[.,]\d+)?)\s*(?:;|\s)\s*([+-]?\d+(?:[.,]\d+)?)$/);
     const point = pair && { lat: Number(pair[1].replace(',', '.')), lng: Number(pair[2].replace(',', '.')) };
     if (!deliveryGeocoding.validPoint(point)) {
-      throw Object.assign(new Error('Ingresa latitud y longitud v�lidas, por ejemplo -29.905, -71.251.'), { status: 400 });
+      throw Object.assign(new Error('Ingresa latitud y longitud válidas, por ejemplo -29.905, -71.251.'), { status: 400 });
     }
     return { point, ...addressDetails(body) };
   }
   const address = typeof body?.address === 'string' ? body.address.trim() : '';
   const city = typeof body?.city === 'string' ? body.city.trim() : '';
   if (!address || address.length > 300) {
-    throw Object.assign(new Error('La direcci�n es requerida y no puede superar 300 caracteres'), { status: 400 });
+    throw Object.assign(new Error('La dirección es requerida y no puede superar 300 caracteres'), { status: 400 });
   }
   if (city.length > 100) throw Object.assign(new Error('La ciudad no puede superar 100 caracteres'), { status: 400 });
   return { address, city, ...addressDetails(body), fullAddress: [address, city].filter(Boolean).join(', ') };
@@ -3279,7 +3279,7 @@ async function updateStoredOrderAddress(client, { source, orderId, orgId, addres
   const patch = { ...(point ? {} : { address, city }), ...details };
   if (source === 'bot') {
     const numericId = Number(orderId);
-    if (!Number.isInteger(numericId) || numericId <= 0) throw Object.assign(new Error('Pedido inv�lido'), { status: 400 });
+    if (!Number.isInteger(numericId) || numericId <= 0) throw Object.assign(new Error('Pedido inválido'), { status: 400 });
     let priorAddress;
     if (Object.keys(patch).length) {
       const existing = await client.query('SELECT shipping_address FROM orders WHERE id = $1 AND organization_id = $2 FOR UPDATE', [numericId, orgId]);
@@ -3319,10 +3319,10 @@ async function updateStoredOrderAddress(client, { source, orderId, orgId, addres
           AND (status IN ('approved','scheduled') OR ($5 IS NOT NULL AND status = 'in_progress'))`,
       [orgId, orderId, Object.keys(patch).length ? JSON.stringify(patch) : null, pin, routeId]
     );
-    if (!result.rowCount) throw Object.assign(new Error('El cambio o devoluci�n ya no est� disponible para reparto'), { status: 409 });
+    if (!result.rowCount) throw Object.assign(new Error('El cambio o devolución ya no está disponible para reparto'), { status: 409 });
     return;
   } else {
-    throw Object.assign(new Error('Solo se puede corregir la direcci�n de pedidos'), { status: 400 });
+    throw Object.assign(new Error('Solo se puede corregir la dirección de pedidos'), { status: 400 });
   }
   if (!row) throw Object.assign(new Error('Pedido no encontrado'), { status: 404 });
   if (routeId !== null) {
@@ -3350,8 +3350,8 @@ async function correctedStop(orgId, stop, addressData) {
   return next;
 }
 
-// Correcci�n previa al reparto desde el panel web. El backend vuelve a validar
-// organizaci�n, origen e identificador; la interfaz no concede este permiso.
+// Corrección previa al reparto desde el panel web. El backend vuelve a validar
+// organización, origen e identificador; la interfaz no concede este permiso.
 router.patch('/orders/address', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   let client;
   try {
@@ -3374,8 +3374,8 @@ router.patch('/orders/address', requireRole('owner', 'admin', 'supervisor', 'coo
   }
 });
 
-// El repartidor puede corregir una parada de SU ruta activa. La actualizaci�n
-// se aplica al pedido real y a ambas copias JSON de la ruta, con auditor�a.
+// El repartidor puede corregir una parada de SU ruta activa. La actualización
+// se aplica al pedido real y a ambas copias JSON de la ruta, con auditoría.
 router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervisor', 'coordinador', 'repartidor'), async (req, res) => {
   const stopKey = req.body?.stopKey;
   if (!stopKey || typeof stopKey !== 'string') return res.status(400).json({ success: false, error: 'Falta stopKey en el body' });
@@ -3394,7 +3394,7 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
     );
     if (!visibleRoute) throw Object.assign(new Error('Ruta no encontrada o no asignada a ti'), { status: 404 });
     if (!allowedStatuses.includes(visibleRoute.status)) {
-      throw Object.assign(new Error('La ruta ya no admite cambios de ubicaci�n'), { status: 409 });
+      throw Object.assign(new Error('La ruta ya no admite cambios de ubicación'), { status: 409 });
     }
     if (![...jsonList(visibleRoute.optimized_route), ...jsonList(visibleRoute.orders)].some(stop => orderKey(stop) === stopKey)) {
       throw Object.assign(new Error('El pedido no pertenece a la ruta'), { status: 404 });
@@ -3413,7 +3413,7 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
     );
     if (!route) throw Object.assign(new Error('Ruta no encontrada o no asignada a ti'), { status: 404 });
     if (!allowedStatuses.includes(route.status)) {
-      throw Object.assign(new Error('La ruta ya no admite cambios de ubicaci�n'), { status: 409 });
+      throw Object.assign(new Error('La ruta ya no admite cambios de ubicación'), { status: 409 });
     }
     const orders = jsonList(route.orders);
     const optimized = jsonList(route.optimized_route);
@@ -3465,8 +3465,8 @@ router.patch('/routes/:id/stops/address', requireRole('owner', 'admin', 'supervi
 });
 //
 // Dos formas de llamarlo:
-//   PATCH /routes/:id/stops            body: { stopKey, status, paymentMethod? }   usar esta
-//   PATCH /routes/:id/stops/:stopKey   body: { status, paymentMethod? }            legacy
+//   PATCH /routes/:id/stops            body: { stopKey, status, paymentMethod? }  ← usar esta
+//   PATCH /routes/:id/stops/:stopKey   body: { status, paymentMethod? }           ← legacy
 //
 // La variante con el stopKey en la URL no sirve para pedidos Shopify: sus IDs
 // son GIDs con barras ("gid://shopify/Order/123"), y Express no matchea
@@ -3519,7 +3519,7 @@ function splitPartialItems(rawItems, deliveredQuantities, orderTotal) {
     if (!Number.isSafeInteger(ordered) || ordered <= 0 || ordered > 1000 ||
         !Number.isSafeInteger(delivered) || delivered < 0 || delivered > ordered ||
         !Number.isFinite(price) || price < 0) {
-      throw Object.assign(new Error('Las cantidades de la entrega parcial no son v�lidas.'), { status: 400 });
+      throw Object.assign(new Error('Las cantidades de la entrega parcial no son válidas.'), { status: 400 });
     }
     orderedUnits += ordered;
     deliveredUnits += delivered;
@@ -3599,9 +3599,9 @@ async function createPartialRemainder(client, { orgId, routeId, stopKey, source,
 }
 
 /**
- * Suma la venta extra del repartidor al pedido: agrega los �tems, recalcula el
- * total y marca delivery_modified. Es idempotente: los �tems agregados se marcan
- * con _deliveryExtra, as� que reenviar la parada reemplaza los extras anteriores
+ * Suma la venta extra del repartidor al pedido: agrega los ítems, recalcula el
+ * total y marca delivery_modified. Es idempotente: los ítems agregados se marcan
+ * con _deliveryExtra, así que reenviar la parada reemplaza los extras anteriores
  * en vez de duplicarlos. No sincroniza con Shopify (es la copia local del CRM).
  */
 async function applyExtraToOrder(pool, source, orderId, orgId, extras) {
@@ -3657,7 +3657,7 @@ async function applyReturnRouteStop(client, { owned, routeId, stopKey, returnId,
     [Number(returnId), orgId]
   );
   if (!row || Number(row.route_id) !== Number(routeId)) {
-    throw Object.assign(new Error('La devoluci�n ya no pertenece a esta ruta'), { status: 409 });
+    throw Object.assign(new Error('La devolución ya no pertenece a esta ruta'), { status: 409 });
   }
 
   let returnStatus = row.status;
@@ -3670,10 +3670,10 @@ async function applyReturnRouteStop(client, { owned, routeId, stopKey, returnId,
 
   if (status === 'entregado') {
     if (!['scheduled', 'in_progress'].includes(row.status)) {
-      throw Object.assign(new Error('La devoluci�n cambi� de estado. Actualiza la ruta.'), { status: 409 });
+      throw Object.assign(new Error('La devolución cambió de estado. Actualiza la ruta.'), { status: 409 });
     }
     if (row.money_method === 'efectivo' && paymentMethod !== 'efectivo') {
-      const verb = row.money_direction === 'refund' ? 'devoluci�n' : 'cobro';
+      const verb = row.money_direction === 'refund' ? 'devolución' : 'cobro';
       throw Object.assign(new Error(`Confirma el ${verb} en efectivo seleccionando Efectivo.`), { status: 400 });
     }
     confirmMoney = row.money_method === 'efectivo';
@@ -3681,7 +3681,7 @@ async function applyReturnRouteStop(client, { owned, routeId, stopKey, returnId,
     returnStatus = row.money_amount > 0 && !confirmMoney ? 'review' : 'resolved';
     action = 'complete';
   } else if (status === 'postponed') {
-    if (!deliverDate) throw Object.assign(new Error('Indica la nueva fecha del cambio o devoluci�n.'), { status: 400 });
+    if (!deliverDate) throw Object.assign(new Error('Indica la nueva fecha del cambio o devolución.'), { status: 400 });
     returnStatus = 'scheduled';
     scheduledDate = deliverDate;
     linkedRouteId = null;
@@ -3747,15 +3747,15 @@ async function applyReturnRouteStop(client, { owned, routeId, stopKey, returnId,
 async function applyStopUpdate(req, res, id, stopKey) {
   const { status, paymentMethod: requestedPayment, paymentCashAmount, paymentTransferAmount, note, extras, deliverAfter, deliveredQuantities } = req.body;
   let cleanNote = typeof note === 'string' ? note.trim().slice(0, 500) : '';
-  // Reprogramado: el cliente pidi� que se le entregue otro d�a.
+  // Reprogramado: el cliente pidió que se le entregue otro día.
   const needsDeliveryDate = status === 'postponed' || status === 'partial';
   const deliverDate = needsDeliveryDate ? businessDate.toISODate(deliverAfter) : null;
   if (needsDeliveryDate && (!deliverDate || deliverDate < businessDate.todayISOChile()))
-    return res.status(400).json({ success: false, error: 'Indica una fecha v�lida, desde hoy, para entregar lo pendiente.' });
+    return res.status(400).json({ success: false, error: 'Indica una fecha válida, desde hoy, para entregar lo pendiente.' });
   if (deliverDate) {
     const [y, m, d] = deliverDate.split('-');
-    const prefix = status === 'partial' ? `?? Entrega parcial; saldo para el ${d}/${m}` : `?? Reprogramado para el ${d}/${m}`;
-    cleanNote = `${prefix}${cleanNote ? ` - ${cleanNote}` : ''}`.slice(0, 500);
+    const prefix = status === 'partial' ? `📦 Entrega parcial; saldo para el ${d}/${m}` : `📅 Reprogramado para el ${d}/${m}`;
+    cleanNote = `${prefix}${cleanNote ? ` — ${cleanNote}` : ''}`.slice(0, 500);
   }
   // Venta extra del repartidor (bandejas extras). No toca el pedido original:
   // se guarda en stop_extras y suma al total a cobrar de esa entrega.
@@ -3771,15 +3771,15 @@ async function applyStopUpdate(req, res, id, stopKey) {
 
   const VALID = ['entregado', 'partial', 'cancelled', 'pending', 'postponed', 'not_delivered'];
   if (!VALID.includes(status))
-    return res.status(400).json({ success: false, error: `Estado inv�lido. Opciones: ${VALID.join(', ')}` });
+    return res.status(400).json({ success: false, error: `Estado inválido. Opciones: ${VALID.join(', ')}` });
   if (['cancelled', 'not_delivered'].includes(status) && !cleanNote)
     return res.status(400).json({ success: false, error: 'Indica el motivo para cerrar esta parada' });
 
   const VALID_PAYMENT = ['efectivo', 'transferencia', 'mixto', 'otro'];
   if (requestedPayment && !VALID_PAYMENT.includes(requestedPayment))
-    return res.status(400).json({ success: false, error: `Medio de pago inv�lido. Opciones: ${VALID_PAYMENT.join(', ')}` });
+    return res.status(400).json({ success: false, error: `Medio de pago inválido. Opciones: ${VALID_PAYMENT.join(', ')}` });
 
-  // Un repartidor solo puede tocar rutas asignadas a �l (o sin asignar).
+  // Un repartidor solo puede tocar rutas asignadas a él (o sin asignar).
   // Admin/supervisor pueden corregir cualquier ruta desde la web.
   const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
 
@@ -3790,7 +3790,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
       "SELECT * FROM delivery_routes WHERE id = $1 AND organization_id = $2 AND ($3::int IS NULL OR driver_user_id = $3 OR driver_user_id IS NULL) FOR UPDATE",
       [Number(id), req.orgId, driverScope]);
     if (!owned) throw Object.assign(new Error('Ruta no encontrada o no asignada a ti'), { status: 404 });
-    if (owned.status !== 'in_progress') throw Object.assign(new Error('Completa la consolidaci�n de carga e inicia la ruta antes de atender pedidos'), { status: 409 });
+    if (owned.status !== 'in_progress') throw Object.assign(new Error('Completa la consolidación de carga e inicia la ruta antes de atender pedidos'), { status: 409 });
     const members = Array.isArray(owned.orders) ? owned.orders : JSON.parse(owned.orders || '[]');
     const currentStop = members.find(o => String(o.source) + '_' + String(o.id) === stopKey);
     if (!currentStop) throw Object.assign(new Error('El pedido no pertenece a la ruta'), { status: 404 });
@@ -3820,7 +3820,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
     if (requestedKeys !== undefined) {
       if (!Array.isArray(requestedKeys) || !requestedKeys.length || requestedKeys.length > 500
         || requestedKeys.some(key => typeof key !== 'string') || status === 'partial' || cleanExtras.length) {
-        throw Object.assign(new Error('La visita completa no admite edici�n de productos ni entrega parcial. Abre el pedido correspondiente.'), { status: 400 });
+        throw Object.assign(new Error('La visita completa no admite edición de productos ni entrega parcial. Abre el pedido correspondiente.'), { status: 400 });
       }
       visitMembers = groupDeliveryOrders(members).find(group => group.some(order => stopKeyFor(order) === stopKey))
         .filter(order => !RESOLVED_STOP_STATUSES.includes(owned.stop_statuses?.[stopKeyFor(order)]));
@@ -3837,9 +3837,9 @@ async function applyStopUpdate(req, res, id, stopKey) {
     for (const member of [...visitMembers].sort((a, b) => stopKeyFor(a).localeCompare(stopKeyFor(b)))) {
       const key = stopKeyFor(member);
       const [kind, orderId] = splitStopKey(key);
-      if (!['bot', 'shopify'].includes(kind)) throw Object.assign(new Error('Pedido inv�lido'), { status: 400 });
+      if (!['bot', 'shopify'].includes(kind)) throw Object.assign(new Error('Pedido inválido'), { status: 400 });
       if (isDelivery && ['entregado', 'partial'].includes(owned.stop_statuses?.[key])) {
-        throw Object.assign(new Error('Esta entrega ya est� registrada. Actualiza la ruta.'), { status: 409 });
+        throw Object.assign(new Error('Esta entrega ya está registrada. Actualiza la ruta.'), { status: 409 });
       }
       const table = kind === 'bot' ? 'orders' : 'shopify_orders';
       const column = kind === 'bot' ? 'id' : 'shopify_order_id';
@@ -3854,7 +3854,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
     }
     const due = pending.reduce((sum, order) => sum + order.balance, 0);
     if (isDelivery && (grouped ? req.body.expectedDue !== due : req.body.expectPrepaid === true && !pending[0].prepaid)) {
-      throw Object.assign(new Error('El estado del pago cambi�. Actualiza la parada para ver el saldo.'), { status: 409 });
+      throw Object.assign(new Error('El estado del pago cambió. Actualiza la parada para ver el saldo.'), { status: 409 });
     }
     const explicitCash = requestedPayment === 'efectivo' && paymentCashAmount !== undefined;
     if (explicitCash && isDelivery && grouped && paymentCashAmount !== due) {
@@ -3932,14 +3932,14 @@ async function applyStopUpdate(req, res, id, stopKey) {
       const cashAmount = breakdown.cash || 0;
       const transferAmount = breakdown.transfer || 0;
       const cashBalance = declaredCash ? Math.max(0, (grouped ? balance : deliveryTotal) - cashAmount) : 0;
-      // Actualizar stop_statuses (y el medio de pago, si se entreg�) en la ruta
+      // Actualizar stop_statuses (y el medio de pago, si se entregó) en la ruta
       const paymentJson = isDelivery && (prepaid || paymentMethod)
         ? JSON.stringify({ [stopKey]: prepaid ? 'prepaid' : paymentMethod })
         : '{}';
       const paymentAmountsJson = isDelivery && (prepaid || paymentMethod || visitKey)
         ? JSON.stringify({ [stopKey]: { cash: cashAmount, transfer: transferAmount, ...(declaredCash ? { cashDeclared: true, cashBalance } : {}), ...(visitKey ? { visitKey } : {}) } })
         : '{}';
-      // Nota del repartidor por parada (se guarda si viene; si va vac�a no borra la anterior)
+      // Nota del repartidor por parada (se guarda si viene; si va vacía no borra la anterior)
       const noteJson = cleanNote ? JSON.stringify({ [stopKey]: cleanNote }) : '{}';
       // Venta extra por parada (solo se escribe si viene alguna)
       const extrasJson = cleanExtras.length ? JSON.stringify({ [stopKey]: cleanExtras }) : '{}';
@@ -3971,7 +3971,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
       if (!route) throw new Error('Ruta no encontrada');
 
       // Actualizar el estado real del pedido en la tabla correspondiente.
-      // cancelled es una cancelaci�n definitiva. postponed vuelve a por despachar.
+      // cancelled es una cancelación definitiva. postponed vuelve a por despachar.
       // not_delivered conserva el pedido, pero lo saca de "en camino" y deja una
       // incidencia visible para que el equipo pueda avisar y reprogramar.
       const [source, orderId] = splitStopKey(stopKey);
@@ -3985,7 +3985,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
                           : status === 'not_delivered' ? 'no_entregado'
                           : null;
       const savePayment = isDelivery && !!paymentMethod;
-      const wasDelivered = isDelivery;   // se�al de entrega, independiente del pago
+      const wasDelivered = isDelivery;   // señal de entrega, independiente del pago
       // Pago en efectivo al entregar = el pedido queda pagado de inmediato.
       // (Transferencia queda "por cobrar" hasta que llegue el comprobante.)
       const paidByCash = isDelivery && paymentMethod === 'efectivo' && cashBalance === 0;
@@ -4050,15 +4050,15 @@ async function applyStopUpdate(req, res, id, stopKey) {
         : 'in_transit';
       await setConversationDeliveryState(pool, req.orgId, operationalStop, id, deliveryState);
 
-      // �� Venta extra: sumar a la orden y marcarla como modificada en reparto ��
+      // ── Venta extra: sumar a la orden y marcarla como modificada en reparto ──
       if (isDelivery && cleanExtras.length) {
         await applyExtraToOrder(pool, source, orderId, req.orgId, cleanExtras);
       }
 
-      // �� Cerrar el pedido agendado al entregar �����������������������������
-      // Si la conversaci�n qued� en estado 'scheduled', el bot le sigue diciendo
-      // al cliente que su pedido "est� apartado" para una fecha que ya pas�.
-      // La entrega o cancelaci�n definitiva son el momento en que eso deja de ser cierto.
+      // ── Cerrar el pedido agendado al entregar ─────────────────────────────
+      // Si la conversación quedó en estado 'scheduled', el bot le sigue diciendo
+      // al cliente que su pedido "está apartado" para una fecha que ya pasó.
+      // La entrega o cancelación definitiva son el momento en que eso deja de ser cierto.
       if (status === 'entregado' || status === 'cancelled') {
         try {
           let convId = null;
@@ -4069,7 +4069,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
             );
             convId = rows[0]?.conversation_id || null;
           } else {
-            // Shopify no guarda conversation_id: se cruza por tel�fono normalizado
+            // Shopify no guarda conversation_id: se cruza por teléfono normalizado
             // (conversations.phone_number ya viene sin '+' ni separadores).
             const { rows } = await pool.query(
               `SELECT c.id
@@ -4100,7 +4100,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
               [convId]
             );
             if (rowCount || stateReset) {
-              console.log(`[Delivery/stop] ?? ${status === 'cancelled' ? 'Cancelaci�n' : 'Entrega'} cierra agendado en conv ${convId} (${rowCount} agendado${rowCount === 1 ? '' : 's'}, estado ${stateReset ? 'reseteado' : 'sin cambio'})`);
+              console.log(`[Delivery/stop] 📅 ${status === 'cancelled' ? 'Cancelación' : 'Entrega'} cierra agendado en conv ${convId} (${rowCount} agendado${rowCount === 1 ? '' : 's'}, estado ${stateReset ? 'reseteado' : 'sin cambio'})`);
             }
           }
         } catch (err) {
@@ -4115,12 +4115,12 @@ async function applyStopUpdate(req, res, id, stopKey) {
     const { route, partial, remainderOrderId } = last;
     const lead = outcomes.find(outcome => stopKeyFor(outcome.operationalStop) === stopKey) || last;
     const operationalStop = grouped
-      ? { ...lead.operationalStop, orderName: outcomes.map(outcome => outcome.operationalStop.orderName).join(' � ') }
+      ? { ...lead.operationalStop, orderName: outcomes.map(outcome => outcome.operationalStop.orderName).join(' · ') }
       : lead.operationalStop;
     const { source, orderId, orderRow, paymentMethod } = lead;
     const prepaid = outcomes.every(outcome => outcome.prepaid);
 
-    // Si todos los pedidos est�n procesados  completar la ruta
+    // Si todos los pedidos están procesados → completar la ruta
     const orders     = Array.isArray(route.orders) ? route.orders : JSON.parse(route.orders || '[]');
     const statuses   = route.stop_statuses || {};
     const allDone    = orders.every(o => {
@@ -4179,16 +4179,16 @@ async function applyStopUpdate(req, res, id, stopKey) {
         );
       }
     } catch (followupError) {
-      console.error('[Delivery/stop] El estado se guard�, pero fall� el aviso:', followupError.message);
+      console.error('[Delivery/stop] El estado se guardó, pero falló el aviso:', followupError.message);
       customerFollowup = { stopKey, status: 'failed', reason: 'FOLLOWUP_PROCESS_FAILED' };
     }
 
-    // �� Cobro autom�tico por transferencia ��������������������������������
+    // ── Cobro automático por transferencia ────────────────────────────────
     // El aviso de entrega ya incluye la solicitud de comprobante. Solo las tiendas
-    // sin ese aviso usan el cobro autom�tico separado.
+    // sin ese aviso usan el cobro automático separado.
     // Apagado por defecto: hasta entonces el cobro se manda a mano desde el
-    // tab "Por cobrar" del CRM. No bloquea la respuesta al repartidor - si el
-    // env�o falla, el pedido queda igual listado en el tab.
+    // tab "Por cobrar" del CRM. No bloquea la respuesta al repartidor — si el
+    // envío falla, el pedido queda igual listado en el tab.
     let autoCharge = null;
     const transferOrders = outcomes.filter(outcome => outcome.savePayment && ['transferencia', 'mixto'].includes(outcome.paymentMethod));
     if (useLegacyAutoCharge && transferOrders.length) {
@@ -4207,7 +4207,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
           }
         }
       } catch (err) {
-        console.error('[Delivery/stop] Cobro autom�tico fall�:', err.message);
+        console.error('[Delivery/stop] Cobro automático falló:', err.message);
         autoCharge = { attempted: true, ok: false, reason: 'error', error: err.message };
       }
     }
@@ -4237,7 +4237,7 @@ async function applyStopUpdate(req, res, id, stopKey) {
   } finally { pool?.release(); }
 }
 
-// ��� Resumen del d�a ���������������������������������������������������������
+// ─── Resumen del día ─────────────────────────────────────────────────────────
 
 router.get('/summary', async (req, res) => {
   const pool = getPool();
@@ -4265,26 +4265,26 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
   const administrative = cashPaidOn !== undefined || receivedBy !== undefined || agreedPrice !== undefined;
   const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 300) : '';
   if (administrative && !canAdjustPrice) {
-    return res.status(403).json({ success: false, error: 'La fecha, la persona que recibi� y el precio requieren autorizaci�n administrativa.' });
+    return res.status(403).json({ success: false, error: 'La fecha, la persona que recibió y el precio requieren autorización administrativa.' });
   }
   if (administrative && (!explicitCash || !businessDate.isValidISODate(cashPaidOn)
       || cashPaidOn > businessDate.todayISOChile() || !Number.isInteger(receivedBy) || receivedBy <= 0
       || typeof agreedPrice !== 'boolean' || !cleanReason)) {
-    return res.status(400).json({ success: false, error: 'Indica la fecha, qui�n recibi� el efectivo y el motivo de la correcci�n.' });
+    return res.status(400).json({ success: false, error: 'Indica la fecha, quién recibió el efectivo y el motivo de la corrección.' });
   }
   const methods = ['efectivo', 'transferencia'];
   const [source, orderId] = typeof stopKey === 'string' ? splitStopKey(stopKey) : [];
   if (!Number.isSafeInteger(routeId) || routeId <= 0 || !orderId || !['bot', 'shopify'].includes(source)
       || (source === 'bot' && !/^[1-9][0-9]*$/.test(orderId))
       || !methods.includes(paymentMethod) || !methods.includes(previousPaymentMethod) || (paymentMethod === previousPaymentMethod && !explicitCash)) {
-    return res.status(400).json({ success: false, error: 'Correcci�n de pago inv�lida.' });
+    return res.status(400).json({ success: false, error: 'Corrección de pago inválida.' });
   }
 
   let client;
   try {
     client = await getPool().connect();
     await client.query('BEGIN');
-    // Comparte el bloqueo con Cobranza para que un env�o posterior relea el pedido corregido.
+    // Comparte el bloqueo con Cobranza para que un envío posterior relea el pedido corregido.
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`charge:${req.orgId}:${source}:${orderId}`]);
     const driverScope = ['repartidor', 'coordinador'].includes(req.role) ? req.userId : null;
     const { rows: [route] } = await client.query(
@@ -4299,7 +4299,7 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
       throw Object.assign(new Error('Parada no encontrada o no asignada a ti.'), { status: 404 });
     }
     if (!['in_progress', 'completed'].includes(route.status) || !['entregado', 'partial'].includes(route.stop_statuses?.[stopKey])) {
-      throw Object.assign(new Error('El pago se puede corregir despu�s de registrar la entrega.'), { status: 409 });
+      throw Object.assign(new Error('El pago se puede corregir después de registrar la entrega.'), { status: 409 });
     }
     const bot = source === 'bot';
     const table = bot ? 'orders' : 'shopify_orders';
@@ -4318,7 +4318,7 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
     }
     if (recordedMethod !== previousPaymentMethod || order.payment_method !== previousPaymentMethod
         || (bot ? !['entregado', 'paid'].includes(order.status) : order.crm_status !== 'entregado')) {
-      throw Object.assign(new Error('El pedido cambi�. Vuelve a abrir la parada para revisar el pago.'), { status: 409 });
+      throw Object.assign(new Error('El pedido cambió. Vuelve a abrir la parada para revisar el pago.'), { status: 409 });
     }
 
     const { rows: [evidence] } = await client.query(
@@ -4339,12 +4339,12 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
     );
     const saved = route.stop_payment_amounts?.[stopKey] || {};
     if (evidence.confirmed || (order.payment_record_source && order.payment_record_source !== 'dispatch_cash_declared') || (previousPaymentMethod === 'transferencia' && orderIsPaid(source, order))) {
-      throw Object.assign(new Error('Este pago ya fue verificado. Solicita la correcci�n desde Cobranza.'), { status: 409 });
+      throw Object.assign(new Error('Este pago ya fue verificado. Solicita la corrección desde Cobranza.'), { status: 409 });
     }
 
     const beforeTotal = Number(order.total_price);
     if (explicitCash && expectedTotal !== beforeTotal) {
-      throw Object.assign(new Error('El monto del pedido cambi�. Vuelve a abrir el cobro.'), { status: 409 });
+      throw Object.assign(new Error('El monto del pedido cambió. Vuelve a abrir el cobro.'), { status: 409 });
     }
     if (explicitCash && (await installmentTotal(client, req.orgId, source, orderId)) > 0) {
       throw Object.assign(new Error('El pedido tiene abonos. Revisa sus movimientos en Cobranza.'), { status: 409 });
@@ -4392,7 +4392,7 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
       ...(receiver ? { cashPaidOn, cashReceiverId: receiver.id } : {}),
       cashCorrections: changed ? [...corrections, {
         previous, cash, total, receivedBy: receiver?.id ?? saved.cashReceiverId ?? null,
-        paidOn: cashPaidOn || saved.cashPaidOn || null, reason: cleanReason || 'Correcci�n en Despachos',
+        paidOn: cashPaidOn || saved.cashPaidOn || null, reason: cleanReason || 'Corrección en Despachos',
         actorId: req.userId, at: new Date().toISOString(),
       }] : corrections,
     } : { cash, transfer, ...(saved.visitKey ? { visitKey: saved.visitKey } : {}), cashCorrections: corrections };
@@ -4414,13 +4414,13 @@ router.patch('/routes/:id/correct-stop-payment', requireRole('owner', 'admin', '
   }
 });
 
-// ��� ADMIN: Despachos realizados (por parada, para agrupar por d�a) ����������
+// ─── ADMIN: Despachos realizados (por parada, para agrupar por día) ──────────
 //
 // PATCH /api/delivery/routes/:id/stop-payment
 // Corrige a mano el medio de pago de una parada desde Despachos. En Despachos
-// el pago mostrado sale de stop_payments de la RUTA (lo que marc� el repartidor),
-// no de la tabla orders; por eso hay que escribirlo aqu� para que el cambio se
-// vea. La reconciliaci�n de pago/cobranza del pedido la hace /orders/payment-method.
+// el pago mostrado sale de stop_payments de la RUTA (lo que marcó el repartidor),
+// no de la tabla orders; por eso hay que escribirlo aquí para que el cambio se
+// vea. La reconciliación de pago/cobranza del pedido la hace /orders/payment-method.
 router.patch('/routes/:id/stop-payment', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const { stopKey, paymentMethod, paymentCashAmount, paymentTransferAmount } = req.body;
   const VALID = ['efectivo', 'transferencia', 'mixto', 'otro', null];
@@ -4428,7 +4428,7 @@ router.patch('/routes/:id/stop-payment', requireRole('owner', 'admin', 'supervis
     return res.status(400).json({ success: false, error: 'stopKey requerido' });
   }
   if (!VALID.includes(paymentMethod ?? null)) {
-    return res.status(400).json({ success: false, error: 'Medio de pago inv�lido' });
+    return res.status(400).json({ success: false, error: 'Medio de pago inválido' });
   }
   try {
     const pool = getPool();
@@ -4451,10 +4451,10 @@ router.patch('/routes/:id/stop-payment', requireRole('owner', 'admin', 'supervis
 
 // GET /api/delivery/dispatches?from=YYYY-MM-DD&to=YYYY-MM-DD&driver=<userId>
 //
-// Devuelve una fila por parada de las rutas del per�odo, con el estado que
-// dej� el repartidor, la hora (stop_times; si la ruta es anterior a esa
-// columna, la hora de cierre/creaci�n de la ruta), el medio de pago y la
-// situaci�n de cobranza del pedido (enviado / pendiente / pagado).
+// Devuelve una fila por parada de las rutas del período, con el estado que
+// dejó el repartidor, la hora (stop_times; si la ruta es anterior a esa
+// columna, la hora de cierre/creación de la ruta), el medio de pago y la
+// situación de cobranza del pedido (enviado / pendiente / pagado).
 router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinador'), async (req, res) => {
   const pool = getPool();
   const TZ = 'America/Santiago';
@@ -4465,14 +4465,14 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
   const driverId = req.query.driver ? parseInt(req.query.driver) : null;
 
   try {
-    // Rutas que pueden tener paradas en el rango (margen de 3 d�as por rutas largas)
+    // Rutas que pueden tener paradas en el rango (margen de 3 días por rutas largas)
     const { rows: routes } = await pool.query(`
       SELECT id, name, status, driver_name, driver_user_id, orders, optimized_route,
              stop_statuses, stop_payments, stop_payment_amounts, stop_notes, stop_extras, stop_partial_deliveries, stop_times,
              created_at, sent_at, completed_at
         FROM delivery_routes
        WHERE organization_id = $1
-         AND status NOT IN ('draft', 'cancelled')   -- una ruta cancelada no se reparti�: sus paradas no cuentan
+         AND status NOT IN ('draft', 'cancelled')   -- una ruta cancelada no se repartió: sus paradas no cuentan
          AND created_at >= ($2::date - INTERVAL '3 days')
          AND created_at <  ($3::date + INTERVAL '1 day')
          AND ($4::int IS NULL OR driver_user_id = $4)
@@ -4480,7 +4480,7 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
       [req.orgId, from, to, driverId]
     );
 
-    // Pedidos referenciados  estado de pago/cobranza
+    // Pedidos referenciados → estado de pago/cobranza
     const botIds = new Set(), shopIds = new Set();
     for (const r of routes) for (const o of (r.orders || [])) (o.source === 'shopify' ? shopIds : botIds).add(String(o.id));
     const [botRows, shopRows, pending] = await Promise.all([
@@ -4546,7 +4546,7 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
       for (const st of stops) {
         const key    = `${st.source}_${st.id}`;
         const status = statuses[key] || 'pending';
-        if (r._onlyMarked && status === 'pending') continue;   // ruta cancelada: lo no marcado no ocurri�
+        if (r._onlyMarked && status === 'pending') continue;   // ruta cancelada: lo no marcado no ocurrió
         const at     = times[key] || (status !== 'pending' ? routeFallbackTime : (r.sent_at || r.created_at));
         const day    = dayOf(at);
         if (day < from || day > to) continue;
@@ -4608,9 +4608,9 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
             status: ord?.charge_status || (ord?.charge_requested_at ? 'unknown' : null),
             error: ord?.charge_error || null,
             retryable: pendingSet.has(key) && (!ord?.charge_requested_at || ord?.charge_status === 'failed'),
-            // Adem�s de los nunca avisados/fallidos, permite recordar el pago
-            // a quien recibi� un aviso hace al menos 6 h y todav�a no figura
-            // pagado. Los env�os pending/sent/unknown deben verificarse antes.
+            // Además de los nunca avisados/fallidos, permite recordar el pago
+            // a quien recibió un aviso hace al menos 6 h y todavía no figura
+            // pagado. Los envíos pending/sent/unknown deben verificarse antes.
             actionable: pendingSet.has(key) && (
               !ord?.charge_requested_at || ord?.charge_status === 'failed' ||
               (['delivered','read'].includes(ord?.charge_status) &&
