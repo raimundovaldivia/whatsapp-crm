@@ -30,7 +30,7 @@ test('cash corrections are scoped, transactional and replace the receipt with no
       CREATE TABLE users (id int, organization_id int, name text, email text, merged_into_user_id int);
       INSERT INTO orders VALUES (40, 2, '14900', 'paid', 'efectivo', 14900, 0, NULL, '2025-12-30', 5, NOW(), false, '{}');
       INSERT INTO users VALUES (7, 2, 'Receptor de prueba', NULL, NULL), (8, 3, 'Otra tienda', NULL, NULL);
-      INSERT INTO delivery_routes VALUES (9, 2, 5, 'completed', '[{"source":"bot","id":40}]',
+      INSERT INTO delivery_routes VALUES (9, 2, 5, 'cancelled', '[{"source":"bot","id":40}]',
         '{"bot_40":"entregado"}', '{"bot_40":"efectivo"}', '{"bot_40":{"cash":14900,"transfer":0}}');
     `);
     const source = readFileSync(join(__dirname, '../src/routes/delivery.js'), 'utf8');
