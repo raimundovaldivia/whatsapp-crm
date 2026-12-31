@@ -70,7 +70,7 @@ module.exports = {
       ],
     ],
     extra: {
-      releaseVersion: '1.4.1',
+      releaseVersion: '1.4.2',
       apiUrl: process.env.EXPO_PUBLIC_API_URL || null,
       eas: { projectId: '2a8cb9c5-30f8-44bc-812b-35c51e758b49' },
     },
