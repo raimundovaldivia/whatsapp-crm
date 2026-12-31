@@ -49,6 +49,26 @@ test('un solo aviso de entrega incluye el saldo, la cuenta y la solicitud de com
   }
 });
 
+test('una entrega prepagada confirma la entrega y agradece sin solicitar el pago', async () => {
+  const { notices, requests, sends } = fixture();
+  await notices.send(1, { phone: '56911112222', customerName: 'Ana Soto', orderName: '#DR-42' }, {
+    kind: 'entregado', prepaid: true, paymentMethod: 'transferencia', transferBalance: 9000,
+  });
+  assert.deepEqual(sends, ['Hola, Ana 😊 Confirmamos la entrega de tu pedido #DR-42. ¡Gracias por comprar en Diez Ríos! 🥚']);
+  assert.equal(requests.length, 0);
+});
+
+test('un comprobante en revisión se reconoce en el aviso de entrega sin pedir otro ni confirmar el pago', async () => {
+  const { notices, requests, sends } = fixture();
+  await notices.send(1, { phone: '56911112222', orderName: '#DR-42' }, {
+    kind: 'entregado', receiptUnderReview: true, paymentMethod: 'transferencia', transferBalance: 9000,
+  });
+  assert.match(sends[0], /entrega de tu pedido #DR-42/);
+  assert.match(sends[0], /Recibimos un comprobante y lo estamos revisando/);
+  assert.doesNotMatch(sends[0], /Monto a pagar|Cuenta Vista|envíanos|pago confirmado|\$9\.000/i);
+  assert.equal(requests.length, 0);
+});
+
 test('la IA redacta el cobro y los datos de transferencia y el importe se insertan del registro', async () => {
   const { notices, sends, requests } = fixture({ compose: () => 'NOMBRE, ¿nos ayudas a verificar el pago de PEDIDO por TOTAL?' });
   const { text } = await notices.send(1, { phone: '56911112222', customerName: 'Ana Soto', orderName: '#DR-828' },
