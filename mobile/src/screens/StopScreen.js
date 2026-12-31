@@ -45,6 +45,17 @@ export default function StopScreen({ route: navRoute, navigation }) {
   const [outcomeReason, setOutcomeReason] = useState('');
   const [postponeDate,   setPostponeDate]   = useState(null); // YYYY-MM-DD
   const [paidWith,      setPaidWith]      = useState(recordedPayment);
+  const [cashEditor, setCashEditor] = useState(null);
+  const [cashReceipt, setCashReceipt] = useState(null);
+  useEffect(() => {
+    if (!alreadyDelivered || recordedPayment !== 'efectivo' || isGroup) return;
+    let active = true;
+    getRoute(routeId).then(route => {
+      const amounts = route.stop_payment_amounts?.[stopKey];
+      if (active && amounts?.cashDeclared) setCashReceipt({ cash: amounts.cash, balance: amounts.cashBalance });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [alreadyDelivered, recordedPayment, isGroup, routeId, stopKey]);
   const [splitPayment,  setSplitPayment]  = useState(false);
   const [splitCash,     setSplitCash]     = useState('');
   // Nota que el repartidor puede dejar en la parada (ej: "dejé con conserje").
@@ -407,6 +418,9 @@ export default function StopScreen({ route: navRoute, navigation }) {
       );
       setStatus(newStatus);
       setPaidWith(resp?.prepaid ? 'prepaid' : paymentMethod || null);
+      const amounts = resp?.stopPaymentAmounts?.[stopKey];
+      if (amounts?.cashDeclared) setCashReceipt({ cash: amounts.cash, balance: amounts.cashBalance });
+      setCashEditor(null);
       setDone(true);
       setAskingPayment(false);
       if (typeof onComplete === 'function') onComplete(newStatus);
@@ -444,7 +458,71 @@ export default function StopScreen({ route: navRoute, navigation }) {
     }
   }
 
+  async function openCashCorrection() {
+    setLoading(true);
+    try {
+      const route = await getRoute(routeId);
+      const current = route.orders?.find(order => `${order.source}_${order.id}` === stopKey);
+      const amounts = route.stop_payment_amounts?.[stopKey];
+      if (!current) throw new Error('Actualiza la ruta antes de corregir el cobro.');
+      const total = Math.round(Number(current.totalPrice) || 0);
+      setCashEditor({ mode: 'correction', total, input: String(amounts?.cash ?? total) });
+    } catch (err) {
+      Alert.alert('No se pudo abrir el cobro', err.response?.data?.error || err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function submitCashAmount() {
+    const cash = Number(cashEditor.input);
+    if (cashEditor.mode === 'delivery') {
+      await submit(deliveryStatus, 'efectivo', null, undefined, { cash, transfer: 0 });
+      return;
+    }
+    setLoading(true);
+    try {
+      const result = await correctStopPayment(routeId, stopKey, paidWith, 'efectivo', {
+        paymentCashAmount: cash, expectedTotal: cashEditor.total,
+      });
+      setPaidWith('efectivo');
+      setCashReceipt({ cash: result.cash, balance: result.cashBalance });
+      setCashEditor(null);
+    } catch (err) {
+      Alert.alert('No se pudo corregir el cobro', err.response?.data?.error || err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function cashAmountForm() {
+    const cash = Number(cashEditor.input);
+    const valid = cashEditor.input !== '' && Number.isSafeInteger(cash) && cash <= cashEditor.total
+      && (!isGroup || cash === cashEditor.total);
+    return (
+      <View style={s.splitBox}>
+        <Text style={s.splitTitle}>Efectivo recibido</Text>
+        <TextInput accessibilityLabel="Monto recibido en efectivo" keyboardType="number-pad"
+          value={cashEditor.input} onChangeText={input => setCashEditor(prev => ({ ...prev, input: input.replace(/\D/g, '') }))}
+          editable={!loading} style={s.splitInput} />
+        <Text style={s.splitSummaryText}>Saldo pendiente {CLP(Math.max(0, cashEditor.total - cash))}</Text>
+        {isGroup && <Text style={s.splitLabel}>Para un pago parcial, abre el pedido individual.</Text>}
+        <TouchableOpacity style={[s.payBtn, s.payCash, (!valid || loading) && s.btnDisabled]}
+          disabled={!valid || loading} onPress={submitCashAmount}>
+          <Text style={s.payBtnText}>Guardar efectivo</Text>
+        </TouchableOpacity>
+        <TouchableOpacity disabled={loading} onPress={() => setCashEditor(null)}>
+          <Text style={s.payCancel}>Cancelar</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
   function confirmPaymentCorrection() {
+    if (paidWith === 'transferencia' && !isGroup && !stop.isReturn) {
+      void openCashCorrection();
+      return;
+    }
     const method = paidWith === 'efectivo' ? 'transferencia' : 'efectivo';
     const label = method === 'efectivo' ? 'Efectivo' : 'Transferencia';
     Alert.alert(
@@ -459,6 +537,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
           try {
             const result = await correctStopPayment(routeId, stopKey, paidWith, method);
             setPaidWith(result.paymentMethod);
+            setCashReceipt(null);
           } catch (err) {
             Alert.alert('No se pudo corregir el pago', err.response?.data?.error || err.message);
           } finally {
@@ -656,7 +735,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
       )}
 
       {/* ─── Acciones ─── */}
-      {done ? (
+      {cashEditor ? cashAmountForm() : done ? (
         <View style={s.doneBox}>
           <Text style={s.doneIcon}>{status === 'entregado' ? '✅' : status === 'partial' ? '📦' : status === 'postponed' ? '📅' : status === 'cancelled' ? '🚫' : '📵'}</Text>
           <Text style={s.doneText}>
@@ -666,12 +745,19 @@ export default function StopScreen({ route: navRoute, navigation }) {
           {status === 'postponed' && <Text style={s.donePay}>Vuelve a "por despachar" para la ruta de ese día</Text>}
           {status === 'cancelled' && <Text style={s.donePay}>El pedido quedó cancelado definitivamente</Text>}
           {status === 'not_delivered' && <Text style={s.donePay}>El pedido no fue modificado</Text>}
-          {paidWith === 'efectivo'     && <Text style={s.donePay}>💵 Pagado en efectivo</Text>}
+          {paidWith === 'efectivo' && <Text style={s.donePay}>{cashReceipt
+            ? `Efectivo recibido ${CLP(cashReceipt.cash)} · Saldo pendiente ${CLP(cashReceipt.balance)}`
+            : 'Efectivo registrado'}</Text>}
           {paidWith === 'prepaid' && <Text style={s.donePay}>Pagado antes de la entrega</Text>}
           {paidWith === 'transferencia' && <Text style={s.donePay}>🏦 Por transferencia — queda pendiente el comprobante</Text>}
           {paidWith === 'mixto' && <Text style={s.donePay}>💵🏦 Pago mixto registrado — la transferencia queda pendiente de conciliación</Text>}
           {['entregado', 'partial'].includes(status) ? (
             <>
+              {!isGroup && !stop.isReturn && ['efectivo', 'transferencia'].includes(paidWith) && (
+                <TouchableOpacity style={s.partialActionBtn} onPress={openCashCorrection} disabled={loading}>
+                  <Text style={s.partialActionTitle}>Corregir efectivo recibido</Text>
+                </TouchableOpacity>
+              )}
               {['efectivo', 'transferencia'].includes(paidWith) && (
                 <TouchableOpacity style={s.partialActionBtn} onPress={confirmPaymentCorrection} disabled={loading}>
                   {loading ? <ActivityIndicator color={C.muted} /> : <Text style={s.partialActionTitle}>Cambiar método de pago</Text>}
@@ -845,7 +931,11 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
           <TouchableOpacity
             style={[s.payBtn, s.payCash, loading && s.btnDisabled]}
-            onPress={() => submit(deliveryStatus, 'efectivo')}
+            onPress={() => {
+              if (stop.isReturn) { void submit(deliveryStatus, 'efectivo'); return; }
+              const total = Math.round(paymentOrderTotal + extrasTotal);
+              setCashEditor({ mode: 'delivery', total, input: String(total) });
+            }}
             disabled={loading}
             activeOpacity={0.85}>
             {loading ? <ActivityIndicator color="#fff" /> : (
