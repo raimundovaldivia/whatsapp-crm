@@ -3618,10 +3618,13 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                   setPreviewIdx(0);
                 }}
                 style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textPrimary, border: `1px solid ${colors.border}` }} />
-              {leadSince && <button type="button" aria-label="Quitar fecha de ingreso de leads"
-                disabled={sending || drafting || !!reviewPlan || journeyPlanning}
-                onClick={() => { setLeadSince(''); setPreviewIdx(0); }}>Limpiar</button>}
             </label>
+            {leadSince && <button type="button" aria-label="Quitar fecha de ingreso de leads"
+              disabled={sending || drafting || !!reviewPlan || journeyPlanning}
+              onClick={() => { setLeadSince(''); setPreviewIdx(0); }}
+              style={{ padding: '7px 10px', borderRadius: 7, backgroundColor: colors.bgCard, color: colors.textSecondary, border: `1px solid ${colors.border}` }}>
+              Limpiar fecha
+            </button>}
             {audienceSegment === 'custom' && (
               <div role="group" aria-label="Rango de cantidad de pedidos" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, color: colors.textSecondary }}>
                 {[['min', 'Mínimo'], ['max', 'Máximo']].map(([field, label]) => (
