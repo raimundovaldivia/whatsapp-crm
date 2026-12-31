@@ -190,11 +190,11 @@ test('los segmentos por pedidos respetan límites inclusivos y se combinan con u
 test('lead date includes the cutoff and excludes older, undated and converted leads', () => {
   const cutoff = '2026-12-20';
   const lead = { contact_type: 'lead', total_orders: 0 };
-  assert.equal(matchesLeadSince({ ...lead, first_contact_date: '2026-12-19' }, cutoff), false);
-  assert.equal(matchesLeadSince({ ...lead, first_contact_date: cutoff }, cutoff), true);
-  assert.equal(matchesLeadSince({ ...lead, first_contact_date: '2026-12-31' }, cutoff), true);
+  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: '2026-12-19' }, cutoff), false);
+  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: cutoff }, cutoff), true);
+  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: '2026-12-31' }, cutoff), true);
   assert.equal(matchesLeadSince(lead, cutoff), false);
-  assert.equal(matchesLeadSince({ ...lead, first_contact_date: cutoff, total_orders: 1 }, cutoff), false);
-  assert.equal(matchesLeadSince({ ...lead, first_contact_date: cutoff, contact_type: 'customer' }, cutoff), false);
+  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: cutoff, total_orders: 1 }, cutoff), false);
+  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: cutoff, contact_type: 'customer' }, cutoff), false);
   assert.equal(matchesLeadSince(lead, ''), true);
 });
