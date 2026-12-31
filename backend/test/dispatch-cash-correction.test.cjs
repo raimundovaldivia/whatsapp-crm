@@ -79,3 +79,38 @@ test('cash corrections are scoped, transactional and replace the receipt with no
     await db.close();
   }
 });
+
+test('the dispatch list loads the current payment for deliveries on cancelled routes', async () => {
+  const route = {
+    id: 9, status: 'cancelled', created_at: '2025-12-29T17:00:00Z',
+    orders: [{ source: 'bot', id: 40, totalPrice: 14900 }, { source: 'bot', id: 41 }],
+    stop_statuses: { bot_40: 'entregado' }, stop_payments: { bot_40: 'efectivo' },
+    stop_payment_amounts: { bot_40: { cash: 11000, transfer: 0, cashDeclared: true } },
+  };
+  const pool = { async query(sql, args) {
+    if (sql.includes('FROM delivery_routes')) return { rows: sql.includes("status <> 'draft'") ? [route] : [] };
+    if (sql.includes('FROM orders WHERE')) {
+      assert.deepEqual(args, [2, [40, 41]]);
+      return { rows: [{ id: '40', total_price: '11000', status: 'paid', payment_method: 'efectivo' }] };
+    }
+    if (sql.includes('FROM delivery_cash_collections')) return { rows: [] };
+    throw new Error('Unexpected query');
+  } };
+  const source = readFileSync(join(__dirname, '../src/routes/delivery.js'), 'utf8');
+  const start = source.indexOf("router.get('/dispatches'");
+  const end = source.indexOf('\n});', start) + '\n});'.length;
+  let handler;
+  const setup = new Function('router', 'requireRole', 'getPool', 'jsonList', 'collection',
+    'normalizeOrderLabel', 'addressDetails', 'cashCollectionJson', source.slice(start, end));
+  setup({ get(_path, _roles, callback) { handler = callback; } }, () => {}, () => pool, rows => rows || [],
+    { getPendingCharges: async () => [] }, label => label, () => ({}), 'NULL');
+  let result;
+  await handler({ orgId: 2, query: { from: '2025-12-29', to: '2025-12-29' } }, {
+    json(data) { result = data; },
+    status(code) { throw new Error('Dispatch list failed: ' + code); },
+  });
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].total, 11000);
+  assert.equal(result.rows[0].cash_balance, 0);
+  assert.equal(result.rows[0].paid, true);
+});
