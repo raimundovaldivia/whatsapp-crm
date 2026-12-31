@@ -6,7 +6,7 @@ import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
 import { useTheme } from '../theme.js';
 import './PaymentAccountsPanel.css';
 import OrderPaymentDialog from './OrderPaymentDialog.jsx';
-import { collectionOrders, groupByDeliveryRoute, orderPaymentEditPayload, saveCollectionPayment } from '../utils/account-collection.mjs';
+import { collectionOrders, groupByDeliveryRoute, matchesCollectionSearch, orderPaymentEditPayload, saveCollectionPayment } from '../utils/account-collection.mjs';
 
 const CLP = value => `$${Math.round(Number(value) || 0).toLocaleString('es-CL')}`;
 const todayMonth = () => new Date().toLocaleDateString('en-CA', { year:'numeric', month:'2-digit', timeZone:'America/Santiago' }).slice(0, 7);
@@ -150,7 +150,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const loadedMonthRef = useRef(null);
   const [onlyDebtors, setOnlyDebtors] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
-  const [transferFilter, setTransferFilter] = useState('all');
+  const [methodFilter, setMethodFilter] = useState('all');
   const [clientTypeFilter, setClientTypeFilter] = useState('all');
   const [query, setQuery] = useState('');
   const [view, setView] = useState('accounts');
@@ -562,37 +562,39 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     const source = (data?.accounts || []).filter(account =>
       clientTypeFilter === 'all' || (account.client_type === 'empresa' ? 'empresa' : 'personal') === clientTypeFilter
     );
-    if (statusFilter === 'all' && transferFilter === 'all') return source;
+    if (statusFilter === 'all' && methodFilter === 'all') return source;
     return source
       .map(account => ({
         ...account,
         orders: account.orders.filter(order => {
           if (statusFilter !== 'all' && paymentStatus(order) !== statusFilter) return false;
-          if (transferFilter === 'all') return true;
+          if (methodFilter === 'all') return true;
           const hasTransfer = order.payment_method === 'transferencia'
             || (order.payment_method === 'mixto' && Number(order.transfer_amount) > 0);
-          return hasTransfer === (transferFilter === 'with');
+          if (methodFilter === 'with' || methodFilter === 'without') return hasTransfer === (methodFilter === 'with');
+          return order.payment_method === methodFilter;
         }),
       }))
       .filter(account => account.orders.length > 0);
-  }, [data, statusFilter, transferFilter, clientTypeFilter]);
-  const accounts = useMemo(() => filteredAccounts.filter(account => {
-    if (onlyDebtors && Number(account.closing_balance) <= 0) return false;
-    const q = query.toLowerCase().trim();
-    return !q || [account.customer_name, account.customer_phone].some(v => String(v || '').toLowerCase().includes(q));
+  }, [data, statusFilter, methodFilter, clientTypeFilter]);
+  const accounts = useMemo(() => filteredAccounts.flatMap(account => {
+    if (onlyDebtors && Number(account.closing_balance) <= 0) return [];
+    if (matchesCollectionSearch(query, { name: account.customer_name, phone: account.customer_phone })) return [account];
+    const orders = account.orders.filter(order => matchesCollectionSearch(query, { label: order.label, phone: order.customer_phone }));
+    return orders.length ? [{ ...account, orders }] : [];
   }), [filteredAccounts, onlyDebtors, query]);
 
   const orders = useMemo(() => collectionOrders(filteredAccounts, month, { query, onlyDebtors, from, to, byDelivery }), [filteredAccounts, month, query, onlyDebtors, from, to, byDelivery]);
   const selectedOrders = useMemo(() => {
     if (!selectedKeys.size) return [];
-    const source = byDelivery ? orders : (data?.accounts || []).flatMap(account => account.orders);
+    const source = view === 'accounts' ? accounts.flatMap(account => account.orders) : orders;
     const selected = new Map();
     for (const order of source) {
       const key = orderKey(order);
       if (selectedKeys.has(key) && paymentStatus(order) === 'pending') selected.set(key, order);
     }
     return [...selected.values()];
-  }, [byDelivery, orders, data, selectedKeys]);
+  }, [view, accounts, orders, selectedKeys]);
   const selectionTotal = selectedOrders.reduce((total, order) => total + Number(order.amount), 0);
   const visibleOrders = view === 'accounts' ? accounts.flatMap(account => account.orders) : orders;
   const chargeableOrders = visibleOrders.filter(canSendReminder);
@@ -899,7 +901,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             <span>Buscar</span>
             <span className="payment-accounts__search-input">
               <Search size={16} aria-hidden="true" />
-              <input aria-label="Buscar en cuenta corriente" type="search" value={query} onChange={e => setQuery(e.target.value)} placeholder={view === 'accounts' ? "Buscar persona, empresa o teléfono…" : byDelivery ? "Buscar ruta, pedido, cliente o teléfono…" : "Buscar pedido, cliente o teléfono…"} />
+              <input aria-label="Buscar en cuenta corriente" type="search" value={query} onChange={e => { setQuery(e.target.value); setSelectedKeys(new Set()); }} placeholder={byDelivery ? "Buscar ruta, pedido, cliente o teléfono…" : "Buscar pedido, cliente o teléfono…"} />
             </span>
           </label>
           <label className="payment-accounts__field">
@@ -915,13 +917,17 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             </select>
           </label>
           <label className="payment-accounts__field">
-            <span>Transferencia</span>
-            <select value={transferFilter} disabled={busy} onChange={e => {
-              setTransferFilter(e.target.value);
+            <span>Medio de pago</span>
+            <select value={methodFilter} disabled={busy} onChange={e => {
+              setMethodFilter(e.target.value);
               setSelectedKeys(new Set());
             }}>
               <option value="all">Todos los medios</option>
-              <option value="with">Con transferencia</option>
+              <option value="efectivo">Efectivo</option>
+              <option value="transferencia">Transferencia</option>
+              <option value="mixto">Mixto</option>
+              <option value="otro">Otro</option>
+              <option value="with">Con transferencia (incluye mixto)</option>
               <option value="without">Sin transferencia</option>
             </select>
           </label>
@@ -937,7 +943,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             </select>
           </label>
           <label className="payment-accounts__debt-filter">
-            <input type="checkbox" checked={onlyDebtors} onChange={e => setOnlyDebtors(e.target.checked)} /> Solo con deuda
+            <input type="checkbox" checked={onlyDebtors} onChange={e => { setOnlyDebtors(e.target.checked); setSelectedKeys(new Set()); }} /> Solo con deuda
           </label>
         </div>}
       </div>
@@ -959,8 +965,22 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         {!viewingHistory && view !== 'accounts' && <>
           <label style={{ color:colors.textSecondary }}>{byDelivery ? 'Reparto desde' : 'Cargo desde'} <input aria-label={byDelivery ? 'Reparto desde' : 'Cargo desde'} type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={inputStyle} /></label>
           <label style={{ color:colors.textSecondary }}>Hasta <input aria-label={byDelivery ? 'Reparto hasta' : 'Cargo hasta'} type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={inputStyle} /></label>
-          {(from || to) && <button style={inputStyle} onClick={() => { setFrom(''); setTo(''); }}>Limpiar fechas</button>}
         </>}
+        {!viewingHistory && (query || statusFilter !== 'all' || methodFilter !== 'all' || clientTypeFilter !== 'all'
+          || onlyDebtors || (view !== 'accounts' && (from || to))) && (
+          <button type="button" style={inputStyle} disabled={busy} onClick={() => {
+            setQuery('');
+            setStatusFilter('all');
+            setMethodFilter('all');
+            setClientTypeFilter('all');
+            setOnlyDebtors(false);
+            if (view !== 'accounts') {
+              setFrom('');
+              setTo('');
+            }
+            setSelectedKeys(new Set());
+          }}>Limpiar filtros</button>
+        )}
         {!viewingHistory && !loading && chargeableOrders.length > 0 && (
           <button type="button" style={inputStyle} disabled={busy}
             onClick={() => selectChargeable(chargeableOrders)}>
@@ -968,9 +988,9 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           </button>
         )}
       </div>
-      {view === 'accounts' && transferFilter !== 'all' && accounts.length > 0 && !loading && (
+      {view === 'accounts' && methodFilter !== 'all' && accounts.length > 0 && !loading && (
         <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
-          Los saldos corresponden al total de cada cuenta. El filtro de transferencia se aplica al detalle de pedidos.
+          Los saldos corresponden al total de cada cuenta. El filtro de medio de pago se aplica al detalle de pedidos.
         </div>
       )}
       {!viewingHistory && view !== 'accounts' && !loading && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
