@@ -99,3 +99,8 @@ test('collection search accepts an order number and a formatted phone', () => {
   assert.ok(matchesCollectionSearch('SURAMAR', order));
   assert.equal(matchesCollectionSearch('1263', order), false);
 });
+
+test('cash receipt payload includes the person who received it', () => {
+  const changes = { method: 'efectivo', paidOn: '2026-12-23', keepPending: false, receivedBy: 7 };
+  assert.equal(orderPaymentEditPayload(order, changes).receivedBy, 7);
+});
