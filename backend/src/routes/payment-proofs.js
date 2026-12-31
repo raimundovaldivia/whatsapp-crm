@@ -112,6 +112,24 @@ router.patch('/chat/:messageId', canReviewProofs, async (req, res) => {
   }
 });
 
+router.post('/chat/:messageId/pdf', canReviewProofs, async (req, res) => {
+  try {
+    const messageId = Number(req.params.messageId);
+    if (!Number.isInteger(messageId) || messageId < 1 || messageId > 2147483647) {
+      return res.status(400).json({ error: 'Mensaje inválido.' });
+    }
+    if (!await require('../services/commercial').permitted(req.orgId, 'payments')) {
+      return res.status(403).json({ error: 'Pagos no está habilitado.' });
+    }
+    const proof = await require('../services/pdf-payment-proof').processPdfMessage(req.orgId, messageId);
+    if (!proof) return res.status(422).json({ error: 'No se pudo identificar un comprobante de transferencia en el PDF.' });
+    res.set('Cache-Control', 'no-store').json({ proof });
+  } catch (err) {
+    if (!err.status) console.warn('[Payments] No se pudo reprocesar el PDF.');
+    res.status(err.status || 502).json({ error: err.status ? err.message : 'No se pudo leer el PDF. Intenta nuevamente.' });
+  }
+});
+
 router.get('/:id/account-verification', canReviewProofs, async (req, res) => {
   try {
     const proof = await chatProofs.getAccountProofDetails(db.getPool(), req.orgId, Number(req.params.id));
@@ -144,7 +162,7 @@ router.get('/:id/image', async (req, res) => {
     if (!proof) return res.status(404).json({ error: 'Comprobante no encontrado' });
 
     const wc = await db.getWhatsappConfig(req.orgId);
-    if (!String(proof.media_id || '').startsWith('evolution:') && (!wc || wc.provider !== 'kapso')) {
+    if (!/^(evolution|resel-pdf):/.test(String(proof.media_id || '')) && (!wc || wc.provider !== 'kapso')) {
       return res.status(400).json({ error: 'Configuración de WhatsApp no disponible' });
     }
 
@@ -152,6 +170,7 @@ router.get('/:id/image', async (req, res) => {
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Type', contentType);
+    if (contentType === 'application/pdf') res.attachment('comprobante.pdf');
     res.setHeader('Cache-Control', 'private, max-age=3600'); // caché 1h en el browser
     res.send(Buffer.from(data));
   } catch (err) {

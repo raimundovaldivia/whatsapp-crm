@@ -8,6 +8,12 @@ const mediaCache = require('./media-cache');
 async function getPaymentProofMedia(orgId, mediaRef, whatsappConfig) {
   const ref = String(mediaRef || '').trim();
   if (!ref) throw new Error('El comprobante no tiene imagen asociada');
+  const pdf = /^resel-pdf:(\d+)$/.exec(ref);
+  if (pdf) {
+    const blob = await require('../db/database').getMessageMediaBlob(orgId, Number(pdf[1]));
+    if (!blob || blob.content_type !== 'application/pdf') throw new Error('No se encontró el PDF original');
+    return { data: blob.data, contentType: blob.content_type };
+  }
   const cacheKey = `${orgId}:${ref}`;
   const cached = mediaCache.get(cacheKey);
   if (cached) return cached;
@@ -18,11 +24,12 @@ async function getPaymentProofMedia(orgId, mediaRef, whatsappConfig) {
     return media;
   }
 
+  const service = whatsappConfig?.provider === 'meta' ? require('./whatsapp') : kapsoService;
   const mediaUrl = ref.startsWith('https://')
     ? ref
-    : (await kapsoService.getMediaUrl(ref, whatsappConfig)).url;
+    : (await service.getMediaUrl(ref, whatsappConfig)).url;
   if (!mediaUrl) throw new Error('Kapso no entregó una URL para la imagen');
-  const media = await kapsoService.downloadMedia(mediaUrl, whatsappConfig);
+  const media = await service.downloadMedia(mediaUrl, whatsappConfig);
   mediaCache.set(cacheKey, media.data, media.contentType);
   return media;
 }

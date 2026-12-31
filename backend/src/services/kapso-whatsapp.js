@@ -342,6 +342,7 @@ function parseWebhookMessage(body, event) {
       type:        message.type,
       text,
       mediaId,
+      ...(message.type === 'document' ? { mimeType: message.document?.mime_type, fileName: message.document?.filename } : {}),
       mediaUrl,   // URL directa de descarga (usar esta cuando esté disponible)
       location,
       interactiveId,

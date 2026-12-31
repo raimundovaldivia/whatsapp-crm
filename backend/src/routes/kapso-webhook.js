@@ -719,11 +719,53 @@ async function handleAdminReply(org, whatsappConfig, parsed, service = kapsoServ
  * Maneja una imagen entrante como posible comprobante de pago.
  * Guarda el comprobante, responde al cliente y notifica al admin.
  */
+async function handlePdfAttachment(org, whatsappConfig, parsed, { service, eventIo, channelId, dispatcher }) {
+  const { processPdfMessage } = require('../services/pdf-payment-proof');
+  const mediaId = parsed.mediaUrl || parsed.mediaId;
+  const conversation = await db.upsertConversation(org.id, parsed.from, parsed.contactName, channelId);
+  if (dispatcher) await db.setAgentMode(conversation.id, 'human');
+  const content = [parsed.fileName, parsed.text].filter((part, index, all) => part && all.indexOf(part) === index).join('\n') || 'Documento PDF';
+  const message = await db.saveMessage({ conversationId: conversation.id, whatsappMessageId: parsed.messageId,
+    direction: 'inbound', content, type: 'document', sentBy: 'client', mediaId });
+  if (!message) return;
+  await db.updateConversationLastMessage(conversation.id, content, true);
+  await db.updateLastInbound(conversation.id);
+  const emitMessage = async saved => eventIo?.to(`org_${org.id}`).emit(`new_message_${org.id}`, {
+    message: saved, conversation: await db.getConversationById(conversation.id),
+  });
+  await emitMessage(message);
+  if (!await require('../services/commercial').permitted(org.id, 'payments')) return;
+  const proof = await processPdfMessage(org.id, message.id, async () => {
+    const url = parsed.mediaUrl || (await service.getMediaUrl(parsed.mediaId, whatsappConfig)).url;
+    return service.downloadMedia(url, whatsappConfig);
+  });
+  if (!proof || proof.duplicate || dispatcher
+    || (await db.getConversationById(conversation.id))?.agent_mode !== 'ai') return;
+
+  const reply = 'Recibimos tu comprobante. Vamos a revisarlo y te confirmamos por aquí. ¡Gracias!';
+  const sent = await service.sendTextMessage(parsed.from, reply, whatsappConfig).catch(() => null);
+  if (!sent) return;
+  const saved = await db.saveMessage({ conversationId: conversation.id, direction: 'outbound',
+    whatsappMessageId: require('../services/whatsapp-provider').messageId(sent) || null,
+    content: reply, sentBy: 'ai', agentType: 'system' });
+  if (!saved) return;
+  await db.updateConversationLastMessage(conversation.id, reply);
+  await emitMessage(saved);
+}
+
 async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
   const service = options.service || kapsoService;
   const eventIo = options.io || io;
   const channelId = options.channelId || null;
   const dispatcher = options.dispatcher === true;
+  if (parsed.type === 'document' && require('../services/pdf-payment-proof').isPdfAttachment(parsed)) {
+    try {
+      return await handlePdfAttachment(org, whatsappConfig, parsed, { service, eventIo, channelId, dispatcher });
+    } catch {
+      console.warn('[Payments] No se pudo procesar el PDF recibido por WhatsApp.');
+      return;
+    }
+  }
   try {
     const commercial = require('../services/commercial');
     const payments = await commercial.permitted(org.id,'payments');
@@ -963,6 +1005,8 @@ async function handlePaymentProof(org, whatsappConfig, parsed, options = {}) {
       amountMatches,
       status:             proofStatus,
     });
+
+    if (!proof) return; // La misma transferencia ya llegó como PDF.
 
     // Actualizar estado del pedido. Un pedido YA ENTREGADO no retrocede a
     // "pago recibido": se queda en entregado y el comprobante pre_verified lo

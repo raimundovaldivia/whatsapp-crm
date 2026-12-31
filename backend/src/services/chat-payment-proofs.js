@@ -428,4 +428,81 @@ async function updateAccountLinks(pool, orgId, userId, proofId, input) {
   });
 }
 
-module.exports = { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts };
+async function getPdfMessage(client, orgId, messageId) {
+  const { rows: [message] } = await client.query(
+    `SELECT m.id, m.media_id, m.conversation_id, m.created_at, c.phone_number, c.contact_name
+       FROM messages m JOIN conversations c ON c.id=m.conversation_id
+      WHERE c.organization_id=$1 AND m.id=$2 AND m.direction='inbound'
+        AND m.type='document' AND NULLIF(m.media_id,'') IS NOT NULL`,
+    [orgId, messageId]
+  );
+  if (!message) throw failure(404, 'Documento del chat no encontrado.');
+  return message;
+}
+
+async function findTransferProof(client, orgId, { customerPhone, amount, reference, date }, pdfOnly = false) {
+  const number = phone(customerPhone);
+  const operatorId = String(reference || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!number || operatorId.length < 4 || !amount || !date) return null;
+  const phones = /^569\d{8}$/.test(number) ? [number, number.slice(2)] : [number];
+  const { rows: [proof] } = await client.query(
+    `SELECT id, order_id, status FROM payment_proofs
+      WHERE organization_id=$1 AND status<>'rejected'
+        AND extracted_amount=$2 AND extracted_date=$3
+        AND regexp_replace(upper(extracted_reference),'[^A-Z0-9]','','g')=$4
+        AND regexp_replace(split_part(split_part(customer_phone,'@',1),':',1),'[^0-9]','','g')=ANY($5::text[])
+        AND (NOT $6::boolean OR media_id LIKE 'resel-pdf:%')
+      ORDER BY (status='verified') DESC, id LIMIT 1`,
+    [orgId, amount, date, operatorId, phones, pdfOnly]
+  );
+  return proof || null;
+}
+
+async function getExistingPdfProof(client, orgId, message) {
+  const { rows: [proof] } = await client.query(
+    `SELECT id, order_id, status FROM payment_proofs
+      WHERE organization_id=$1 AND media_id IN ($2,$3) AND conversation_id=$4 ORDER BY id LIMIT 1`,
+    [orgId, `resel-pdf:${message.id}`, message.media_id, message.conversation_id]
+  );
+  return proof || null;
+}
+
+async function recordPdfProof(pool, orgId, messageId, analysis) {
+  return withProofTransaction(pool, orgId, async client => {
+    const message = await getPdfMessage(client, orgId, messageId);
+    const mediaId = `resel-pdf:${messageId}`;
+    const existing = await getExistingPdfProof(client, orgId, message);
+    if (existing) return { ...existing, duplicate: true };
+    const { amount, date, reference, bank, confidence } = analysis;
+    const duplicate = await findTransferProof(client, orgId, { customerPhone: message.phone_number, amount, reference, date });
+    if (duplicate) return { ...duplicate, duplicate: true };
+
+    let order = null;
+    if (analysis.recipientMatches && confidence === 'high' && amount && reference && date) {
+      const number = phone(message.phone_number);
+      const phones = /^569\d{8}$/.test(number) ? [number, number.slice(2)] : [number].filter(Boolean);
+      const candidates = await getOrders(client, orgId, message, null, phones);
+      const received = new Date(message.created_at).getTime();
+      const transferDay = new Date(date).getTime();
+      const matches = candidates.filter(candidate => {
+        const created = new Date(candidate.created_at).getTime();
+        return Number(candidate.proof_count) === 0 && balance(candidate) === amount
+          && created <= received && created >= received - 60 * 86400000
+          && transferDay >= created - 86400000 && transferDay <= received + 86400000
+          && ['sent', 'nuevo', 'por_despachar', 'en_camino', 'asignado_ruta', 'entregado', 'payment_received'].includes(candidate.status);
+      });
+      if (matches.length === 1) order = matches[0];
+    }
+    const { rows: [proof] } = await client.query(
+      `INSERT INTO payment_proofs (organization_id,conversation_id,order_id,media_id,customer_phone,
+         customer_name,extracted_amount,extracted_date,extracted_bank,extracted_reference,ai_confidence,amount_matches,status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'pending') RETURNING id,order_id,status`,
+      [orgId, message.conversation_id, order?.id ?? null, mediaId, message.phone_number, message.contact_name,
+        amount, date, bank, reference, confidence, order ? true : null]
+    );
+    return proof;
+  });
+}
+
+module.exports = { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts,
+  withProofTransaction, getPdfMessage, getExistingPdfProof, findTransferProof, recordPdfProof };

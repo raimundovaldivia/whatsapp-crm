@@ -9,13 +9,13 @@ export async function fetchPaymentProofImage(proofId) {
 
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
-    throw new Error(payload?.error || 'No se pudo cargar la imagen');
+    throw new Error(payload?.error || 'No se pudo cargar el comprobante');
   }
 
   const blob = await response.blob();
   if (!authSession.isCurrent(token)) throw new Error('La sesión cambió');
-  if (!blob.type.startsWith('image/')) {
-    throw new Error('El archivo recibido no es una imagen válida');
+  if (!['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'application/pdf'].includes(blob.type)) {
+    throw new Error('El formato del comprobante no es compatible');
   }
   return blob;
 }

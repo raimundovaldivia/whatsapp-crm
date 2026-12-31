@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { formatTime } from '../utils/dates.js';
 import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus, Reply, MapPin, X } from 'lucide-react';
 import { useTheme } from '../theme.js';
-import { API_BASE, conversationsAPI } from '../utils/api.js';
+import { API_BASE, conversationsAPI, paymentProofsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
 
 /** URL autenticada para media (imagen/audio) — requiere _token en query param.
@@ -66,6 +66,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
   const { colors, isDark } = useTheme();
   const [mediaFailed, setMediaFailed] = useState(false);
   const [queueError, setQueueError] = useState('');
+  const [pdfReview, setPdfReview] = useState({ busy: false, notice: '' });
   const [queueBusy, setQueueBusy] = useState(false);
   const [showReactions, setShowReactions] = useState(false);
   const [sendingReaction, setSendingReaction] = useState(false);
@@ -104,6 +105,21 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
     finally { setQueueBusy(false); }
   };
   const isOutbound = message.direction === 'outbound';
+  const isInboundPdf = !isOutbound && message.type === 'document'
+    && /(?:\.pdf\b|^Documento PDF$)/i.test(String(message.content || '').split('\n')[0])
+    && ['owner', 'admin', 'supervisor'].includes(JSON.parse(localStorage.getItem('crm_user') || '{}')?.role);
+  const processPdf = async () => {
+    setPdfReview({ busy: true, notice: '' });
+    try {
+      const proof = await paymentProofsAPI.processChatPdf(message.id);
+      const notice = proof.duplicate ? 'Este comprobante ya está en Pagos.'
+        : proof.order_id ? `Comprobante por revisar para #DR-${proof.order_id}.`
+        : 'Comprobante por revisar en Pagos. Selecciona el pedido correspondiente.';
+      setPdfReview({ busy: false, notice });
+    } catch (error) {
+      setPdfReview({ busy: false, notice: error.response?.data?.error || 'No se pudo procesar el PDF.' });
+    }
+  };
   const isAI = message.sent_by === 'ai';
   const driverName = message.agent_type?.startsWith('driver:')
     ? message.agent_type.slice('driver:'.length).trim()
@@ -245,6 +261,12 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
                 <FileText size={22} color={colors.purple} />
                 <span style={{ fontSize:'13px', fontWeight:600, overflowWrap:'anywhere' }}>{String(message.content || '📎 Archivo').split('\n')[0].replace(/^📎\s*/, '')}</span>
               </a>
+              {isInboundPdf && <div style={{ marginTop: 6 }}>
+                <button type="button" onClick={processPdf} disabled={pdfReview.busy}>
+                  {pdfReview.busy ? 'Procesando PDF…' : 'Procesar como comprobante'}
+                </button>
+                {pdfReview.notice && <div role="status">{pdfReview.notice}</div>}
+              </div>}
               {String(message.content || '').includes('\n') && <p style={{ margin:'6px 3px 0', fontSize:'12px', color:colors.textSecondary, whiteSpace:'pre-wrap' }}>{String(message.content).split('\n').slice(1).join('\n')}</p>}
               <div style={{ display:'flex', alignItems:'center', gap:'3px', justifyContent:'flex-end', marginTop:'5px' }}><span style={{ fontSize:'11px', color:colors.textSecondary }}>{time}</span>{isOutbound && <StatusIcon status={message.status} />}</div>
             </div>

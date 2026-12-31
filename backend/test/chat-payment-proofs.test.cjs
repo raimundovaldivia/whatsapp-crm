@@ -2,7 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PGlite } = require('@electric-sql/pglite');
 const { ensureOrderInstallments, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks } = require('../src/db/setup');
-const { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts } = require('../src/services/chat-payment-proofs');
+const { getContext, updateFromChat, getAccountProofDetails, verifyFromAccounts,
+  findTransferProof, recordPdfProof } = require('../src/services/chat-payment-proofs');
 
 test('chat vouchers apply once, support installments and keep existing paid orders intact', async t => {
   const db = new PGlite();
@@ -217,6 +218,34 @@ test('chat vouchers apply once, support installments and keep existing paid orde
   assert.deepEqual((await db.query("SELECT order_id,amount FROM payment_account_credits WHERE proof_id=110")).rows,
     [{ order_id: 21, amount: 500 }]);
   await assert.rejects(verifyAccount(111, 21, 21500, 'op21000'), { status: 409 });
+
+  await db.exec(`
+    ALTER TABLE messages ADD COLUMN created_at timestamptz DEFAULT NOW();
+    ALTER TABLE payment_proofs ADD COLUMN extracted_date text, ADD COLUMN extracted_bank text, ADD COLUMN ai_confidence text;
+    INSERT INTO messages (id,conversation_id,direction,type,media_id) VALUES
+      (11,1,'inbound','document','pdf1'), (12,1,'inbound','document','pdf2'),
+      (13,1,'inbound','document','pdf3'), (14,1,'inbound','document','pdf4'),
+      (15,1,'outbound','document','pdf5'), (16,1,'inbound','document','pdf6');
+    INSERT INTO orders (id,organization_id,conversation_id,status,total_price,payment_method) VALUES
+      (31,1,1,'entregado',17597,'transferencia'), (32,1,1,'entregado',18000,'transferencia'),
+      (33,1,1,'entregado',18000,'transferencia'), (34,2,3,'entregado',17597,'transferencia');
+  `);
+  const date = new Date().toISOString().slice(0,10);
+  const voucher = { date, amount: 17597, reference: '00123456', bank: 'Banco de prueba', confidence: 'high', recipientMatches: true };
+  await assert.rejects(recordPdfProof(pool, 2, 11, voucher), { status: 404 });
+  await assert.rejects(recordPdfProof(pool, 1, 15, voucher), { status: 404 });
+  const pdf = await recordPdfProof(pool, 1, 11, voucher);
+  assert.equal(pdf.order_id, 31);
+  assert.equal(pdf.status, 'pending');
+  assert.deepEqual((await db.query('SELECT status FROM orders WHERE id=31')).rows, [{ status: 'entregado' }]);
+  assert.deepEqual(await recordPdfProof(pool, 1, 11, voucher), { ...pdf, duplicate: true });
+  assert.deepEqual(await recordPdfProof(pool, 1, 12, voucher), { ...pdf, duplicate: true });
+  assert.deepEqual(await findTransferProof(pool, 1, { ...voucher, customerPhone:'911111111' }, true), pdf);
+  assert.equal((await recordPdfProof(pool, 1, 13, { ...voucher, amount: 18000, reference: 'OP-18000' })).order_id, null);
+  await db.exec('DELETE FROM orders WHERE id=33');
+  assert.equal((await recordPdfProof(pool, 1, 14, { ...voucher, amount: 18000, reference:'OP-18001', recipientMatches: false })).order_id, null);
+  assert.equal((await recordPdfProof(pool, 1, 16, { ...voucher, amount: 18001, reference:'OP-18002' })).order_id, null);
+
 
   async function rejectDuplicate() {
     await apply(2, 1, 'link');
