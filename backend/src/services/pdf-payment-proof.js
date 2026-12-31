@@ -33,7 +33,7 @@ function recipientMatches(raw, details) {
     && destinationName && normalized(holder) === destinationName));
 }
 
-async function pdfBlocks(data) {
+async function withPdfDocument(data, read) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const assets = dirname(require.resolve('pdfjs-dist/package.json')).replace(/\\/g, '/') + '/';
   const task = getDocument({
@@ -42,7 +42,36 @@ async function pdfBlocks(data) {
     standardFontDataUrl: assets + 'standard_fonts/', cMapUrl: assets + 'cmaps/', useWorkerFetch: false,
   });
   try {
-    const document = await task.promise;
+    return await read(await task.promise);
+  } finally {
+    await task.destroy();
+  }
+}
+
+async function renderPage(document, page) {
+  const original = page.getViewport({ scale: 1 });
+  const viewport = page.getViewport({ scale: Math.min(2, 1500 / Math.max(original.width, original.height)) });
+  const factory = document.canvasFactory;
+  const target = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
+  try {
+    await page.render({ canvas: target.canvas, canvasContext: target.context, viewport }).promise;
+    return target.canvas.toBuffer('image/png').toString('base64');
+  } finally {
+    factory.destroy(target);
+  }
+}
+
+async function renderPaymentProofPage(data, pageNumber) {
+  if (!isPdf(data) || !Number.isSafeInteger(pageNumber) || pageNumber < 1) return null;
+  return withPdfDocument(data, async document => {
+    if (pageNumber > document.numPages) return null;
+    return { page: pageNumber, pages: document.numPages,
+      png: await renderPage(document, await document.getPage(pageNumber)) };
+  });
+}
+
+async function pdfBlocks(data) {
+  return withPdfDocument(data, async document => {
     if (!document.numPages || document.numPages > MAX_PAGES) return [];
     const blocks = [];
     for (let i = 1; i <= document.numPages; i++) {
@@ -52,21 +81,10 @@ async function pdfBlocks(data) {
       blocks.push({ type: 'text', text: `Página ${i}: ${pageText.slice(0, 7000)}` });
       // Formularios con texto parcial pueden tener el monto dentro de una imagen.
       if (pageText.length >= 400 && /\b(monto|importe)\b/i.test(pageText)) continue;
-      const original = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: Math.min(2, 1500 / Math.max(original.width, original.height)) });
-      const factory = document.canvasFactory;
-      const target = factory.create(Math.ceil(viewport.width), Math.ceil(viewport.height));
-      try {
-        await page.render({ canvas: target.canvas, canvasContext: target.context, viewport }).promise;
-        blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: target.canvas.toBuffer('image/png').toString('base64') } });
-      } finally {
-        factory.destroy(target);
-      }
+      blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: await renderPage(document, page) } });
     }
     return blocks;
-  } finally {
-    await task.destroy();
-  }
+  });
 }
 
 async function readPdfPaymentProof(data, transferDetails, read = request => client.messages.create(request)) {
@@ -120,4 +138,4 @@ async function processPdfMessage(orgId, messageId, download) {
   return analysis ? recordPdfProof(db.getPool(), orgId, messageId, analysis) : null;
 }
 
-module.exports = { PDF_TYPE, isPdf, isPdfAttachment, readPdfPaymentProof, processPdfMessage };
+module.exports = { PDF_TYPE, isPdf, isPdfAttachment, readPdfPaymentProof, processPdfMessage, renderPaymentProofPage };

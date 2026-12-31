@@ -25,3 +25,18 @@ export async function fetchPaymentProofImage(proofId) {
   }
   return blob;
 }
+
+export async function fetchPaymentProofPage(proofId, page, signal) {
+  const token = authSession.getToken();
+  const response = await fetch(`${paymentProofsAPI.imageUrl(proofId)}?previewPage=${encodeURIComponent(page)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  if (!response.ok) throw new Error('No se pudo generar la vista previa del comprobante');
+  const preview = await response.json();
+  if (!authSession.isCurrent(token)) throw new Error('La sesión cambió');
+  if (preview.page !== page || !Number.isInteger(preview.pages) || preview.pages < page || !preview.png) {
+    throw new Error('La vista previa del comprobante está incompleta');
+  }
+  return preview;
+}
