@@ -16,9 +16,10 @@ const paymentHistoryTime = new Intl.DateTimeFormat('es-CL', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Santiago',
 });
 const historyActions = { marked: 'Marcado como pagado', verified: 'Pago verificado con comprobante', reset: 'Pago restablecido' };
-const historyMethods = { efectivo: 'Efectivo', transferencia: 'Transferencia', mixto: 'Mixto' };
+const historyMethods = { efectivo: 'Efectivo', transferencia: 'Transferencia', mixto: 'Mixto', otro: 'Otro' };
 const orderKey = order => `${order.source}:${order.id}`;
 const isCashOrder = order => order.payment_method === 'efectivo';
+const isOtherOrder = order => order.payment_method === 'otro';
 const reminderCount = order => Number(order.charge_request_count) || 0;
 const voucherStatusLabels = { pending:'Pendiente', pre_verified:'Por revisar', verified:'Verificado', rejected:'Rechazado' };
 const collectionLabels = { in_collection: 'En cobranza', proof_under_review: 'Comprobante en revisión' };
@@ -103,6 +104,7 @@ function voucherRequestDraft(order, name, accounts) {
 }
 
 function paymentDescription(order) {
+  if (isOtherOrder(order)) return `${CLP(order.balance)} con medio de pago «Otro»`;
   if (order.installments?.length) return `el saldo de ${CLP(order.balance)} por transferencia`;
   if (order.payment_method === 'mixto') {
     return `${CLP(order.cash_amount)} en efectivo y ${CLP(order.transfer_amount)} por transferencia`;
@@ -112,6 +114,9 @@ function paymentDescription(order) {
 
 function evidenceLabel(order) {
   const evidence = order?.evidence;
+  if (isOtherOrder(order)) return order.paid
+    ? { text:'Otro · Pago registrado', color:'#22c55e' }
+    : { text:'Otro · Pago pendiente', color:'#f59e0b' };
   if (isCashOrder(order)) return order.cash_amount > 0
     ? { text:'Efectivo registrado', color:'#22c55e' }
     : { text:'Efectivo pendiente', color:'#f59e0b' };
@@ -641,7 +646,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const inputStyle = { background: colors.bgPanel, color: colors.textPrimary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '7px 10px' };
 
   const voucherButtons = order => {
-    if (isCashOrder(order)) return null;
+    if (isCashOrder(order) || isOtherOrder(order)) return null;
     const linkedId = order.evidence?.voucher_id;
     const count = order.evidence?.voucher_count ?? Number(Boolean(linkedId));
     const customerId = order.customer_reviewable_proof_id;
@@ -873,7 +878,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         <details className="payment-accounts__notes">
           <summary>Cómo se calculan los saldos</summary>
           <p>El saldo inicial se estableció en $0 al 1 de septiembre de 2026. El saldo de cada cierre pasa al período siguiente.</p>
-          <p>Total pedidos usa la fecha de creación. La cuenta corriente registra el cargo completo de cada entrega y separa el efectivo de las transferencias.</p>
+          <p>Total pedidos usa la fecha de creación. La cuenta corriente registra el cargo completo de cada entrega y distingue los pagos en efectivo, por transferencia y por otros medios.</p>
         </details>
 
         {viewingHistory ? (
@@ -1053,7 +1058,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             <td><div style={{ display:'flex', alignItems:'center', flexWrap:'wrap', gap:8 }}>
               <span style={{ color:ev.color }}>{ev.text}</span>{voucherButtons(order)}
             </div></td>
-            <td>{!isCashOrder(order) && <>
+            <td>{!isCashOrder(order) && !isOtherOrder(order) && <>
               {reminderCount(order)}{order.collection_status && <div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</div>}
             </>}</td>
             <td>{orderPaymentAction(order)}</td>
@@ -1100,9 +1105,9 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                       {payment.received_by_name && ` · Recibió ${payment.received_by_name}`}
                     </li>)}</ul>
                   </details>}
-                  {!isCashOrder(order) && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>}
-                  {!isCashOrder(order) && order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
-                  <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{!isCashOrder(order) && order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
+                  {!isCashOrder(order) && !isOtherOrder(order) && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Recordatorios enviados: {reminderCount(order)}</span>}
+                  {!isCashOrder(order) && !isOtherOrder(order) && order.collection_status && <span className="payment-accounts__detail" style={{ color:colors.textSecondary }}>{collectionLabels[order.collection_status]}</span>}
+                  <span className="payment-accounts__detail" style={{ color:ev.color, border:`1px solid ${ev.color}55`, borderRadius:'999px', padding:'4px 8px', display:'flex', gap:'4px', alignItems:'center' }}>{order.paid && <CheckCircle2 size={13} />}{ev.text}{!isCashOrder(order) && !isOtherOrder(order) && order.evidence?.score != null ? ` · ${order.evidence.score}/100` : ''}</span>
                   {voucherButtons(order)}
                   {chatButton(order, account.customer_name, order.customer_phone || account.customer_phone)}
                   <strong style={{ color:order.balance > 0 ? colors.amber : colors.success, minWidth:'105px', textAlign:'right' }}>{order.balance > 0 ? 'Saldo' : 'Pagado'} {CLP(order.balance > 0 ? order.balance : order.amount)}</strong>
