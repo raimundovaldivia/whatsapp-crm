@@ -3,11 +3,19 @@ export function collectionDate(value) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago' }).format(new Date(value));
 }
 
+export function matchesCollectionSearch(query, { name, phone, label, route } = {}) {
+  const term = query.trim().toLowerCase();
+  if (!term) return true;
+  if ([name, route].some(value => String(value || '').toLowerCase().includes(term))) return true;
+  if (label && String(label).toLowerCase().replace(/^#/, '').includes(term.replace(/^#/, '')) && term !== '#') return true;
+  const digits = term.replace(/\D/g, '');
+  return Boolean(digits && /^[\d+()\s-]+$/.test(term) && String(phone || '').replace(/\D/g, '').includes(digits));
+}
+
 // El detalle debe usar el mismo cierre mensual que la cuenta, incluso si se pagó después.
 export function collectionOrders(accounts, month, { query = '', onlyDebtors = false, from = '', to = '', byDelivery = false } = {}) {
   const [year, number] = month.split('-').map(Number);
   const end = Date.UTC(year, number, 1);
-  const q = query.trim().toLowerCase();
   return accounts.flatMap(account => account.orders.map(order => {
     const beforeClose = value => value && new Date(value).getTime() < end;
     const payments = Array.isArray(order.payment_parts)
@@ -21,8 +29,8 @@ export function collectionOrders(accounts, month, { query = '', onlyDebtors = fa
     const day = byDelivery ? order.delivery_route?.day : order.date;
     return (!onlyDebtors || order.closing_due > 0)
       && (!from || (day && day >= from)) && (!to || (day && day <= to))
-      && (!q || [order.label, order.customer_name, order.customer_phone, byDelivery && order.delivery_route?.name]
-        .some(v => String(v || '').toLowerCase().includes(q)));
+      && matchesCollectionSearch(query, { label: order.label, name: order.customer_name,
+        phone: order.customer_phone, route: byDelivery ? order.delivery_route?.name : null });
   }).sort((a, b) => a.date.localeCompare(b.date) || String(a.label).localeCompare(String(b.label)));
 }
 
