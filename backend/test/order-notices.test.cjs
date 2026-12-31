@@ -69,6 +69,25 @@ test('un comprobante en revisión se reconoce en el aviso de entrega sin pedir o
   assert.equal(requests.length, 0);
 });
 
+test('un solo aviso de entrega prepagada identifica todos los pedidos de una parada', async () => {
+  const { notices, sends } = fixture();
+  await notices.send(1, { phone: '56911112222', orderName: '#DR-42 · #DR-43' }, {
+    kind: 'entregado', prepaid: true, orderCount: 2,
+  });
+  assert.match(sends[0], /entrega de tus pedidos #DR-42 · #DR-43/);
+  assert.doesNotMatch(sends[0], /comprobante|Monto a pagar/i);
+});
+
+test('una entrega parcial con comprobante en revisión conserva el aviso de lo pendiente y omite el cobro', async () => {
+  const { notices, sends } = fixture({ compose: () => 'Entregamos parte de PEDIDO. Lo pendiente quedó para FECHA.' });
+  await notices.send(1, { phone: '56911112222', orderName: '#DR-42' }, {
+    kind: 'partial', receiptUnderReview: true, paymentMethod: 'transferencia',
+    transferBalance: 9000, fields: { FECHA: '03-02-2099' },
+  });
+  assert.match(sends[0], /Entregamos parte de #DR-42.*03-02-2099/);
+  assert.doesNotMatch(sends[0], /Confirmamos la entrega|Monto a pagar|envíanos el comprobante/i);
+});
+
 test('la IA redacta el cobro y los datos de transferencia y el importe se insertan del registro', async () => {
   const { notices, sends, requests } = fixture({ compose: () => 'NOMBRE, ¿nos ayudas a verificar el pago de PEDIDO por TOTAL?' });
   const { text } = await notices.send(1, { phone: '56911112222', customerName: 'Ana Soto', orderName: '#DR-828' },
