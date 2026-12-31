@@ -282,6 +282,42 @@ test('monthly account starts at zero in September and carries debt into October'
   }
 });
 
+test('other payment methods appear as debt until paid and stay separate from cash and transfers', async t => {
+  const { engine, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','a');
+    INSERT INTO orders(id,organization_id,customer_phone,customer_name,items,total_price,status,
+                       payment_method,created_at,delivered_at,payment_marked_at)
+    VALUES(1262,1,'56970000000','Cliente QA','[]',22320,'entregado','otro','2026-12-22','2026-12-22',NULL),
+          (1263,1,'56970000000','Cliente QA','[]',10000,'paid','otro','2026-12-23','2026-12-23','2027-01-02'),
+          (1264,1,'56970000000','Cliente QA','[]',6000,'nuevo','otro','2026-12-24',NULL,NULL);
+    INSERT INTO shopify_orders(organization_id,shopify_order_id,customer_phone,customer_name,total_price,
+                               financial_status,crm_status,payment_method,shopify_created_at,delivered_at,payment_marked_at)
+    VALUES(1,'9001','56970000000','Cliente QA',8000,'paid','entregado','otro','2026-12-25','2026-12-25','2026-12-25'),
+          (1,'9002','56970000000','Cliente QA',5000,'refunded','entregado','otro','2026-12-26','2026-12-26',NULL);
+  `);
+  const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
+  const december = await getAccounts(1, '2026-12');
+  const [account] = december.accounts;
+  assert.equal(account.charges, 40320);
+  assert.equal(account.payments, 8000);
+  assert.equal(account.closing_balance, 32320);
+  assert.equal(december.summary.other_payments, 8000);
+  assert.equal(december.summary.cash_payments, 0);
+  assert.equal(december.summary.transfer_payments, 0);
+  const pending = account.orders.find(order => order.id === '1262');
+  assert.equal(pending.payment_method, 'otro');
+  assert.equal(pending.balance, 22320);
+  assert.equal(pending.paid, false);
+  assert.equal(pending.transfer_amount, 0);
+
+  const january = await getAccounts(1, '2027-01');
+  assert.equal(january.accounts[0].opening_balance, 32320);
+  assert.equal(january.accounts[0].closing_balance, 22320);
+  assert.equal(january.summary.other_payments, 10000);
+});
+
 test('the account returns the count for each order and a grouped message is counted only once per order', async t => {
   const { engine, db } = await database();
   t.after(() => engine.close());
