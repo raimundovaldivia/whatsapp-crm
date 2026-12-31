@@ -32,7 +32,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
   const [loading, setLoading] = useState(false);
   const [done,    setDone]    = useState(alreadyDelivered);
   const [status,  setStatus]  = useState(recordedStatus);
-  // Al entregar hay que registrar cómo pagó el cliente: se pregunta acá mismo,
+  // Al entregar hay que registrar c�mo pag� el cliente: se pregunta ac� mismo,
   // con botones grandes, en vez de un Alert encadenado.
   const [askingPayment, setAskingPayment] = useState(false);
   const [prepaid, setPrepaid] = useState(stop.prepaid === true);
@@ -40,7 +40,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
   const [partialMode, setPartialMode] = useState(false);
   const [partialItems, setPartialItems] = useState([]);
   const [partialDate, setPartialDate] = useState(null);
-  // Motivo por el que la parada no se entregó.
+  // Motivo por el que la parada no se entreg�.
   const [outcomeMode, setOutcomeMode] = useState(null); // choose | cancel | postpone | other
   const [outcomeReason, setOutcomeReason] = useState('');
   const [postponeDate,   setPostponeDate]   = useState(null); // YYYY-MM-DD
@@ -58,7 +58,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
   }, [alreadyDelivered, recordedPayment, isGroup, routeId, stopKey]);
   const [splitPayment,  setSplitPayment]  = useState(false);
   const [splitCash,     setSplitCash]     = useState('');
-  // Nota que el repartidor puede dejar en la parada (ej: "dejé con conserje").
+  // Nota que el repartidor puede dejar en la parada (ej: "dej� con conserje").
   const [note, setNote] = useState(navRoute.params?.stop?.note || '');
   // Total mostrado en pantalla; puede cambiar si el repartidor edita los productos.
   const [orderTotal, setOrderTotal] = useState(Number(navRoute.params?.stop?.totalPrice) || 0);
@@ -78,13 +78,13 @@ export default function StopScreen({ route: navRoute, navigation }) {
   const [coordinatesDraft, setCoordinatesDraft] = useState('');
   const [savingAddress, setSavingAddress] = useState(false);
 
-  // Venta extra en ruta ("bandejas extras") — solo si la tienda lo activó.
+  // Venta extra en ruta ("bandejas extras") - solo si la tienda lo activ�.
   const [sellEnabled, setSellEnabled] = useState(false);
   const [catalog,     setCatalog]     = useState([]);
   const [showPicker,  setShowPicker]  = useState(false);
-  const [extras,      setExtras]      = useState({}); // id → { title, price, quantity }
+  const [extras,      setExtras]      = useState({}); // id  { title, price, quantity }
 
-  // Editar productos entregados — solo si la tienda activó el módulo.
+  // Editar productos entregados - solo si la tienda activ� el m�dulo.
   const [editItemsEnabled, setEditItemsEnabled] = useState(false);
   const [showItemsEditor,  setShowItemsEditor]  = useState(false);
   const [editItems,        setEditItems]        = useState([]); // [{ name, quantity, price, extra }]
@@ -106,7 +106,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
       .catch(() => { setSellEnabled(false); });
   }, []);
 
-  // Feature-flag: ¿está activado el editor de productos entregados?
+  // Feature-flag: �est� activado el editor de productos entregados?
   useEffect(() => {
     getModules()
       .then(m => setEditItemsEnabled(!!m?.edit_delivered_items))
@@ -115,7 +115,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
   useEffect(() => {
     if (!stop?.phone) {
-      setEnRouteWindow({ loading: false, available: false, message: 'Este pedido no tiene teléfono registrado.' });
+      setEnRouteWindow({ loading: false, available: false, message: 'Este pedido no tiene tel�fono registrado.' });
       return;
     }
     let active = true;
@@ -154,7 +154,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
     });
   }
 
-  // Origen y número del pedido (para leer/guardar sus items). Preferimos los
+  // Origen y n�mero del pedido (para leer/guardar sus items). Preferimos los
   // campos del stop; si faltan, partimos el stopKey por el primer "_"
   // (ej: "bot_123" o "shopify_gid://shopify/Order/123").
   const orderSource = stop?.source || (stopKey && stopKey.indexOf('_') >= 0 ? stopKey.slice(0, stopKey.indexOf('_')) : null);
@@ -184,7 +184,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
     } catch (err) {
       if (err.response?.status === 401) return; // la app vuelve al login sola
       const msg = err.response?.data?.error
-        || (err.code === 'ECONNABORTED' ? 'Sin conexión. Intenta de nuevo cuando tengas señal.' : err.message);
+        || (err.code === 'ECONNABORTED' ? 'Sin conexi�n. Intenta de nuevo cuando tengas se�al.' : err.message);
       Alert.alert('No se pudieron cargar los productos', msg);
     } finally {
       setLoadingItems(false);
@@ -221,14 +221,14 @@ export default function StopScreen({ route: navRoute, navigation }) {
         : 'Los cambios se guardaron.';
       if (resp?.notification && !resp.notification.sent && resp.notification.reason !== 'NO_CHANGES') {
         confirmation += resp.notification.reason === 'WINDOW_EXPIRED' || resp.notification.reason === 'NO_INBOUND'
-          ? '\n\nNo se avisó al cliente porque la ventana de WhatsApp está cerrada.'
+          ? '\n\nNo se avis� al cliente porque la ventana de WhatsApp est� cerrada.'
           : '\n\nEl aviso al cliente no pudo enviarse.';
       }
       Alert.alert('Productos actualizados', confirmation);
     } catch (err) {
       if (err.response?.status === 401) return; // la app vuelve al login sola
       const msg = err.response?.data?.error
-        || (err.code === 'ECONNABORTED' ? 'Sin conexión. Intenta de nuevo cuando tengas señal.' : err.message);
+        || (err.code === 'ECONNABORTED' ? 'Sin conexi�n. Intenta de nuevo cuando tengas se�al.' : err.message);
       Alert.alert('No se pudo guardar', msg);
     } finally {
       setSavingItems(false);
@@ -250,7 +250,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
       deliveredQuantity: Math.max(0, Math.round(Number(item.quantity) || 0)),
     })).filter(item => item.orderedQuantity > 0);
     if (!clean.length) {
-      Alert.alert('Sin productos', 'Esta parada no tiene productos válidos para dividir la entrega.');
+      Alert.alert('Sin productos', 'Esta parada no tiene productos v�lidos para dividir la entrega.');
       return;
     }
     const tomorrow = new Date();
@@ -279,7 +279,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
         if (isGroup) {
           const keys = current?.visitOrderKeys || [];
           if (keys.length !== stop.visitOrderKeys.length || !keys.every(key => stop.visitOrderKeys.includes(key))) {
-            Alert.alert('La parada cambió', 'Vuelve a la ruta para revisar los pedidos vigentes.',
+            Alert.alert('La parada cambi�', 'Vuelve a la ruta para revisar los pedidos vigentes.',
               [{ text: 'Volver a la ruta', onPress: () => navigation.goBack() }]);
             return;
           }
@@ -315,7 +315,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
       return;
     }
     if (!partialDate) {
-      Alert.alert('Falta la fecha', 'Indica cuándo se entregará lo pendiente.');
+      Alert.alert('Falta la fecha', 'Indica cu�ndo se entregar� lo pendiente.');
       return;
     }
     reviewDelivery('partial');
@@ -323,19 +323,19 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
   function openMaps() {
     const destination = navigationDestination({ ...stop, ...addressInfo });
-    if (!destination) return Alert.alert('Sin ubicación', 'Este pedido no tiene coordenadas ni una dirección válida.');
+    if (!destination) return Alert.alert('Sin ubicaci�n', 'Este pedido no tiene coordenadas ni una direcci�n v�lida.');
     const addr = encodeURIComponent(destination);
     const url  = Platform.OS === 'ios'
       ? `maps://maps.apple.com/?daddr=${addr}&dirflg=d`
       : `google.navigation:q=${addr}&mode=d`;
     Linking.openURL(url).catch(() =>
-      Linking.openURL(navigationUrl({ ...stop, ...addressInfo })).catch(() => Alert.alert('No se pudo abrir el mapa', 'Revisa la conexión e intenta nuevamente.'))
+      Linking.openURL(navigationUrl({ ...stop, ...addressInfo })).catch(() => Alert.alert('No se pudo abrir el mapa', 'Revisa la conexi�n e intenta nuevamente.'))
     );
   }
 
   async function saveAddress() {
     if (useCoordinates && !coordinatesDraft.trim()) return Alert.alert('Faltan las coordenadas', 'Pega la latitud y la longitud.');
-    if (!useCoordinates && !addressDraft.trim()) return Alert.alert('Falta la dirección', 'Escribe la calle y número correctos.');
+    if (!useCoordinates && !addressDraft.trim()) return Alert.alert('Falta la direcci�n', 'Escribe la calle y n�mero correctos.');
     setSavingAddress(true);
     try {
       const location = useCoordinates ? { coordinates: coordinatesDraft.trim() }
@@ -348,11 +348,11 @@ export default function StopScreen({ route: navRoute, navigation }) {
         manualLocation: !!updated.manualLocation,
       });
       setEditingAddress(false);
-      Alert.alert('Dirección actualizada', updated?.coverage?.status === 'outside'
-        ? 'Se guardó, pero sigue fuera del rango configurado. Confírmala con el cliente o el equipo.'
-        : 'Se guardó la ubicación de esta parada.');
+      Alert.alert('Direcci�n actualizada', updated?.coverage?.status === 'outside'
+        ? 'Se guard�, pero sigue fuera del rango configurado. Conf�rmala con el cliente o el equipo.'
+        : 'Se guard� la ubicaci�n de esta parada.');
     } catch (err) {
-      Alert.alert('No se pudo guardar', err.response?.data?.error || 'Revisa la conexión e intenta nuevamente.');
+      Alert.alert('No se pudo guardar', err.response?.data?.error || 'Revisa la conexi�n e intenta nuevamente.');
     } finally {
       setSavingAddress(false);
     }
@@ -362,7 +362,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
   function callCustomer() {
     if (!phoneDigits) {
-      Alert.alert('Sin teléfono', 'Este pedido no tiene número de teléfono registrado.');
+      Alert.alert('Sin tel�fono', 'Este pedido no tiene n�mero de tel�fono registrado.');
       return;
     }
     Linking.openURL(`tel:${phoneDigits}`);
@@ -376,7 +376,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
   function confirmEnRouteNotification() {
     Alert.alert(
       'Avisar que vas en camino',
-      `Diva le enviará un mensaje a ${stop.customerName || 'este cliente'} desde el WhatsApp del negocio.`,
+      `Diva le enviar� un mensaje a ${stop.customerName || 'este cliente'} desde el WhatsApp del negocio.`,
       [
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Enviar aviso', onPress: notifyEnRoute },
@@ -389,20 +389,20 @@ export default function StopScreen({ route: navRoute, navigation }) {
     try {
       const notice = await sendEnRouteNotification(routeId, stopKey);
       setEnRouteSent(notice?.queued ? 'queued' : 'sent');
-      if (notice?.queued) Alert.alert('Aviso en cola', 'El aviso de pedido en camino quedó en la cola de WhatsApp.');
-      else Alert.alert('Aviso enviado', 'Diva le informó al cliente que su pedido va en camino.');
+      if (notice?.queued) Alert.alert('Aviso en cola', 'El aviso de pedido en camino qued� en la cola de WhatsApp.');
+      else Alert.alert('Aviso enviado', 'Diva le inform� al cliente que su pedido va en camino.');
     } catch (err) {
       if (err.response?.status === 401) return;
       const expired = err.response?.data?.error === 'WINDOW_EXPIRED';
       const message = err.response?.data?.message || err.response?.data?.error || 'No se pudo enviar el aviso.';
       if (expired) setEnRouteWindow({ loading: false, available: false, message });
-      Alert.alert(expired ? 'Se cerró la ventana' : 'No se pudo enviar', message);
+      Alert.alert(expired ? 'Se cerr� la ventana' : 'No se pudo enviar', message);
     } finally {
       setSendingEnRoute(false);
     }
   }
 
-  /** Envía el estado al backend y cierra la parada. */
+  /** Env�a el estado al backend y cierra la parada. */
   async function submit(newStatus, paymentMethod, deliverAfter, overrideNote, paymentBreakdown) {
     setLoading(true);
     try {
@@ -424,24 +424,24 @@ export default function StopScreen({ route: navRoute, navigation }) {
       setDone(true);
       setAskingPayment(false);
       if (typeof onComplete === 'function') onComplete(newStatus);
-      // Transferencia: avisar al repartidor si el cobro salió solo o quedó pendiente
+      // Transferencia: avisar al repartidor si el cobro sali� solo o qued� pendiente
       const ac = resp?.autoCharge;
       if (['transferencia', 'mixto'].includes(paymentMethod) && ac?.attempted) {
         const detail = ac.ok
-          ? '💸 Se le envió al cliente el mensaje de cobro por WhatsApp.'
-          : ac.reason === 'ventana_24h' ? '⏳ El cliente no ha escrito en 24 h: el cobro quedó en "Por cobrar" para mandarlo desde el CRM.'
-          : ac.reason === 'cobrado_recien' ? 'ℹ️ Ya se le cobró hace poco; no se repite.'
-          : '⚠️ No se pudo enviar el cobro automático; quedó en "Por cobrar".';
+          ? '?? Se le envi� al cliente el mensaje de cobro por WhatsApp.'
+          : ac.reason === 'ventana_24h' ? '? El cliente no ha escrito en 24 h: el cobro qued� en "Por cobrar" para mandarlo desde el CRM.'
+          : ac.reason === 'cobrado_recien' ? '?? Ya se le cobr� hace poco; no se repite.'
+          : '?? No se pudo enviar el cobro autom�tico; qued� en "Por cobrar".';
         Alert.alert('Entrega registrada', detail);
         return;
       }
       const followup = resp?.customerFollowup;
       if (['cancelled', 'postponed', 'not_delivered'].includes(newStatus) && followup) {
         const detail = followup.status === 'sent'
-          ? 'Diva ya escribió al cliente en el mismo chat para resolver o reprogramar la entrega.'
+          ? 'Diva ya escribi� al cliente en el mismo chat para resolver o reprogramar la entrega.'
           : followup.reason === 'ALREADY_PROCESSED'
-            ? 'El seguimiento de esta incidencia ya había sido enviado.'
-            : 'La incidencia quedó registrada, pero no se pudo enviar el mensaje automático. Abre el chat de la parada para continuar la coordinación.';
+            ? 'El seguimiento de esta incidencia ya hab�a sido enviado.'
+            : 'La incidencia qued� registrada, pero no se pudo enviar el mensaje autom�tico. Abre el chat de la parada para continuar la coordinaci�n.';
         Alert.alert('Seguimiento del cliente', detail, [{ text: 'OK', onPress: () => navigation.goBack() }]);
         return;
       }
@@ -451,7 +451,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
     } catch (err) {
       if (err.response?.status === 401) return; // la app vuelve al login sola
       const msg = err.response?.data?.error
-        || (err.code === 'ECONNABORTED' ? 'Sin conexión. Intenta de nuevo cuando tengas señal.' : err.message);
+        || (err.code === 'ECONNABORTED' ? 'Sin conexi�n. Intenta de nuevo cuando tengas se�al.' : err.message);
       Alert.alert('No se pudo guardar', msg);
     } finally {
       setLoading(false);
@@ -465,7 +465,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
       const current = route.orders?.find(order => `${order.source}_${order.id}` === stopKey);
       const amounts = route.stop_payment_amounts?.[stopKey];
       if (!current) throw new Error('Actualiza la ruta antes de corregir el cobro.');
-      const total = Math.round(Number(current.totalPrice) || 0);
+      const total = Math.round(Number(current.paymentOrderTotal ?? current.totalPrice) || 0);
       setCashEditor({ mode: 'correction', total, input: String(amounts?.cash ?? total) });
     } catch (err) {
       Alert.alert('No se pudo abrir el cobro', err.response?.data?.error || err.message);
@@ -528,8 +528,8 @@ export default function StopScreen({ route: navRoute, navigation }) {
     Alert.alert(
       `Cambiar a ${label.toLowerCase()}`,
       method === 'efectivo'
-        ? 'Si recibiste el pago en efectivo, el pedido quedará pagado y saldrá de Por cobrar.'
-        : 'El pedido quedará por cobrar hasta que se verifique la transferencia.',
+        ? 'Si recibiste el pago en efectivo, el pedido quedar� pagado y saldr� de Por cobrar.'
+        : 'El pedido quedar� por cobrar hasta que se verifique la transferencia.',
       [
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Guardar', onPress: async () => {
@@ -548,26 +548,26 @@ export default function StopScreen({ route: navRoute, navigation }) {
     );
   }
 
-  /** Opciones rápidas para reprogramar (fecha local del teléfono). */
+  /** Opciones r�pidas para reprogramar (fecha local del tel�fono). */
   function postponeOptions() {
     const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const label = d => d.toLocaleDateString('es-CL', { weekday: 'short', day: 'numeric', month: 'short' });
     const out = [];
-    for (const [name, days] of [['Mañana', 1], ['Pasado mañana', 2], ['En 3 días', 3]]) {
+    for (const [name, days] of [['Ma�ana', 1], ['Pasado ma�ana', 2], ['En 3 d�as', 3]]) {
       const d = new Date(); d.setDate(d.getDate() + days);
       out.push({ key: fmt(d), name, sub: label(d) });
     }
-    // Próximo lunes
+    // Pr�ximo lunes
     const mon = new Date(); const delta = ((8 - mon.getDay()) % 7) || 7; mon.setDate(mon.getDate() + delta);
-    out.push({ key: fmt(mon), name: 'Próximo lunes', sub: label(mon) });
-    // Próxima semana (7 días)
+    out.push({ key: fmt(mon), name: 'Pr�ximo lunes', sub: label(mon) });
+    // Pr�xima semana (7 d�as)
     const wk = new Date(); wk.setDate(wk.getDate() + 7);
     if (!out.some(o => o.key === fmt(wk))) out.push({ key: fmt(wk), name: 'En una semana', sub: label(wk) });
     return out;
   }
 
   function confirmPostpone() {
-    if (!postponeDate) { Alert.alert('Falta la fecha', 'Elige para qué día lo pidió el cliente.'); return; }
+    if (!postponeDate) { Alert.alert('Falta la fecha', 'Elige para qu� d�a lo pidi� el cliente.'); return; }
     submit('postponed', null, postponeDate);
   }
 
@@ -575,8 +575,8 @@ export default function StopScreen({ route: navRoute, navigation }) {
     const reason = outcomeReason.trim();
     if (!reason) {
       Alert.alert('Falta el motivo', kind === 'cancelled'
-        ? 'Escribe por qué el cliente canceló definitivamente el pedido.'
-        : 'Escribe qué ocurrió con esta entrega.');
+        ? 'Escribe por qu� el cliente cancel� definitivamente el pedido.'
+        : 'Escribe qu� ocurri� con esta entrega.');
       return;
     }
     submit(kind, null, null, reason);
@@ -584,16 +584,16 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
   return (
     <ScrollView style={s.container} contentContainerStyle={s.content}>
-      {/* Parada número */}
+      {/* Parada n�mero */}
       <View style={s.badge}>
         <Text style={s.badgeText}>Parada {stopLabel || stopNumber} de {totalStops}</Text>
       </View>
 
       {isPriorityRetry(stop) && (
         <View style={s.priorityCard}>
-          <Text style={s.priorityTitle}>⚠️ PRIORIDAD · REINTENTO DE ENTREGA</Text>
-          <Text style={s.priorityText}>Este pedido quedó pendiente en una ruta anterior y debe atenderse antes que las entregas nuevas.</Text>
-          <Text style={s.priorityReason}>{stop.priorityReason || stop.deliveryNote || 'No se completó la entrega anterior'}</Text>
+          <Text style={s.priorityTitle}>?? PRIORIDAD � REINTENTO DE ENTREGA</Text>
+          <Text style={s.priorityText}>Este pedido qued� pendiente en una ruta anterior y debe atenderse antes que las entregas nuevas.</Text>
+          <Text style={s.priorityReason}>{stop.priorityReason || stop.deliveryNote || 'No se complet� la entrega anterior'}</Text>
           {Number(stop.previousAttempts ?? stop.dispatchCount ?? 0) > 0 && (
             <Text style={s.priorityAttempts}>Intentos anteriores: {Number(stop.previousAttempts ?? stop.dispatchCount)}</Text>
           )}
@@ -605,21 +605,21 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
       {addressInfo.coverage?.status === 'outside' && (
         <View style={s.coverageAlert}>
-          <Text style={s.coverageTitle}>⚠️ DIRECCIÓN FUERA DE COBERTURA</Text>
-          <Text style={s.coverageText}>{addressInfo.coverage.distanceKm} km desde {addressInfo.coverage.centerName || 'el punto más cercano'} · rango máximo {addressInfo.coverage.radiusKm} km.</Text>
-          <Text style={s.coverageText}>Verifica la dirección con el cliente y corrígela aquí antes de navegar.</Text>
+          <Text style={s.coverageTitle}>?? DIRECCI�N FUERA DE COBERTURA</Text>
+          <Text style={s.coverageText}>{addressInfo.coverage.distanceKm} km desde {addressInfo.coverage.centerName || 'el punto m�s cercano'} � rango m�ximo {addressInfo.coverage.radiusKm} km.</Text>
+          <Text style={s.coverageText}>Verifica la direcci�n con el cliente y corr�gela aqu� antes de navegar.</Text>
         </View>
       )}
       {addressInfo.coverage?.status === 'unlocated' && (
         <View style={s.coverageAlert}>
-          <Text style={s.coverageTitle}>⚠️ DIRECCIÓN SIN UBICAR</Text>
-          <Text style={s.coverageText}>El mapa no pudo reconocerla. Revísala y corrígela antes de continuar.</Text>
+          <Text style={s.coverageTitle}>?? DIRECCI�N SIN UBICAR</Text>
+          <Text style={s.coverageText}>El mapa no pudo reconocerla. Rev�sala y corr�gela antes de continuar.</Text>
         </View>
       )}
 
-      {/* Dirección */}
+      {/* Direcci�n */}
       <View style={s.infoCard}>
-        <Text style={s.infoLabel}>📍 Dirección</Text>
+        <Text style={s.infoLabel}>?? Direcci�n</Text>
         {editingAddress ? (
           <>
             <TouchableOpacity style={s.editAddressBtn} disabled={savingAddress} onPress={() => setUseCoordinates(!useCoordinates)}>
@@ -632,26 +632,26 @@ export default function StopScreen({ route: navRoute, navigation }) {
                 accessibilityLabel="Latitud, longitud" placeholder="-29.905, -71.251" placeholderTextColor={C.muted} />
             </> : <>
               <TextInput style={s.addressInput} value={addressDraft} onChangeText={setAddressDraft}
-                placeholder="Calle y número" placeholderTextColor={C.muted} autoFocus />
+                placeholder="Calle y n�mero" placeholderTextColor={C.muted} autoFocus />
               <TextInput style={s.addressInput} value={cityDraft} onChangeText={setCityDraft}
                 placeholder="Ciudad" placeholderTextColor={C.muted} />
             </>}
             <TextInput style={s.addressInput} value={unitDraft} onChangeText={setUnitDraft} maxLength={150}
               accessibilityLabel="Casa / Depto." placeholder="Casa / Depto. (opcional)" placeholderTextColor={C.muted} />
             <TextInput style={s.addressInput} value={descriptionDraft} onChangeText={setDescriptionDraft} maxLength={500} multiline
-              accessibilityLabel="Descripción de la dirección" placeholder="Descripción o referencia para llegar" placeholderTextColor={C.muted} />
+              accessibilityLabel="Descripci�n de la direcci�n" placeholder="Descripci�n o referencia para llegar" placeholderTextColor={C.muted} />
             <View style={s.addressActions}>
               <TouchableOpacity style={s.addressCancel} onPress={() => setEditingAddress(false)} disabled={savingAddress}><Text style={s.addressCancelText}>Cancelar</Text></TouchableOpacity>
-              <TouchableOpacity style={s.addressSave} onPress={saveAddress} disabled={savingAddress}><Text style={s.addressSaveText}>{savingAddress ? 'Guardando…' : 'Guardar ubicación'}</Text></TouchableOpacity>
+              <TouchableOpacity style={s.addressSave} onPress={saveAddress} disabled={savingAddress}><Text style={s.addressSaveText}>{savingAddress ? 'Guardando.' : 'Guardar ubicaci�n'}</Text></TouchableOpacity>
             </View>
           </>
         ) : (
           <>
-            <Text style={s.infoValue}>{addressInfo.address || addressInfo.fullAddress || 'Sin dirección escrita'}</Text>
+            <Text style={s.infoValue}>{addressInfo.address || addressInfo.fullAddress || 'Sin direcci�n escrita'}</Text>
             {addressInfo.city ? <Text style={s.infoCity}>{addressInfo.city}</Text> : null}
-            {!!addressInfo.address2 && <Text style={s.infoValue}>Casa / Depto. · {addressInfo.address2}</Text>}
-            {!!addressInfo.addressDescription && <Text style={s.infoValue}>Referencia · {addressInfo.addressDescription}</Text>}
-            {addressInfo.manualLocation && <Text style={s.infoCity}>📍 {addressInfo.lat}, {addressInfo.lng}</Text>}
+            {!!addressInfo.address2 && <Text style={s.infoValue}>Casa / Depto. � {addressInfo.address2}</Text>}
+            {!!addressInfo.addressDescription && <Text style={s.infoValue}>Referencia � {addressInfo.addressDescription}</Text>}
+            {addressInfo.manualLocation && <Text style={s.infoCity}>?? {addressInfo.lat}, {addressInfo.lng}</Text>}
             {['bot', 'shopify', 'return'].includes(stop?.source) && <TouchableOpacity onPress={() => {
               setAddressDraft(addressInfo.address || addressInfo.fullAddress || '');
               setCityDraft(addressInfo.city || '');
@@ -661,16 +661,16 @@ export default function StopScreen({ route: navRoute, navigation }) {
               setCoordinatesDraft(addressInfo.lat != null && addressInfo.lng != null ? `${addressInfo.lat}, ${addressInfo.lng}` : '');
               setEditingAddress(true);
             }} style={s.editAddressBtn}>
-              <Text style={s.editAddressText}>✏️ Editar ubicación</Text>
+              <Text style={s.editAddressText}>?? Editar ubicaci�n</Text>
             </TouchableOpacity>}
           </>
         )}
       </View>
 
-      {/* Teléfono */}
+      {/* Tel�fono */}
       {stop.phone ? (
         <View style={s.infoCard}>
-          <Text style={s.infoLabel}>📞 Teléfono</Text>
+          <Text style={s.infoLabel}>?? Tel�fono</Text>
           <Text style={s.infoValue}>{stop.phone}</Text>
         </View>
       ) : null}
@@ -678,11 +678,11 @@ export default function StopScreen({ route: navRoute, navigation }) {
       {/* Productos */}
       {currentItems.length > 0 && (
         <View style={s.infoCard}>
-          <Text style={s.infoLabel}>📦 Productos</Text>
+          <Text style={s.infoLabel}>?? Productos</Text>
           {currentItems.map((item, i) => (
             <Text key={i} style={s.infoValue}>
               {item.title || item.name}
-              {item.quantity > 1 ? ` × ${item.quantity}` : ''}
+              {item.quantity > 1 ? ` � ${item.quantity}` : ''}
             </Text>
           ))}
         </View>
@@ -691,19 +691,19 @@ export default function StopScreen({ route: navRoute, navigation }) {
       {/* Total */}
       {orderTotal > 0 && (
         <View style={s.infoCard}>
-          <Text style={s.infoLabel}>💰 Total</Text>
+          <Text style={s.infoLabel}>?? Total</Text>
           <Text style={[s.infoValue, { color: C.green, fontWeight: '700' }]}>
             ${Math.round(orderTotal).toLocaleString('es-CL')}
           </Text>
         </View>
       )}
 
-      {/* N° Pedido */}
+      {/* N� Pedido */}
       {prepaid && !done && <View style={s.infoCard}>
-        <Text style={[s.infoValue, { color: C.green, fontWeight: '700' }]}>Ya pagado · Saldo $0</Text>
+        <Text style={[s.infoValue, { color: C.green, fontWeight: '700' }]}>Ya pagado � Saldo $0</Text>
       </View>}
       <View style={s.infoCard}>
-        <Text style={s.infoLabel}>🧾 Pedido</Text>
+        <Text style={s.infoLabel}>?? Pedido</Text>
         {isGroup ? stop.visitOrders.map(order => {
           const key = `${order.source}_${order.id}`;
           const orderStatus = orderStatuses[key] || 'pending';
@@ -714,7 +714,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
               ...navRoute.params, stop: order, stopKey: key, isFirstPurchase: false,
               recordedStatus: orderStatus, recordedPayment: null,
             })}>
-            <Text style={s.infoValue}>{order.orderName} · {CLP(order.totalPrice)} ›</Text>
+            <Text style={s.infoValue}>{order.orderName} � {CLP(order.totalPrice)} ></Text>
             {orderStatus !== 'pending' && <Text style={s.infoLabel}>{ATTEMPT_LABEL[orderStatus] || orderStatus}</Text>}
           </TouchableOpacity>;
         }) : <Text style={s.infoValue}>{stop.orderName}</Text>}
@@ -723,34 +723,34 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
       {Array.isArray(stop.attemptHistory) && stop.attemptHistory.length > 0 && (
         <View style={[s.infoCard, s.historyCard]}>
-          <Text style={s.infoLabel}>↩️ Historial de intentos</Text>
+          <Text style={s.infoLabel}>?? Historial de intentos</Text>
           {stop.attemptHistory.map((attempt, index) => (
             <View key={`${attempt.routeId}_${index}`} style={s.historyRow}>
-              <Text style={s.historyTitle}>{ATTEMPT_LABEL[attempt.status] || attempt.status} · {attempt.routeName || 'Ruta anterior'}</Text>
+              <Text style={s.historyTitle}>{ATTEMPT_LABEL[attempt.status] || attempt.status} � {attempt.routeName || 'Ruta anterior'}</Text>
               {attempt.note ? <Text style={s.historyNote}>{attempt.note}</Text> : null}
             </View>
           ))}
-          <Text style={s.historyHint}>Este pedido ya salió antes. Revisa el motivo antes de visitar al cliente.</Text>
+          <Text style={s.historyHint}>Este pedido ya sali� antes. Revisa el motivo antes de visitar al cliente.</Text>
         </View>
       )}
 
-      {/* ─── Acciones ─── */}
+      {/* ��� Acciones ��� */}
       {cashEditor ? cashAmountForm() : done ? (
         <View style={s.doneBox}>
-          <Text style={s.doneIcon}>{status === 'entregado' ? '✅' : status === 'partial' ? '📦' : status === 'postponed' ? '📅' : status === 'cancelled' ? '🚫' : '📵'}</Text>
+          <Text style={s.doneIcon}>{status === 'entregado' ? '?' : status === 'partial' ? '??' : status === 'postponed' ? '??' : status === 'cancelled' ? '??' : '??'}</Text>
           <Text style={s.doneText}>
-            {status === 'entregado' ? '¡Entregado!' : status === 'partial' ? 'Entrega parcial registrada' : status === 'postponed' ? 'Reprogramado' : status === 'cancelled' ? 'Pedido cancelado' : 'Parada cerrada sin entrega'}
+            {status === 'entregado' ? '�Entregado!' : status === 'partial' ? 'Entrega parcial registrada' : status === 'postponed' ? 'Reprogramado' : status === 'cancelled' ? 'Pedido cancelado' : 'Parada cerrada sin entrega'}
           </Text>
-          {status === 'partial' && <Text style={s.donePay}>Se creó un nuevo pedido solo con lo pendiente</Text>}
-          {status === 'postponed' && <Text style={s.donePay}>Vuelve a "por despachar" para la ruta de ese día</Text>}
-          {status === 'cancelled' && <Text style={s.donePay}>El pedido quedó cancelado definitivamente</Text>}
+          {status === 'partial' && <Text style={s.donePay}>Se cre� un nuevo pedido solo con lo pendiente</Text>}
+          {status === 'postponed' && <Text style={s.donePay}>Vuelve a "por despachar" para la ruta de ese d�a</Text>}
+          {status === 'cancelled' && <Text style={s.donePay}>El pedido qued� cancelado definitivamente</Text>}
           {status === 'not_delivered' && <Text style={s.donePay}>El pedido no fue modificado</Text>}
           {paidWith === 'efectivo' && <Text style={s.donePay}>{cashReceipt
-            ? `Efectivo recibido ${CLP(cashReceipt.cash)} · Saldo pendiente ${CLP(cashReceipt.balance)}`
+            ? `Efectivo recibido ${CLP(cashReceipt.cash)} � Saldo pendiente ${CLP(cashReceipt.balance)}`
             : 'Efectivo registrado'}</Text>}
           {paidWith === 'prepaid' && <Text style={s.donePay}>Pagado antes de la entrega</Text>}
-          {paidWith === 'transferencia' && <Text style={s.donePay}>🏦 Por transferencia — queda pendiente el comprobante</Text>}
-          {paidWith === 'mixto' && <Text style={s.donePay}>💵🏦 Pago mixto registrado — la transferencia queda pendiente de conciliación</Text>}
+          {paidWith === 'transferencia' && <Text style={s.donePay}>?? Por transferencia - queda pendiente el comprobante</Text>}
+          {paidWith === 'mixto' && <Text style={s.donePay}>???? Pago mixto registrado - la transferencia queda pendiente de conciliaci�n</Text>}
           {['entregado', 'partial'].includes(status) ? (
             <>
               {!isGroup && !stop.isReturn && ['efectivo', 'transferencia'].includes(paidWith) && (
@@ -760,7 +760,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
               )}
               {['efectivo', 'transferencia'].includes(paidWith) && (
                 <TouchableOpacity style={s.partialActionBtn} onPress={confirmPaymentCorrection} disabled={loading}>
-                  {loading ? <ActivityIndicator color={C.muted} /> : <Text style={s.partialActionTitle}>Cambiar método de pago</Text>}
+                  {loading ? <ActivityIndicator color={C.muted} /> : <Text style={s.partialActionTitle}>Cambiar m�todo de pago</Text>}
                 </TouchableOpacity>
               )}
               <TouchableOpacity style={s.partialActionBtn} onPress={() => navigation.goBack()} disabled={loading}>
@@ -771,15 +771,15 @@ export default function StopScreen({ route: navRoute, navigation }) {
         </View>
       ) : partialMode ? (
         <View style={s.payBox}>
-          <Text style={s.payTitle}>¿Qué se entregó?</Text>
-          <Text style={s.outcomeHelp}>Marca la cantidad entregada. La diferencia quedará en un pedido nuevo para la fecha elegida.</Text>
+          <Text style={s.payTitle}>�Qu� se entreg�?</Text>
+          <Text style={s.outcomeHelp}>Marca la cantidad entregada. La diferencia quedar� en un pedido nuevo para la fecha elegida.</Text>
           {partialItems.map((item, index) => (
             <View key={`${item.index}_${item.name}`} style={s.partialRow}>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={s.editName} numberOfLines={2}>{item.name}</Text>
-                <Text style={s.editPrice}>Pedido: {item.orderedQuantity} · Pendiente: {item.orderedQuantity - item.deliveredQuantity}</Text>
+                <Text style={s.editPrice}>Pedido: {item.orderedQuantity} � Pendiente: {item.orderedQuantity - item.deliveredQuantity}</Text>
               </View>
-              <TouchableOpacity style={s.stepBtn} onPress={() => bumpPartialQty(index, -1)}><Text style={s.stepTxt}>−</Text></TouchableOpacity>
+              <TouchableOpacity style={s.stepBtn} onPress={() => bumpPartialQty(index, -1)}><Text style={s.stepTxt}>-</Text></TouchableOpacity>
               <View style={s.partialQtyBox}>
                 <Text style={s.partialQtyLabel}>Entregado</Text>
                 <Text style={s.stepQty}>{item.deliveredQuantity}</Text>
@@ -791,7 +791,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
             <Text style={s.partialDelivered}>Entregado: {CLP(partialDeliveredTotal)}</Text>
             <Text style={s.partialPending}>Pendiente: {CLP(partialPendingTotal)}</Text>
           </View>
-          <Text style={s.splitLabel}>¿Cuándo se entrega lo pendiente?</Text>
+          <Text style={s.splitLabel}>�Cu�ndo se entrega lo pendiente?</Text>
           <View style={s.postponeGrid}>
             {postponeOptions().map(option => (
               <TouchableOpacity key={option.key} onPress={() => setPartialDate(option.key)}
@@ -806,13 +806,13 @@ export default function StopScreen({ route: navRoute, navigation }) {
             <Text style={s.payBtnText}>{prepaid ? 'Revisar entrega parcial' : 'Continuar al pago'}</Text>
           </TouchableOpacity>
           <TouchableOpacity onPress={() => { setPartialMode(false); setDeliveryStatus('entregado'); }} disabled={loading} activeOpacity={0.7}>
-            <Text style={s.payCancel}>← Cancelar entrega parcial</Text>
+            <Text style={s.payCancel}> Cancelar entrega parcial</Text>
           </TouchableOpacity>
         </View>
       ) : outcomeMode === 'postpone' ? (
-        /* ── Entregar después: ¿para qué día? ── */
+        /* �� Entregar despu�s: �para qu� d�a? �� */
         <View style={s.payBox}>
-          <Text style={s.payTitle}>¿Para cuándo lo pidió {stop.customerName?.split(' ')[0] || 'el cliente'}?</Text>
+          <Text style={s.payTitle}>�Para cu�ndo lo pidi� {stop.customerName?.split(' ')[0] || 'el cliente'}?</Text>
           <View style={s.postponeGrid}>
             {postponeOptions().map(o => (
               <TouchableOpacity key={o.key} onPress={() => setPostponeDate(o.key)}
@@ -822,29 +822,29 @@ export default function StopScreen({ route: navRoute, navigation }) {
               </TouchableOpacity>
             ))}
           </View>
-          <Text style={s.postponeHint}>Si dijo una hora o un detalle ("después de las 18", "dejar con el conserje"), escríbelo en la nota de arriba.</Text>
+          <Text style={s.postponeHint}>Si dijo una hora o un detalle ("despu�s de las 18", "dejar con el conserje"), escr�belo en la nota de arriba.</Text>
           <TouchableOpacity style={[s.payBtn, s.postponeBtn, (!postponeDate || loading) && s.btnDisabled]}
             onPress={confirmPostpone} disabled={!postponeDate || loading} activeOpacity={0.85}>
-            <Text style={s.payIcon}>📅</Text>
-            <Text style={s.payBtnText}>{loading ? 'Guardando…' : 'Confirmar reprogramación'}</Text>
+            <Text style={s.payIcon}>??</Text>
+            <Text style={s.payBtnText}>{loading ? 'Guardando.' : 'Confirmar reprogramaci�n'}</Text>
           </TouchableOpacity>
           <TouchableOpacity onPress={() => { setOutcomeMode('choose'); setPostponeDate(null); }} disabled={loading} activeOpacity={0.7}>
-            <Text style={s.payCancel}>← Volver a los motivos</Text>
+            <Text style={s.payCancel}> Volver a los motivos</Text>
           </TouchableOpacity>
         </View>
       ) : outcomeMode === 'cancel' || outcomeMode === 'other' ? (
         <View style={s.payBox}>
-          <Text style={s.payTitle}>{outcomeMode === 'cancel' ? 'Cancelación definitiva' : 'Otro motivo'}</Text>
+          <Text style={s.payTitle}>{outcomeMode === 'cancel' ? 'Cancelaci�n definitiva' : 'Otro motivo'}</Text>
           <Text style={s.outcomeHelp}>
             {outcomeMode === 'cancel'
-              ? 'Este pedido quedará cancelado. Escribe el motivo indicado por el cliente.'
-              : 'La parada se cerrará sin cambiar el pedido. Escribe qué ocurrió.'}
+              ? 'Este pedido quedar� cancelado. Escribe el motivo indicado por el cliente.'
+              : 'La parada se cerrar� sin cambiar el pedido. Escribe qu� ocurri�.'}
           </Text>
           <TextInput
             style={s.reasonInput}
             value={outcomeReason}
             onChangeText={setOutcomeReason}
-            placeholder={outcomeMode === 'cancel' ? 'Ej: cliente ya no necesita el pedido' : 'Ej: dirección incorrecta'}
+            placeholder={outcomeMode === 'cancel' ? 'Ej: cliente ya no necesita el pedido' : 'Ej: direcci�n incorrecta'}
             placeholderTextColor={C.muted}
             multiline
             maxLength={500}
@@ -856,38 +856,38 @@ export default function StopScreen({ route: navRoute, navigation }) {
             disabled={!outcomeReason.trim() || loading}
             activeOpacity={0.85}>
             {loading ? <ActivityIndicator color="#fff" /> : (
-              <Text style={s.payBtnText}>{outcomeMode === 'cancel' ? 'Confirmar cancelación' : 'Cerrar parada'}</Text>
+              <Text style={s.payBtnText}>{outcomeMode === 'cancel' ? 'Confirmar cancelaci�n' : 'Cerrar parada'}</Text>
             )}
           </TouchableOpacity>
           <TouchableOpacity onPress={() => { setOutcomeMode('choose'); setOutcomeReason(''); }} disabled={loading} activeOpacity={0.7}>
-            <Text style={s.payCancel}>← Volver a los motivos</Text>
+            <Text style={s.payCancel}> Volver a los motivos</Text>
           </TouchableOpacity>
         </View>
       ) : outcomeMode === 'choose' ? (
         <View style={s.payBox}>
-          <Text style={s.payTitle}>¿Por qué no se entregó?</Text>
-          <Text style={s.outcomeHelp}>Elige el motivo correcto. Cada opción realiza una acción distinta.</Text>
+          <Text style={s.payTitle}>�Por qu� no se entreg�?</Text>
+          <Text style={s.outcomeHelp}>Elige el motivo correcto. Cada opci�n realiza una acci�n distinta.</Text>
 
           <TouchableOpacity style={[s.outcomeBtn, s.cancelOutcomeBtn]} onPress={() => setOutcomeMode('cancel')} activeOpacity={0.85}>
-            <Text style={s.outcomeIcon}>🚫</Text>
+            <Text style={s.outcomeIcon}>??</Text>
             <View style={s.outcomeBody}>
-              <Text style={s.outcomeTitle}>Cancelación definitiva</Text>
+              <Text style={s.outcomeTitle}>Cancelaci�n definitiva</Text>
               <Text style={s.outcomeSub}>Cancela el pedido y pide el motivo</Text>
             </View>
           </TouchableOpacity>
 
           <TouchableOpacity style={[s.outcomeBtn, s.postponeOutcomeBtn]} onPress={() => setOutcomeMode('postpone')} activeOpacity={0.85}>
-            <Text style={s.outcomeIcon}>📅</Text>
+            <Text style={s.outcomeIcon}>??</Text>
             <View style={s.outcomeBody}>
               <Text style={s.outcomeTitle}>Cambiar fecha de entrega</Text>
-              <Text style={s.outcomeSub}>Reprograma el pedido automáticamente</Text>
+              <Text style={s.outcomeSub}>Reprograma el pedido autom�ticamente</Text>
             </View>
           </TouchableOpacity>
 
           <TouchableOpacity style={[s.outcomeBtn, s.noResponseOutcomeBtn]}
             onPress={() => submit('not_delivered', null, null, 'Cliente no responde')}
             disabled={loading} activeOpacity={0.85}>
-            <Text style={s.outcomeIcon}>📵</Text>
+            <Text style={s.outcomeIcon}>??</Text>
             <View style={s.outcomeBody}>
               <Text style={s.outcomeTitle}>Cliente no responde</Text>
               <Text style={s.outcomeSub}>Cierra la parada sin modificar el pedido</Text>
@@ -895,7 +895,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
           </TouchableOpacity>
 
           <TouchableOpacity style={[s.outcomeBtn, s.otherOutcomeBtn]} onPress={() => setOutcomeMode('other')} activeOpacity={0.85}>
-            <Text style={s.outcomeIcon}>⚠️</Text>
+            <Text style={s.outcomeIcon}>??</Text>
             <View style={s.outcomeBody}>
               <Text style={s.outcomeTitle}>Otro motivo</Text>
               <Text style={s.outcomeSub}>Registra lo ocurrido sin modificar el pedido</Text>
@@ -903,7 +903,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
           </TouchableOpacity>
 
           <TouchableOpacity onPress={() => setOutcomeMode(null)} disabled={loading} activeOpacity={0.7}>
-            <Text style={s.payCancel}>← Volver</Text>
+            <Text style={s.payCancel}> Volver</Text>
           </TouchableOpacity>
         </View>
       ) : askingPayment && prepaid ? (
@@ -919,9 +919,9 @@ export default function StopScreen({ route: navRoute, navigation }) {
           </TouchableOpacity>
         </View>
       ) : askingPayment ? (
-        /* ── Paso 2: ¿cómo pagó? ── */
+        /* �� Paso 2: �c�mo pag�? �� */
         <View style={s.payBox}>
-          <Text style={s.payTitle}>¿Cómo pagó {stop.customerName?.split(' ')[0] || 'el cliente'}?</Text>
+          <Text style={s.payTitle}>�C�mo pag� {stop.customerName?.split(' ')[0] || 'el cliente'}?</Text>
           {(paymentOrderTotal > 0 || extrasTotal > 0) && (
             <Text style={s.paySub}>
               {deliveryStatus === 'partial' ? 'Total entregado a cobrar' : 'Total a cobrar'}: {CLP(paymentOrderTotal + extrasTotal)}
@@ -940,7 +940,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
             activeOpacity={0.85}>
             {loading ? <ActivityIndicator color="#fff" /> : (
               <>
-                <Text style={s.payIcon}>💵</Text>
+                <Text style={s.payIcon}>??</Text>
                 <Text style={s.payBtnText}>Efectivo</Text>
               </>
             )}
@@ -948,7 +948,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
 
           <TouchableOpacity
             style={[s.payBtn, s.payTransfer, loading && s.btnDisabled]}
-            onPress={() => Alert.alert('Confirmar transferencia', 'Si el cliente pagó en efectivo, elige Efectivo. Registrar transferencia puede generar un aviso de cobro.', [
+            onPress={() => Alert.alert('Confirmar transferencia', 'Si el cliente pag� en efectivo, elige Efectivo. Registrar transferencia puede generar un aviso de cobro.', [
               { text: 'Volver', style: 'cancel' },
               { text: 'Confirmar', onPress: () => submit(deliveryStatus, 'transferencia') },
             ])}
@@ -956,7 +956,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
             activeOpacity={0.85}>
             {loading ? <ActivityIndicator color="#fff" /> : (
               <>
-                <Text style={s.payIcon}>🏦</Text>
+                <Text style={s.payIcon}>??</Text>
                 <Text style={s.payBtnText}>Transferencia</Text>
               </>
             )}
@@ -968,7 +968,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
               onPress={() => { setSplitPayment(true); setSplitCash(''); }}
               disabled={loading}
               activeOpacity={0.85}>
-              <Text style={s.payIcon}>💵 + 🏦</Text>
+              <Text style={s.payIcon}>?? + ??</Text>
               <Text style={s.payBtnText}>Efectivo + transferencia</Text>
             </TouchableOpacity>
           ) : (() => {
@@ -989,8 +989,8 @@ export default function StopScreen({ route: navRoute, navigation }) {
                   placeholderTextColor={C.muted}
                 />
                 <View style={s.splitSummary}>
-                  <Text style={s.splitSummaryText}>💵 Efectivo: {CLP(cash)}</Text>
-                  <Text style={s.splitSummaryText}>🏦 Transferencia: {CLP(transfer)}</Text>
+                  <Text style={s.splitSummaryText}>?? Efectivo: {CLP(cash)}</Text>
+                  <Text style={s.splitSummaryText}>?? Transferencia: {CLP(transfer)}</Text>
                 </View>
                 {!valid && <Text style={s.splitError}>Ambos montos deben ser mayores a $0.</Text>}
                 <TouchableOpacity
@@ -1000,7 +1000,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
                   {loading ? <ActivityIndicator color="#fff" /> : <Text style={s.payBtnText}>Confirmar pago mixto</Text>}
                 </TouchableOpacity>
                 <TouchableOpacity onPress={() => setSplitPayment(false)} disabled={loading}>
-                  <Text style={s.payCancel}>Cancelar división</Text>
+                  <Text style={s.payCancel}>Cancelar divisi�n</Text>
                 </TouchableOpacity>
               </View>
             );
@@ -1018,23 +1018,23 @@ export default function StopScreen({ route: navRoute, navigation }) {
             onPress={() => { setAskingPayment(false); if (deliveryStatus === 'partial') setPartialMode(true); }}
             disabled={loading}
             activeOpacity={0.7}>
-            <Text style={s.payCancel}>← Volver</Text>
+            <Text style={s.payCancel}> Volver</Text>
           </TouchableOpacity>
         </View>
       ) : (
-        /* ── Paso 1: acciones de la parada ── */
+        /* �� Paso 1: acciones de la parada �� */
         <>
           <TouchableOpacity style={s.navBtn} onPress={openMaps} activeOpacity={0.85}>
-            <Text style={s.navBtnText}>🗺  Navegar con Google Maps</Text>
+            <Text style={s.navBtnText}>??  Navegar con Google Maps</Text>
           </TouchableOpacity>
 
           {!!phoneDigits && (
             <View style={s.contactRow}>
               <TouchableOpacity style={[s.callBtn, { flex: 1 }]} onPress={callCustomer} activeOpacity={0.85}>
-                <Text style={s.callBtnText}>📞  Llamar</Text>
+                <Text style={s.callBtnText}>??  Llamar</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[s.callBtn, { flex: 1 }]} onPress={openCustomerChat} activeOpacity={0.85}>
-                <Text style={s.callBtnText}>💬  Ver chats</Text>
+                <Text style={s.callBtnText}>??  Ver chats</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -1050,11 +1050,11 @@ export default function StopScreen({ route: navRoute, navigation }) {
               activeOpacity={0.85}>
               {sendingEnRoute || enRouteWindow.loading
                 ? <ActivityIndicator color="#fff" />
-                : <Text style={s.enRouteBtnText}>{enRouteSent === 'queued' ? 'Aviso en cola' : enRouteSent ? '✓ Aviso enviado' : '🚚 Avisar con Diva: voy en camino'}</Text>}
+                : <Text style={s.enRouteBtnText}>{enRouteSent === 'queued' ? 'Aviso en cola' : enRouteSent ? 'V Aviso enviado' : '?? Avisar con Diva: voy en camino'}</Text>}
             </TouchableOpacity>
             {!enRouteSent && (
               <Text style={[s.enRouteHint, enRouteWindow.available && { color: C.green }]}>
-                {enRouteWindow.loading ? 'Comprobando el chat…' : enRouteWindow.message}
+                {enRouteWindow.loading ? 'Comprobando el chat.' : enRouteWindow.message}
               </Text>
             )}
           </View>
@@ -1063,7 +1063,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
           {!isGroup && sellEnabled && !prepaid && catalog.length > 0 && (
             <View style={s.sellBox}>
               <TouchableOpacity style={s.sellHead} onPress={() => setShowPicker(v => !v)} activeOpacity={0.7}>
-                <Text style={s.sellTitle}>🥚 Vender extra{extrasTotal > 0 ? ` · +${CLP(extrasTotal)}` : ''}</Text>
+                <Text style={s.sellTitle}>?? Vender extra{extrasTotal > 0 ? ` � +${CLP(extrasTotal)}` : ''}</Text>
                 <Text style={s.sellToggle}>{showPicker ? 'Cerrar' : 'Agregar'}</Text>
               </TouchableOpacity>
               {showPicker && catalog.map(p => {
@@ -1074,14 +1074,14 @@ export default function StopScreen({ route: navRoute, navigation }) {
                       <Text style={s.sellName} numberOfLines={1}>{p.title}</Text>
                       <Text style={s.sellPrice}>{CLP(p.price)}</Text>
                     </View>
-                    <TouchableOpacity style={s.stepBtn} onPress={() => bumpExtra(p, -1)}><Text style={s.stepTxt}>−</Text></TouchableOpacity>
+                    <TouchableOpacity style={s.stepBtn} onPress={() => bumpExtra(p, -1)}><Text style={s.stepTxt}>-</Text></TouchableOpacity>
                     <Text style={s.stepQty}>{q}</Text>
                     <TouchableOpacity style={s.stepBtn} onPress={() => bumpExtra(p, +1)}><Text style={s.stepTxt}>+</Text></TouchableOpacity>
                   </View>
                 );
               })}
               {extrasList.length > 0 && (
-                <Text style={s.sellSummary}>{extrasList.map(e => `${e.quantity}× ${e.title}`).join(', ')} = {CLP(extrasTotal)}</Text>
+                <Text style={s.sellSummary}>{extrasList.map(e => `${e.quantity}� ${e.title}`).join(', ')} = {CLP(extrasTotal)}</Text>
               )}
             </View>
           )}
@@ -1091,24 +1091,24 @@ export default function StopScreen({ route: navRoute, navigation }) {
               {!showItemsEditor ? (
                 <TouchableOpacity style={s.editOpenBtn} onPress={openItemsEditor} disabled={loadingItems} activeOpacity={0.85}>
                   {loadingItems ? <ActivityIndicator color={C.blue} /> : (
-                    <Text style={s.editOpenText}>✏️ Editar productos entregados</Text>
+                    <Text style={s.editOpenText}>?? Editar productos entregados</Text>
                   )}
                 </TouchableOpacity>
               ) : (
                 <>
                   <Text style={s.editTitle}>Editar productos</Text>
                   {editItems.length === 0 ? (
-                    <Text style={s.editEmpty}>No quedan productos. Al guardar se quitarán todos.</Text>
+                    <Text style={s.editEmpty}>No quedan productos. Al guardar se quitar�n todos.</Text>
                   ) : editItems.map((it, i) => (
                     <View key={i} style={s.editRow}>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={s.editName} numberOfLines={2}>{it.name}</Text>
-                        <Text style={s.editPrice}>{CLP(it.price)}{it.quantity > 0 ? ` · ${CLP((Number(it.price) || 0) * (Number(it.quantity) || 0))}` : ''}</Text>
+                        <Text style={s.editPrice}>{CLP(it.price)}{it.quantity > 0 ? ` � ${CLP((Number(it.price) || 0) * (Number(it.quantity) || 0))}` : ''}</Text>
                       </View>
-                      <TouchableOpacity style={s.stepBtn} onPress={() => bumpItemQty(i, -1)}><Text style={s.stepTxt}>−</Text></TouchableOpacity>
+                      <TouchableOpacity style={s.stepBtn} onPress={() => bumpItemQty(i, -1)}><Text style={s.stepTxt}>-</Text></TouchableOpacity>
                       <Text style={s.stepQty}>{it.quantity}</Text>
                       <TouchableOpacity style={s.stepBtn} onPress={() => bumpItemQty(i, +1)}><Text style={s.stepTxt}>+</Text></TouchableOpacity>
-                      <TouchableOpacity style={s.editRemoveBtn} onPress={() => removeItem(i)}><Text style={s.editRemoveTxt}>✕</Text></TouchableOpacity>
+                      <TouchableOpacity style={s.editRemoveBtn} onPress={() => removeItem(i)}><Text style={s.editRemoveTxt}>?</Text></TouchableOpacity>
                     </View>
                   ))}
                   <Text style={s.editTotal}>Total: {CLP(editTotal)}</Text>
@@ -1126,12 +1126,12 @@ export default function StopScreen({ route: navRoute, navigation }) {
           )}
 
           <View style={s.noteBox}>
-            <Text style={s.noteLabel}>📝 Nota (opcional)</Text>
+            <Text style={s.noteLabel}>?? Nota (opcional)</Text>
             <TextInput
               style={s.noteInput}
               value={note}
               onChangeText={setNote}
-              placeholder="Ej: dejé con el conserje / cliente pidió llamar antes"
+              placeholder="Ej: dej� con el conserje / cliente pidi� llamar antes"
               placeholderTextColor={C.muted}
               multiline
               maxLength={500}
@@ -1144,7 +1144,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
               onPress={() => reviewDelivery('entregado')}
               disabled={loading}
               activeOpacity={0.85}>
-              <Text style={s.statusIcon}>✓</Text>
+              <Text style={s.statusIcon}>V</Text>
               <Text style={s.statusBtnText}>Entregado</Text>
             </TouchableOpacity>
 
@@ -1153,7 +1153,7 @@ export default function StopScreen({ route: navRoute, navigation }) {
               onPress={() => setOutcomeMode('choose')}
               disabled={loading}
               activeOpacity={0.85}>
-              <Text style={s.statusIcon}>✕</Text>
+              <Text style={s.statusIcon}>?</Text>
               <Text style={[s.statusBtnText, { color: C.red }]}>No entregado</Text>
             </TouchableOpacity>
           </View>
@@ -1163,10 +1163,10 @@ export default function StopScreen({ route: navRoute, navigation }) {
               onPress={openPartialDelivery}
               disabled={loading}
               activeOpacity={0.85}>
-              <Text style={s.partialActionIcon}>◐</Text>
+              <Text style={s.partialActionIcon}>?</Text>
               <View style={{ flex: 1 }}>
                 <Text style={s.partialActionTitle}>Entrega parcial</Text>
-                <Text style={s.partialActionSub}>Indicar qué se entregó y qué queda pendiente</Text>
+                <Text style={s.partialActionSub}>Indicar qu� se entreg� y qu� queda pendiente</Text>
               </View>
             </TouchableOpacity>
           )}
