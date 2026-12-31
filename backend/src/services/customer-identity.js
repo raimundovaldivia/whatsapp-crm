@@ -213,6 +213,7 @@ function consolidateBroadcastContacts(contacts = []) {
       contact_type: current.contact_type === 'customer' || contact.contact_type === 'customer' ? 'customer' : current.contact_type,
       client_type: current.client_type === 'empresa' || contact.client_type === 'empresa' ? 'empresa' : (current.client_type || contact.client_type),
       source: current.source === 'shopify' || contact.source === 'shopify' ? 'shopify' : 'whatsapp',
+      first_inbound_date: [current.first_inbound_date, contact.first_inbound_date].filter(Boolean).sort()[0] ?? null,
       total_orders: Number(current.total_orders || 0) + Number(contact.total_orders || 0),
       identity_blocked: Boolean(current.identity_blocked || blocked),
     });
