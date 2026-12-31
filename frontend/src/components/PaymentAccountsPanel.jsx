@@ -210,6 +210,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const reminderDialogRef = useRef(null);
   const installmentDialogRef = useRef(null);
   const [paymentEdit, setPaymentEdit] = useState(null);
+  const [recordCash, setRecordCash] = useState(false);
   const [installment, setInstallment] = useState(null);
   const [installmentReceivers, setInstallmentReceivers] = useState([]);
   const [loadingReceivers, setLoadingReceivers] = useState(false);
@@ -539,7 +540,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   };
 
   const orderCheckbox = order => {
-    if (paymentStatus(order) !== 'pending') return null;
+    if (paymentStatus(order) !== 'pending' || isCashOrder(order)) return null;
     const key = orderKey(order);
     return <input
       className="payment-accounts__checkbox"
@@ -592,7 +593,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     const selected = new Map();
     for (const order of source) {
       const key = orderKey(order);
-      if (selectedKeys.has(key) && paymentStatus(order) === 'pending') selected.set(key, order);
+      if (selectedKeys.has(key) && !isCashOrder(order) && paymentStatus(order) === 'pending') selected.set(key, order);
     }
     return [...selected.values()];
   }, [view, accounts, orders, selectedKeys]);
@@ -781,7 +782,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const orderPaymentAction = order => {
     const status = paymentStatus(order);
     const editPayment = order.editable_payment_version && <button type="button" style={inputStyle} disabled={busy || loading}
-      aria-label={`Cambiar medio de pago de ${order.label}`} onClick={() => setPaymentEdit(order)}>
+      aria-label={`Cambiar medio de pago de ${order.label}`} onClick={() => { setRecordCash(false); setPaymentEdit(order); }}>
       Cambiar medio de pago
     </button>;
     if (status === 'paid') {
@@ -796,6 +797,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     }
     if (status === 'closed') return <span style={{ color:colors.textSecondary }}>Anulado o reembolsado</span>;
     const canInstallment = Array.isArray(order.installments) && ['transferencia', 'mixto'].includes(order.payment_method) && order.balance > 0;
+    const cashOrder = isCashOrder(order);
     return <div style={{ display:'flex', flexWrap:'wrap', gap:6 }}>
       {editPayment}
       {canInstallment && <button type="button" disabled={busy || loading} style={inputStyle}
@@ -804,14 +806,19 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         onClick={() => openCashVisit(order)}>Agendar cobro en efectivo</button>}
       <button
       type="button"
-      disabled={busy}
+      disabled={busy || (cashOrder && !order.editable_payment_version)}
       onClick={() => {
+        if (cashOrder) {
+          setRecordCash(true);
+          setPaymentEdit(order);
+          return;
+        }
         if (window.confirm(`¿Marcar el pedido ${order.label} como pagado? Se registrará ${paymentDescription(order)}.`)) {
           void markPaid([order]);
         }
       }}
       style={{ ...inputStyle, color:colors.green, borderColor:colors.green, cursor:savingPayment ? 'default' : 'pointer', whiteSpace:'nowrap' }}
-      >{savingPayment?.has(orderKey(order)) ? 'Guardando…' : 'Marcar pagado'}</button>
+      >{savingPayment?.has(orderKey(order)) ? 'Guardando…' : cashOrder ? 'Registrar efectivo' : 'Marcar pagado'}</button>
     </div>;
   };
 
@@ -1118,7 +1125,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
                 return <div className="payment-account__order" key={orderKey(order)} style={{ borderBottom:`1px solid ${colors.border}` }}>
                   {orderCheckbox(order)}
                   <CircleDollarSign size={16} color={order.paid ? colors.success : colors.amber} />
-                  <div style={{ flex:'1 1 220px' }}><strong className="payment-accounts__name" style={{ color:colors.textPrimary }}>{order.label}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{!isCashOrder(order) && order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
+                  <div style={{ flex:'1 1 220px' }}><strong className="payment-accounts__name" style={{ color:colors.textPrimary }}>{order.label}</strong><div className="payment-accounts__detail" style={{ color:colors.textSecondary }}>Cargo {fmtDate(order.charge_date)}{order.payment_date ? ` · pago ${fmtDate(order.payment_date)}` : ''}{order.cash_amount > 0 ? ` · efectivo ${CLP(order.cash_amount)}` : ''}{order.cash_received_by?.name ? ` · Recibió ${order.cash_received_by.name}` : ''}{!isCashOrder(order) && order.transfer_amount > 0 ? ` · transferencia ${CLP(order.transfer_amount)}` : ''}</div></div>
                   {!!order.installments?.length && <details className="payment-accounts__detail" style={{ color:colors.textSecondary }}>
                     <summary>Abonado {CLP(order.installments.reduce((sum, payment) => sum + payment.amount, 0))}</summary>
                     <ul>{order.installments.map(payment => <li key={payment.id}>
@@ -1174,7 +1181,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           </div>
         </form>}
       </dialog>
-      {paymentEdit && <OrderPaymentDialog order={paymentEdit} onSave={savePaymentEdit} onClose={() => setPaymentEdit(null)} />}
+      {paymentEdit && <OrderPaymentDialog order={paymentEdit} recordCash={recordCash} onSave={savePaymentEdit} onClose={() => setPaymentEdit(null)} />}
       <dialog ref={installmentDialogRef} className="payment-accounts__confirm" aria-labelledby="payment-installment-title"
         style={{ background:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}
         onCancel={event => { if (paymentRequestRef.current) event.preventDefault(); }}>

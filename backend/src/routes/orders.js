@@ -1717,7 +1717,7 @@ const REVERSIBLE_ORDER_STATUSES = ['draft', 'sent', 'payment_received', 'nuevo',
 
 // Corrige la contabilización sin repetir la entrega ni iniciar una cobranza.
 router.patch('/history-payment-method', async (req, res) => {
-  const { source, id, paymentMethod, paymentVersion, paidOn = null, keepPending = false } = req.body || {};
+  const { source, id, paymentMethod, paymentVersion, paidOn = null, keepPending = false, receivedBy = null } = req.body || {};
   const key = typeof id === 'string' || Number.isSafeInteger(id) ? String(id) : '';
   const bot = source === 'bot';
   const validId = bot ? /^[1-9]\d*$/.test(key) && Number(key) <= 2147483647
@@ -1725,6 +1725,11 @@ router.patch('/history-payment-method', async (req, res) => {
   if ((!bot && source !== 'shopify') || !validId || !['efectivo', 'transferencia', 'otro'].includes(paymentMethod)
       || typeof paymentVersion !== 'string' || !paymentVersion || paymentVersion.length > 80 || typeof keepPending !== 'boolean') {
     return res.status(400).json({ error: 'Indica un pedido y un medio de pago válidos.' });
+  }
+
+  if (receivedBy !== null && (paymentMethod !== 'efectivo' || keepPending || !paidOn
+      || !Number.isSafeInteger(receivedBy) || receivedBy < 1 || receivedBy > 2147483647)) {
+    return res.status(400).json({ error: 'Indica la fecha y quién recibió el efectivo.' });
   }
 
   if (paidOn !== null && (typeof paidOn !== 'string' || !isValidISODate(paidOn) || paidOn > todayISOChile())) {
@@ -1778,8 +1783,9 @@ router.patch('/history-payment-method', async (req, res) => {
       throw Object.assign(new Error('El pedido tiene abonos o un pago conciliado. Revisa sus registros antes de corregirlo.'), { status: 409 });
     }
 
-    const dateOnly = paymentMethod === order.payment_method;
-    if (dateOnly && (!wasPaid || paidOn === null)) {
+    const sameMethod = paymentMethod === order.payment_method;
+    const dateOnly = sameMethod && wasPaid;
+    if (sameMethod && (dateOnly ? paidOn === null : receivedBy === null)) {
       throw Object.assign(new Error('Selecciona la fecha de un pago registrado o cambia el medio de pago.'), { status: 400 });
     }
     if (!dateOnly && paymentMethod === 'transferencia' && paidOn !== null) {
@@ -1796,18 +1802,29 @@ router.patch('/history-payment-method', async (req, res) => {
     const previousStatus = REVERSIBLE_ORDER_STATUSES.includes(order.payment_previous_status)
       ? order.payment_previous_status : 'nuevo';
     const unpaidStatus = bot ? (delivered ? 'entregado' : wasPaid ? previousStatus : displayedBotStatus(order)) : 'pending';
+    let cashDetails = null;
+    if (receivedBy !== null) {
+      const { rows: [receiver] } = await client.query(
+        `SELECT id, COALESCE(NULLIF(BTRIM(name), ''), email) AS name FROM users
+          WHERE organization_id=$1 AND id=$2 AND merged_into_user_id IS NULL`, [req.orgId, receivedBy]
+      );
+      if (!receiver) throw Object.assign(new Error('Selecciona quién recibió el efectivo dentro de esta tienda.'), { status: 400 });
+      cashDetails = { cashReceivedBy: receiver, cashPaymentAt: paidOn + 'T12:00:00.000Z' };
+    }
     const retainOtherPayment = paymentMethod === 'otro' && wasPaid;
     const nextStatus = cash > 0 || retainOtherPayment ? 'paid' : unpaidStatus;
 
     if (dateOnly) {
       await client.query(`UPDATE ${table} SET payment_marked_at=$3::date + TIME '12:00',
-        dispatch_details=CASE WHEN $4::boolean THEN jsonb_set(dispatch_details, '{cashPaymentAt}', to_jsonb($5::text)) ELSE dispatch_details END,
+        dispatch_details=CASE WHEN $6::jsonb IS NOT NULL THEN COALESCE(dispatch_details, '{}'::jsonb) || $6::jsonb
+          WHEN $4::boolean THEN jsonb_set(dispatch_details, '{cashPaymentAt}', to_jsonb($5::text)) ELSE dispatch_details END,
         updated_at=NOW() WHERE ${idColumn}=$2 AND organization_id=$1`,
-        [req.orgId, key, paidOn, Boolean(dispatchCashReceiver(order)), paidOn + 'T12:00:00.000Z']);
+        [req.orgId, key, paidOn, Boolean(dispatchCashReceiver(order)), paidOn + 'T12:00:00.000Z', cashDetails]);
     } else {
-      await client.query(`UPDATE ${table} SET payment_method=$3, payment_cash_amount=$4, payment_transfer_amount=$5,
+      const { rows: [updated] } = await client.query(`UPDATE ${table} SET payment_method=$3, payment_cash_amount=$4, payment_transfer_amount=$5,
         ${statusColumn}=$6, payment_record_source=$9,
-        dispatch_details=dispatch_details - 'cashReceivedBy' - 'cashPaymentAt',
+        dispatch_details=CASE WHEN $12::jsonb IS NOT NULL THEN COALESCE(dispatch_details, '{}'::jsonb) || $12::jsonb
+          ELSE dispatch_details - 'cashReceivedBy' - 'cashPaymentAt' END,
         payment_marked_at=CASE WHEN $10::boolean THEN
           COALESCE($8::date + TIME '12:00', payment_marked_at, delivered_at, NOW())
           WHEN $4::numeric > 0 THEN COALESCE($8::date + TIME '12:00', delivered_at, payment_marked_at, NOW()) END,
@@ -1815,11 +1832,15 @@ router.patch('/history-payment-method', async (req, res) => {
           WHEN $4::numeric > 0 THEN $7::int END,
         payment_previous_status=CASE WHEN $10::boolean THEN COALESCE(payment_previous_status, $11::text) END,
         updated_at=NOW()
-        WHERE ${idColumn}=$2 AND organization_id=$1`,
+        WHERE ${idColumn}=$2 AND organization_id=$1 RETURNING *`,
         [req.orgId, key, paymentMethod, cash, transfer, nextStatus, req.userId, paidOn,
           cashPending ? 'collection_cash_reset' : order.warehouse_sale ? 'warehouse' : 'collection_payment_edit',
-          retainOtherPayment, unpaidStatus]
+          retainOtherPayment, unpaidStatus, cashDetails]
       );
+      if (cashDetails && !wasPaid) {
+        await recordPaymentHistory(client, { orgId: req.orgId, source, order: updated,
+          action: 'marked', amount: cash, actorId: req.userId });
+      }
     }
     if (routeIds.length && (!dateOnly || cash > 0)) {
       if (dateOnly) {
