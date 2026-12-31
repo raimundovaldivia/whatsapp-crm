@@ -33,6 +33,7 @@ function describe() {
 export default function UpdateStatus({ style }) {
   const [busy, setBusy] = useState(false);
   const { channel, revision } = describe();
+  const releaseVersion = Constants.expoConfig?.extra?.releaseVersion || installedVersion();
 
   async function check() {
     if (!Updates.isEnabled) {
@@ -45,7 +46,7 @@ export default function UpdateStatus({ style }) {
       if (!r.isAvailable) {
         Alert.alert(
           'Sin actualizaciones disponibles en este canal',
-          `Canal: ${channel}.\n${revision}.\n\nLa app busca actualizaciones solo en este canal.`,
+          `Versión ${releaseVersion} · Canal ${channel}.\n${revision}.\n\nLa app busca actualizaciones solo en este canal.`,
         );
         return;
       }
@@ -62,8 +63,9 @@ export default function UpdateStatus({ style }) {
 
   return (
     <View style={[s.wrap, style]}>
-      <Text style={s.version}>{revision}</Text>
-      <Text style={s.line}>Versión de la app {installedVersion()} · Canal {channel}</Text>
+      <Text style={s.version}>Despachos {releaseVersion}</Text>
+      <Text style={s.line}>{revision}</Text>
+      <Text style={s.line}>Canal {channel}</Text>
       <TouchableOpacity onPress={check} disabled={busy} style={s.btn} activeOpacity={0.7}>
         {busy ? <ActivityIndicator size="small" color={C.green} /> : <Text style={s.btnText}>Buscar actualización</Text>}
       </TouchableOpacity>
