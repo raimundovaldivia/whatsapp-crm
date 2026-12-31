@@ -16,7 +16,7 @@ export default function OrderPaymentDialog({ order, onSave, onClose }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const changedMethod = method !== order.payment_method;
-  const hasDate = recorded && (method === 'efectivo' || !changedMethod);
+  const hasDate = recorded && (method !== 'transferencia' || !changedMethod);
   const changed = changedMethod || (hasDate && paidOn !== originalDate);
   const inputStyle = { background: colors.bgInput, color: colors.textPrimary,
     border: '1px solid ' + colors.border, borderRadius: 8, padding: '8px 10px', font: 'inherit' };
@@ -50,6 +50,7 @@ export default function OrderPaymentDialog({ order, onSave, onClose }) {
           onChange={event => { setMethod(event.target.value); setError(''); }}>
           <option value="efectivo">Efectivo</option>
           <option value="transferencia">Transferencia</option>
+          <option value="otro">Otro</option>
         </select>
       </label>
       {hasDate && <label style={{ display: 'block', marginTop: 12 }}>Fecha de pago
@@ -58,7 +59,8 @@ export default function OrderPaymentDialog({ order, onSave, onClose }) {
           onChange={event => { setPaidOn(event.target.value); setError(''); }} />
       </label>}
       {changedMethod && method === 'transferencia' && recorded &&
-        <p>El efectivo saldrá de la rendición y el saldo quedará pendiente de verificar por transferencia.</p>}
+        <p>El saldo quedará pendiente de verificar por transferencia.</p>}
+      {changedMethod && method === 'otro' && recorded && <p>El pago seguirá registrado con el medio «Otro».</p>}
       {changedMethod && !recorded && <p>El saldo seguirá pendiente después de cambiar el medio de pago.</p>}
       {error && <p role="alert">{error}</p>}
       <div className="payment-accounts__confirm-actions">
