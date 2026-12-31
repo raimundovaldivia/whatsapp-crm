@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { orderPaymentEditPayload, orderPaymentResetPayload, saveCollectionPayment } from './account-collection.mjs';
+import { matchesCollectionSearch, orderPaymentEditPayload, orderPaymentResetPayload, saveCollectionPayment } from './account-collection.mjs';
 
 const order = {
   id: '1206', source: 'bot', status: 'paid', payment_method: 'efectivo',
@@ -89,4 +89,13 @@ test('Pedidos y Cobranza envían la misma corrección de medio y conservan el sa
     paymentVersion: raw.payment_version, paidOn: null, keepPending: true };
   assert.deepEqual(orderPaymentEditPayload(raw, changes), expected);
   assert.deepEqual(orderPaymentEditPayload(account, changes), expected);
+});
+
+test('collection search accepts an order number and a formatted phone', () => {
+  const order = { label: '#DR-1262', name: 'Suramar', phone: '56974773780' };
+  assert.ok(matchesCollectionSearch('#DR-1262', order));
+  assert.ok(matchesCollectionSearch('1262', order));
+  assert.ok(matchesCollectionSearch('+56 9 7477 3780', order));
+  assert.ok(matchesCollectionSearch('SURAMAR', order));
+  assert.equal(matchesCollectionSearch('1263', order), false);
 });
