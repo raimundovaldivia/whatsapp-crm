@@ -251,7 +251,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       const preferredOrderId = Number(details.orderId);
       const selectedOrderId = proof?.orders?.some(order => order.id === preferredOrderId)
         ? preferredOrderId : proof?.order_id ?? null;
-      setVoucher({ ...details, proof, selectedOrderId, detailsError: error,
+      setVoucher({ ...details, proof, selectedOrderId, detailsError: error, isPdf: blob.type === 'application/pdf',
         selectedOrderIds: proof?.order_ids?.length > 1 ? proof.order_ids : null });
       setVoucherImageUrl(url);
     } catch (err) {
@@ -1280,7 +1280,9 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           <div style={{ minHeight:260, padding:16, display:'flex', alignItems:'center', justifyContent:'center' }}>
             {voucherLoading ? <div style={{ color:colors.textMuted }}>Cargando comprobante…</div>
               : voucherError ? <div style={{ color:colors.dangerSoft, textAlign:'center' }}>{voucherError}<br /><button onClick={() => openVoucher(voucher)} style={{ ...inputStyle, marginTop:12, cursor:'pointer' }}>Reintentar</button></div>
-              : voucherImageUrl ? (
+              : voucherImageUrl && voucher.isPdf ? (
+                <a href={voucherImageUrl} target="_blank" rel="noopener noreferrer" style={inputStyle}>Abrir comprobante PDF</a>
+              ) : voucherImageUrl ? (
                 <button type="button" className="payment-accounts__voucher-preview"
                   onClick={() => {
                     setVoucherZoom(100);
@@ -1293,7 +1295,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
               )
               : null}
           </div>
-          {voucherImageUrl && <dialog ref={voucherZoomDialogRef} className="payment-accounts__voucher-zoom"
+          {voucherImageUrl && !voucher.isPdf && <dialog ref={voucherZoomDialogRef} className="payment-accounts__voucher-zoom"
             aria-label="Comprobante ampliado"
             style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
             <div className="payment-accounts__voucher-zoom-toolbar" style={{ borderColor:colors.border }}>

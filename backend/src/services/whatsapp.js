@@ -107,6 +107,7 @@ function parseWebhookMessage(body) {
       type: message.type,
       text: typeof text === 'string' ? text : null,
       mediaId: typeof media?.id === 'string' && /^\d+$/.test(media.id) ? media.id : null,
+      ...(message.type === 'document' ? { mimeType: media?.mime_type, fileName: media?.filename } : {}),
       mediaUrl: null,
       interactiveId: reply?.id || null,
       location,

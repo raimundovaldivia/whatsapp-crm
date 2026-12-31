@@ -101,9 +101,10 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
     const markAsRead = () => dispatcher
       ? Promise.resolve()
       : evolution.markAsRead(parsed.messageId, parsed.remoteJid, channel);
-    const customerImage = !parsed.fromMe && image;
+    const customerProofAttachment = !parsed.fromMe && (image
+      || (parsed.type === 'document' && require('../services/pdf-payment-proof').isPdfAttachment(parsed)));
     let mediaService;
-    if (customerImage || (!dispatcher && !parsed.fromMe && parsed.type !== 'text')) {
+    if (customerProofAttachment || (!dispatcher && !parsed.fromMe && parsed.type !== 'text')) {
       parsed.mediaId = evolution.mediaReference(channel.id, parsed.messageId);
       mediaService = {
         getMediaUrl: async () => ({ url: parsed.mediaId }),
@@ -116,7 +117,7 @@ router.post('/:orgId/:channelId/:token', authenticate, durableWebhook('evolution
         sendTextMessage: (to, text, config) => evolution.sendTextMessage(to, text, config, { botReply: true }),
       };
     }
-    if (customerImage) {
+    if (customerProofAttachment) {
       await require('./kapso-webhook').handlePaymentProof(org, channel, parsed, {
         service: mediaService, io, channelId: channel.id, dispatcher,
       });

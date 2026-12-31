@@ -60,6 +60,7 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
   const [filter, setFilter]     = useState('');
   const [selected, setSelected] = useState(null); // proof con imagen abierta
   const [imageUrl, setImageUrl] = useState(null);
+  const [isPdf, setIsPdf] = useState(false);
   const [imageLoading, setImageLoading] = useState(false);
   const [imageError, setImageError] = useState('');
   const [magnifier, setMagnifier] = useState(null);
@@ -88,6 +89,7 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
     setImageLoading(true);
     try {
       const blob = await fetchPaymentProofImage(proof.id);
+      setIsPdf(blob.type === 'application/pdf');
       setImageUrl(URL.createObjectURL(blob));
     } catch (err) {
       setImageUrl(null);
@@ -167,7 +169,7 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
             Comprobantes de pago
           </h2>
           <p style={{ margin: '2px 0 0', fontSize: '13px', color: colors.textSecondary }}>
-            Imágenes de transferencia recibidas por WhatsApp
+            Comprobantes de transferencia recibidos por WhatsApp
           </p>
         </div>
         {reviewCount > 0 && (
@@ -438,6 +440,8 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
             }}>
               {imageLoading ? (
                 <div style={{ color: colors.textSecondary, fontSize: '14px' }}>Cargando imagen...</div>
+              ) : imageUrl && isPdf ? (
+                <a href={imageUrl} target="_blank" rel="noopener noreferrer" style={{ color: colors.textPrimary }}>Abrir comprobante PDF</a>
               ) : imageUrl ? (
                 <div
                   onMouseEnter={updateMagnifier}
