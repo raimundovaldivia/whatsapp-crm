@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AppState, Linking, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, AppState, Linking, Pressable, StyleSheet } from 'react-native';
 import * as Location from 'expo-location';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { getSavedSession, getActiveRoutes, updateDriverLocation } from '../services/api';
 import { createDriverLocationTracker } from '../utils/driverLocation';
 import { C } from '../theme';
@@ -19,12 +19,9 @@ const messages = {
 };
 
 export default function DriverLocationStatus({ user }) {
-  const insets = useSafeAreaInsets();
   const tracker = useRef(null);
   const [info, setInfo] = useState({ state: 'idle', lastSentAt: null });
-  const [expanded, setExpanded] = useState(false);
   useEffect(() => {
-    setExpanded(false);
     let alive = true;
     let current;
     setInfo({ state: 'idle', lastSentAt: null });
@@ -48,40 +45,53 @@ export default function DriverLocationStatus({ user }) {
   }, [user.id, user.organization_id]);
 
   if (info.state === 'idle') return null;
-  const good = info.state === 'sharing';
-  const showDetails = expanded || !good;
-  const status = (
-    <Text accessibilityLiveRegion="polite" style={{ flex: 1, color: good ? C.green : C.orange, fontWeight: '700', fontSize: 13 }}>
-      {good && !expanded ? 'Ubicación compartida' : messages[info.state]}
-    </Text>
-  );
+  const sharing = info.state === 'sharing';
+  const locating = info.state === 'locating';
+
+  function openStatus() {
+    const lastSent = info.lastSentAt
+      ? `Último envío: ${new Date(info.lastSentAt).toLocaleTimeString('es-CL')}`
+      : null;
+    const openSettings = info.state === 'permission' && info.canAskAgain === false;
+    const actions = [{ text: 'Cerrar', style: 'cancel' }];
+    if (!sharing && !locating) {
+      actions.push({
+        text: openSettings ? 'Abrir permisos' : 'Reintentar',
+        onPress: () => openSettings ? Linking.openSettings() : tracker.current?.tick(true),
+      });
+    }
+    Alert.alert('Seguimiento de ubicación', [
+      messages[info.state],
+      lastSent,
+      'Mantén Despachos abierta durante el reparto. El seguimiento se detiene al cerrar la ruta.',
+    ].filter(Boolean).join('\n\n'), actions);
+  }
 
   return (
-    <View style={{ backgroundColor: C.card, borderTopWidth: 1, borderColor: C.border, paddingHorizontal: 16, paddingBottom: insets.bottom }}>
-      {good ? (
-        <TouchableOpacity
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={() => setExpanded(value => !value)}
-          style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 }}
-        >
-          {status}
-          <Text style={{ color: C.blue, fontSize: 12, fontWeight: '700' }}>
-            {expanded ? 'Ocultar' : 'Ver detalle'}
-          </Text>
-        </TouchableOpacity>
-      ) : (
-        <View style={{ flexDirection: 'row', paddingVertical: 8 }}>{status}</View>
-      )}
-      {showDetails && (
-        <View style={{ paddingBottom: 8 }}>
-          {info.lastSentAt && <Text style={{ color: C.muted, fontSize: 12 }}>Último envío: {new Date(info.lastSentAt).toLocaleTimeString('es-CL')}</Text>}
-          {good && <Text style={{ color: C.muted, fontSize: 12, marginTop: 3 }}>Mantén Despachos abierta durante el reparto. Se detiene al cerrar la ruta.</Text>}
-          {!good && info.state !== 'locating' && <TouchableOpacity accessibilityRole="button"
-            onPress={() => info.state === 'permission' && info.canAskAgain === false ? Linking.openSettings() : tracker.current?.tick(true)}
-            style={{ paddingVertical: 9 }}><Text style={{ color: C.blue, fontWeight: '700' }}>{info.state === 'permission' && info.canAskAgain === false ? 'Abrir permisos' : 'Reintentar ubicación'}</Text></TouchableOpacity>}
-        </View>
-      )}
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Seguimiento de ubicación. ${messages[info.state]}`}
+      accessibilityHint="Abre el estado y la hora del último envío"
+      onPress={openStatus}
+      style={styles.button}
+    >
+      <MaterialCommunityIcons
+        name={sharing ? 'crosshairs-gps' : locating ? 'crosshairs' : 'map-marker-alert-outline'}
+        size={23}
+        color={sharing ? C.green : locating ? C.muted : C.orange}
+      />
+    </Pressable>
   );
 }
+
+const styles = StyleSheet.create({
+  button: {
+    width: 48,
+    minHeight: 46,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: 2,
+    borderColor: C.border,
+  },
+});
