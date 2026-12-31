@@ -126,7 +126,7 @@ async function draft(orgId, kind, fields, recent) {
   throw Object.assign(new Error('La IA no produjo un aviso válido.'), { code: 'AI_NOTICE_INVALID', status: 503 });
 }
 
-async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paymentMethod, transferBalance, agentType = kind, respectSendingHours = false, queueRef = {}, chat = null, io = null }) {
+async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paymentMethod, transferBalance, prepaid = false, receiptUnderReview = false, orderCount = 1, agentType = kind, respectSendingHours = false, queueRef = {}, chat = null, io = null }) {
   const config = chat ? chat.config : await channel(orgId, true);
   if (!config) throw Object.assign(new Error('El canal Evolution de la tienda no está conectado.'), { code: 'EVOLUTION_UNAVAILABLE', status: 409 });
   const rawPhone = String(stop.phone || '').trim();
@@ -142,6 +142,15 @@ async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paym
   if (ref.key || ref.charges?.length) {
     const prior = await noticeQueue.existing(db.getPool(), conversation.id, ref);
     if (prior) return noticeQueue.resultFor(prior);
+  }
+  if (kind === 'entregado' && (prepaid || receiptUnderReview)) {
+    const greeting = values.NOMBRE ? `Hola, ${values.NOMBRE} 😊` : 'Hola 😊';
+    const order = orderCount > 1 ? 'tus pedidos' : 'tu pedido';
+    const reference = values.PEDIDO ? ` ${values.PEDIDO}` : '';
+    const review = !prepaid && receiptUnderReview ? '\nRecibimos un comprobante y lo estamos revisando.' : '';
+    const text = `${greeting} Confirmamos la entrega de ${order}${reference}. ¡Gracias por comprar en Diez Ríos! 🥚${review}`;
+    return noticeQueue.enqueue({ orgId, conversationId: conversation.id, phone, channelId: config.id,
+      kind, text, agentType, respectSendingHours, ref, io });
   }
   const { rows } = await db.getPool().query(
     `SELECT content FROM messages WHERE conversation_id = $1 AND direction = 'outbound' AND agent_type = $2
@@ -169,7 +178,7 @@ async function send(orgId, stop, { kind, fields = {}, details, trackingUrl, paym
   const paymentLine = transferDelivery
     ? 'Medio de pago registrado: ' + (paymentMethod === 'mixto' ? 'efectivo y transferencia' : 'transferencia')
     : null;
-  const hasTransferBalance = transferDelivery && Number.isSafeInteger(transferBalance) && transferBalance > 0;
+  const hasTransferBalance = transferDelivery && !prepaid && !receiptUnderReview && Number.isSafeInteger(transferBalance) && transferBalance > 0;
   const balanceLine = hasTransferBalance ? `Monto a pagar por transferencia: $${transferBalance.toLocaleString('es-CL')}` : null;
   const account = hasTransferBalance ? await getTransferDetails(orgId) : null;
   const receiptLine = hasTransferBalance ? 'Por favor, envíanos el comprobante de la transferencia por este chat.' : null;
