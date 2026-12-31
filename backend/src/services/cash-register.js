@@ -52,7 +52,7 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     const total = Number(order?.total_price ?? (Number(stop.totalPrice || 0) + extras));
     const dispatchPerson = order?.dispatch_details?.dispatchedBy;
     const receiver = order && dispatchCashReceiver(order);
-    const cash = method === 'efectivo' ? (manual && !receiver ? 0 : amounts?.visitKey ? Number(amounts.cash) : total)
+    const cash = method === 'efectivo' ? (manual && !receiver ? 0 : (amounts?.cashDeclared || amounts?.visitKey) ? Number(amounts.cash) : total)
       : method === 'mixto' ? Number(amounts?.cash ?? order?.payment_cash_amount) : 0;
     const recordedCashDay = receiver ? dayOf(order.payment_marked_at) : amounts?.cashPaidOn;
     const datedCash = cash > 0 && validDate(recordedCashDay);
@@ -149,11 +149,13 @@ async function report(pool, orgId, from, to) {
       stop_extras,stop_times,completed_at,sent_at,created_at,driver_user_id,driver_name FROM delivery_routes
       WHERE organization_id=$1 AND status <> 'draft' AND stop_statuses IS NOT NULL`, [orgId]),
     pool.query(`SELECT 'bot' AS source,id::text AS id,total_price::text AS total_price,payment_method,payment_cash_amount,customer_name,
-        CASE WHEN status='paid' AND payment_record_source IS DISTINCT FROM 'collection_cash_reset' THEN payment_marked_at AT TIME ZONE 'UTC' END AS payment_marked_at,
+        CASE WHEN payment_record_source='dispatch_cash_declared' OR
+          (status='paid' AND payment_record_source IS DISTINCT FROM 'collection_cash_reset') THEN payment_marked_at AT TIME ZONE 'UTC' END AS payment_marked_at,
         delivered_at AT TIME ZONE 'UTC' AS dispatched_at, dispatch_details, CONCAT('#DR-',id) AS order_label
       FROM orders WHERE organization_id=$1 UNION ALL
       SELECT 'shopify',shopify_order_id,total_price::text,payment_method,payment_cash_amount,customer_name,
-        CASE WHEN LOWER(financial_status)='paid' AND payment_record_source IS DISTINCT FROM 'collection_cash_reset' THEN payment_marked_at AT TIME ZONE 'UTC' END,
+        CASE WHEN payment_record_source='dispatch_cash_declared' OR
+          (LOWER(financial_status)='paid' AND payment_record_source IS DISTINCT FROM 'collection_cash_reset') THEN payment_marked_at AT TIME ZONE 'UTC' END,
         delivered_at AT TIME ZONE 'UTC', dispatch_details, shopify_name
       FROM shopify_orders WHERE organization_id=$1`, [orgId]),
     pool.query(`SELECT amount,driver_user_id,driver_name,TO_CHAR(((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Santiago')::date,'YYYY-MM-DD') AS day
