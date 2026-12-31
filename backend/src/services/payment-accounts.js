@@ -1,5 +1,5 @@
 const { getPool, normalizePhone } = require('../db/database');
-const { canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod } = require('../utils/payment-breakdown');
+const { canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver } = require('../utils/payment-breakdown');
 const { getCustomerReviewableProofs, getPendingCharges } = require('./payment-collection');
 
 const { getPaymentHistory } = require('./order-payment-history');
@@ -61,9 +61,9 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
               CASE WHEN o.payment_method='transferencia' THEN o.total_price::numeric
                    WHEN o.payment_method='mixto' THEN COALESCE(o.payment_transfer_amount,0)
                    ELSE 0 END AS transfer_amount,
-              o.status, o.payment_method, o.delivered_at, NULL::text AS crm_status,
+              o.status, o.payment_method, o.delivered_at, NULL::text AS crm_status, o.dispatch_details,
               COALESCE(o.delivered_at, o.created_at) AS charge_date,
-              o.payment_marked_at AS payment_date,
+              o.payment_marked_at AS payment_date, o.payment_marked_at AT TIME ZONE 'UTC' AS cash_payment_at,
               o.payment_marked_at::text AS payment_mark, o.payment_record_source,
               o.payment_previous_status, o.shopify_order_id IS NOT NULL AS linked_shopify,
               o.updated_at::text AS payment_version,
@@ -95,7 +95,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
                    WHEN s.payment_method='mixto' THEN COALESCE(s.payment_transfer_amount,0)
                    ELSE 0 END,
               s.financial_status,
-              s.payment_method, s.delivered_at, s.crm_status, COALESCE(s.delivered_at,s.shopify_created_at,s.synced_at), s.payment_marked_at,
+              s.payment_method, s.delivered_at, s.crm_status, s.dispatch_details, COALESCE(s.delivered_at,s.shopify_created_at,s.synced_at), s.payment_marked_at, s.payment_marked_at AT TIME ZONE 'UTC',
               s.payment_marked_at::text, s.payment_record_source, s.payment_previous_status, FALSE,
               s.updated_at::text,
               COALESCE(s.charge_request_count, 0), NULL::integer
@@ -278,6 +278,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
       payment_mark: row.payment_mark,
       editable_payment_version: canEditLocalPayment ? row.payment_version : null,
       cash_reset_version: canResetCash ? row.payment_version : null,
+      cash_received_by: dispatchCashReceiver({ ...row, payment_marked_at: row.cash_payment_at }),
       can_reset_payment: canResetCash || (row.payment_method !== 'efectivo' && paid && !row.linked_shopify && !bank
         && !proof?.bank_movement_id && (proof?.verification_method === 'chat_installment'
           || !['verified', 'pre_verified'].includes(proof?.status))
