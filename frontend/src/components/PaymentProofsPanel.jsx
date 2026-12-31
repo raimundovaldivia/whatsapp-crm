@@ -1,10 +1,10 @@
 /**
  * PaymentProofsPanel — Comprobantes de pago recibidos por WhatsApp
  *
- * Muestra la lista de comprobantes, permite ver la imagen y marcarlos
+ * Muestra la lista de comprobantes, permite abrir el original y marcarlos
  * como verificados o rechazados.
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { CheckCircle, XCircle, Clock, RefreshCw, ExternalLink, X, Image } from 'lucide-react';
 import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
@@ -12,6 +12,7 @@ import { paymentProofsAPI } from '../utils/api.js';
 import { formatDateTime } from '../utils/dates.js';
 import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
 import { crmOrderLabel } from '../utils/order-reference.js';
+import PaymentProofPdf from './PaymentProofPdf.jsx';
 
 const STATUS_LABELS = {
   pending:       { label: 'Pendiente',      color: '#f59e0b', Icon: Clock },
@@ -58,7 +59,8 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
   const [proofs, setProofs]     = useState([]);
   const [loading, setLoading]   = useState(true);
   const [filter, setFilter]     = useState('');
-  const [selected, setSelected] = useState(null); // proof con imagen abierta
+  const [selected, setSelected] = useState(null);
+  const previewRequest = useRef(0);
   const [imageUrl, setImageUrl] = useState(null);
   const [isPdf, setIsPdf] = useState(false);
   const [imageLoading, setImageLoading] = useState(false);
@@ -80,22 +82,28 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
   }, [filter]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => () => { previewRequest.current += 1; }, []);
+  useEffect(() => () => {
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+  }, [imageUrl]);
 
   const openProof = async (proof) => {
+    const request = ++previewRequest.current;
     setSelected(proof);
     setNotes(proof.notes || '');
     setImageUrl(null);
+    setIsPdf(String(proof.media_id || '').startsWith('resel-pdf:'));
     setImageError('');
     setImageLoading(true);
     try {
       const blob = await fetchPaymentProofImage(proof.id);
+      if (request !== previewRequest.current) return;
       setIsPdf(blob.type === 'application/pdf');
       setImageUrl(URL.createObjectURL(blob));
     } catch (err) {
-      setImageUrl(null);
-      setImageError(err.message || 'No se pudo cargar la imagen');
+      if (request === previewRequest.current) setImageError(err.message || 'No se pudo cargar el comprobante');
     } finally {
-      setImageLoading(false);
+      if (request === previewRequest.current) setImageLoading(false);
     }
   };
 
@@ -108,7 +116,7 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
   }, [openProofId, proofs, selected]);
 
   const closeProof = () => {
-    if (imageUrl) URL.revokeObjectURL(imageUrl);
+    previewRequest.current += 1;
     setMagnifier(null);
     setSelected(null);
     setImageUrl(null);
@@ -329,7 +337,8 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
             style={{
               backgroundColor: colors.bgPanel,
               borderRadius: '14px', padding: '24px',
-              width: '100%', maxWidth: '520px',
+              width: '100%', maxWidth: isPdf ? '960px' : '520px',
+              maxHeight: '92dvh', overflowY: 'auto',
               display: 'flex', flexDirection: 'column', gap: '16px',
               boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
             }}
@@ -339,7 +348,7 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
               <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: colors.textPrimary }}>
                 Comprobante de pago
               </h3>
-              <button onClick={closeProof} style={{
+              <button onClick={closeProof} aria-label="Cerrar comprobante" style={{
                 background: 'none', border: 'none', cursor: 'pointer',
                 color: colors.textSecondary, padding: '4px',
               }}>
@@ -432,16 +441,16 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
               );
             })()}
 
-            {/* Imagen */}
+            {/* Vista previa */}
             <div style={{
               backgroundColor: colors.bgApp, borderRadius: '10px',
               overflow: 'visible', minHeight: '200px', position:'relative',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}>
               {imageLoading ? (
-                <div style={{ color: colors.textSecondary, fontSize: '14px' }}>Cargando imagen...</div>
+                <div style={{ color: colors.textSecondary, fontSize: '14px' }}>Cargando comprobante…</div>
               ) : imageUrl && isPdf ? (
-                <a href={imageUrl} target="_blank" rel="noopener noreferrer" style={{ color: colors.textPrimary }}>Abrir comprobante PDF</a>
+                <PaymentProofPdf url={imageUrl} proofId={selected.id} />
               ) : imageUrl ? (
                 <div
                   onMouseEnter={updateMagnifier}
@@ -469,7 +478,7 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
               ) : (
                 <div style={{ color: colors.textSecondary, fontSize: '13px', padding: '40px', textAlign: 'center' }}>
                   <Image size={32} style={{ opacity: 0.3, marginBottom: '8px' }} />
-                  <br />{imageError || 'No se pudo cargar la imagen'}
+                  <br />{imageError || 'No se pudo cargar el comprobante'}
                   <br />
                   <button onClick={() => openProof(selected)} style={{ marginTop:'12px', padding:'6px 11px', borderRadius:'7px', border:`1px solid ${colors.border}`, backgroundColor:colors.bgPanel, color:colors.textPrimary, cursor:'pointer', display:'inline-flex', alignItems:'center', gap:'5px' }}>
                     <RefreshCw size={12} /> Reintentar
@@ -499,7 +508,7 @@ export default function PaymentProofsPanel({ onOpenConversation, openProofId = n
               <button
                 onClick={() => updateStatus('verified')}
                 disabled={saving || imageLoading || !imageUrl}
-                title={!imageUrl ? 'Primero debe cargar la imagen del comprobante' : 'Confirmar este pago'}
+                title={!imageUrl ? 'Primero debe cargar el comprobante' : 'Confirmar este pago'}
                 style={{
                   flex: 1, padding: '10px', borderRadius: '8px', border: 'none',
                   backgroundColor: colors.success, color: 'white',
