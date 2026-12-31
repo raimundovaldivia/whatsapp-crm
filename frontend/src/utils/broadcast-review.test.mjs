@@ -1,6 +1,6 @@
 import { matchesAudienceSegment, parseOrderCountRange } from './audience-segments.mjs';
 import test from 'node:test';
-import { matchesLeadSince } from './broadcast-audience.mjs';
+import { matchesLeadDateRange } from './broadcast-audience.mjs';
 import assert from 'node:assert/strict';
 import { evolutionInstruction, recommendedEvolutionInstruction } from './evolution-instructions.mjs';
 import { validateDraftBatch, approvableDraftIndices } from './broadcast-drafts.mjs';
@@ -190,11 +190,27 @@ test('los segmentos por pedidos respetan límites inclusivos y se combinan con u
 test('lead date includes the cutoff and excludes older, undated and converted leads', () => {
   const cutoff = '2026-12-20';
   const lead = { contact_type: 'lead', total_orders: 0 };
-  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: '2026-12-19' }, cutoff), false);
-  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: cutoff }, cutoff), true);
-  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: '2026-12-31' }, cutoff), true);
-  assert.equal(matchesLeadSince(lead, cutoff), false);
-  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: cutoff, total_orders: 1 }, cutoff), false);
-  assert.equal(matchesLeadSince({ ...lead, first_inbound_date: cutoff, contact_type: 'customer' }, cutoff), false);
-  assert.equal(matchesLeadSince(lead, ''), true);
+  assert.equal(matchesLeadDateRange({ ...lead, first_inbound_date: '2026-12-19' }, cutoff), false);
+  assert.equal(matchesLeadDateRange({ ...lead, first_inbound_date: cutoff }, cutoff), true);
+  assert.equal(matchesLeadDateRange({ ...lead, first_inbound_date: '2026-12-31' }, cutoff), true);
+  assert.equal(matchesLeadDateRange(lead, cutoff), false);
+  assert.equal(matchesLeadDateRange({ ...lead, first_inbound_date: cutoff, total_orders: 1 }, cutoff), false);
+  assert.equal(matchesLeadDateRange({ ...lead, first_inbound_date: cutoff, contact_type: 'customer' }, cutoff), false);
+  assert.equal(matchesLeadDateRange(lead, ''), true);
+});
+
+test('lead date range includes both endpoints and allows a cutoff with only an end date', () => {
+  const lead = { contact_type: 'lead', total_orders: 0 };
+  const since = '2026-12-21';
+  const until = '2026-12-27';
+  const matches = (date, start, end) => matchesLeadDateRange({ ...lead, first_inbound_date: date }, start, end);
+  assert.equal(matches('2026-12-20', since, until), false);
+  assert.equal(matches(since, since, until), true);
+  assert.equal(matches(until, since, until), true);
+  assert.equal(matches('2026-12-28', since, until), false);
+  assert.equal(matches('2026-12-20', '', until), true);
+  assert.equal(matches('2026-12-28', '', until), false);
+  assert.equal(matches(undefined, '', until), false);
+  assert.equal(matches(since, since, since), true);
+  assert.equal(matches(since, until, since), false);
 });
