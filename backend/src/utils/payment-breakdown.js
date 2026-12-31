@@ -16,6 +16,14 @@ function paymentBreakdown(method, totalValue, cashValue, transferValue) {
   return { cash: null, transfer: null };
 }
 
+function deliveryPaymentBreakdown(method, total, cash, transfer) {
+  if (method !== 'efectivo' || cash === undefined) return paymentBreakdown(method, total, cash, transfer);
+  if (!Number.isSafeInteger(cash) || cash < 0 || cash > total) {
+    throw Object.assign(new Error('El efectivo recibido debe estar entre $0 y el total por cobrar.'), { status: 400 });
+  }
+  return { cash, transfer: 0 };
+}
+
 function orderIsPaid(source, row) {
   return source === 'bot' ? row?.status === 'paid' : String(row?.financial_status || '').toLowerCase() === 'paid';
 }
@@ -57,4 +65,4 @@ function dispatchCashReceiver(order) {
   return Number.isFinite(at.getTime()) && at.toISOString() === details.cashPaymentAt ? details.cashReceivedBy : null;
 }
 
-module.exports = { paymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver };
+module.exports = { paymentBreakdown, deliveryPaymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver };

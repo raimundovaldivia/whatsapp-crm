@@ -1450,6 +1450,7 @@ const STOP_META = {
 function chargeInfo(row) {
   if (!['entregado', 'partial'].includes(row.status)) return null;
   if (row.paid) return { label: 'Pagado', color: '#22c55e', icon: '✅' };
+  if (row.cash_balance > 0) return { label: `Saldo pendiente ${CLP(row.cash_balance)}`, color: '#fbbf24', icon: '💵' };
   if (row.payment_method === 'efectivo') return { label: 'Efectivo al entregar', color: '#22c55e', icon: '💵' };
   if (!['transferencia', 'mixto'].includes(row.payment_method)) return null;
   if (['pending', 'pre_verified'].includes(row.proof_status)) {
@@ -1462,6 +1463,79 @@ function chargeInfo(row) {
   if (state === 'delivered' || state === 'read') return { label: `Avisado ${row.charge?.count || 1} ${(row.charge?.count || 1) === 1 ? 'vez' : 'veces'} · pago sin confirmar`, color: '#38bdf8', icon: '💬' };
   if (row.charge?.pending) return { label: 'Cobro NO enviado — por cobrar', color: '#f87171', icon: '⚠️' };
   return { label: 'Transferencia', color: '#38bdf8', icon: '🏦' };
+}
+
+function DispatchCashDialog({ order, colors, today, onClose, onSaved }) {
+  const dialog = useRef(null);
+  const saving = useRef(false);
+  const total = Number(order.total) + (order.status === 'partial' ? Number(order.extra_total || 0) : 0);
+  const [amount, setAmount] = useState(String(order.payment_cash_amount ?? total));
+  const [date, setDate] = useState(order.cash_paid_on || order.day);
+  const [receiver, setReceiver] = useState(String(order.cash_receiver_id || order.driver_user_id || ''));
+  const [receivers, setReceivers] = useState([]);
+  const [agreedPrice, setAgreedPrice] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const cash = Number(amount);
+  const valid = /^[0-9]+$/.test(amount) && Number.isSafeInteger(cash) && cash <= total
+    && (!agreedPrice || cash > 0) && receiver && date && reason.trim();
+  useEffect(() => {
+    dialog.current.showModal();
+    let active = true;
+    api.get('/payment-proofs/accounts/installments/receivers').then(({ data }) => {
+      if (active) setReceivers(data.receivers || []);
+    }).catch(() => { if (active) setError('No se pudo cargar el equipo. Cierra el formulario e inténtalo de nuevo.'); });
+    return () => { active = false; };
+  }, []);
+
+  async function save(event) {
+    event.preventDefault();
+    if (!valid || saving.current) return;
+    saving.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await api.patch(`/delivery/routes/${order.route_id}/correct-stop-payment`, {
+        stopKey: order.stop_key, paymentMethod: 'efectivo', previousPaymentMethod: order.payment_method,
+        paymentCashAmount: cash, expectedTotal: total, cashPaidOn: date,
+        receivedBy: Number(receiver), agreedPrice, reason,
+      });
+      onSaved();
+    } catch (err) {
+      setError(err.response?.data?.error || 'No se pudo guardar la corrección.');
+      saving.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <dialog ref={dialog} aria-labelledby="dispatch-cash-title"
+    onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
+    style={{ padding: 20, borderRadius: 12, width: 'min(420px, 95vw)', border: `1px solid ${colors.border}`, background: colors.bgPanel, color: colors.textPrimary }}>
+    <form onSubmit={save} style={{ display: 'grid', gap: 12 }}>
+      <h3 id="dispatch-cash-title">Corregir efectivo {order.order_label}</h3>
+      <p>{order.customer_name} · Total actual {CLP(total)}</p>
+      <label>Efectivo recibido <input disabled={busy} required inputMode="numeric" pattern="[0-9]+"
+        value={amount} onChange={e => setAmount(e.target.value)} /></label>
+      <label>Fecha de recepción <input disabled={busy} required type="date" max={today}
+        value={date} onChange={e => setDate(e.target.value)} /></label>
+      <label>Recibido por <select disabled={busy} required value={receiver} onChange={e => setReceiver(e.target.value)}>
+        <option value="">Selecciona una persona</option>
+        {receivers.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+      </select></label>
+      {order.status === 'entregado' && <label><input disabled={busy} type="checkbox"
+        checked={agreedPrice} onChange={e => setAgreedPrice(e.target.checked)} /> El efectivo recibido era el precio acordado</label>}
+      <label>Motivo <input disabled={busy} required maxLength={300} value={reason} onChange={e => setReason(e.target.value)} /></label>
+      <p>Total final {CLP(agreedPrice ? cash : total)} · Saldo pendiente {CLP(agreedPrice ? 0 : Math.max(0, total - cash))}</p>
+      {error && <p role="alert">{error}</p>}
+      <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+        <button type="button" disabled={busy} onClick={onClose}>Cancelar</button>
+        <button type="submit" disabled={busy || !valid || !receivers.some(person => String(person.id) === receiver)}>
+          {busy ? 'Guardando…' : 'Guardar corrección'}
+        </button>
+      </div>
+    </form>
+  </dialog>;
 }
 
 function DespachosRepartos({ colors, onBuildRoute }) {
@@ -1492,6 +1566,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
   const [chargeBank,  setChargeBank]  = useState('');     // datos bancarios ({{4}})
   const [chargeIdx,   setChargeIdx]   = useState(0);      // destinatario en la vista previa
   const [chargeSel,   setChargeSel]   = useState(new Set());  // stop_keys a los que SI se cobra
+  const [cashOrder, setCashOrder] = useState(null);
   const [payBusy,     setPayBusy]     = useState('');     // stop_key cuyo medio de pago se está guardando
   const [editTot,     setEditTot]     = useState(null);   // stop_key con el total en edición
   const [editTotVal,  setEditTotVal]  = useState('');
@@ -1699,7 +1774,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
       else d.entregados++;
       // El total del pedido ya incorpora las ventas extra guardadas en reparto.
       const amount = (Number(r.total) || 0) + (r.status === 'partial' ? (Number(r.extra_total) || 0) : 0);
-      const cashAmount = Number(r.payment_cash_amount) || (r.payment_method === 'efectivo' ? amount : 0);
+      const cashAmount = Number(r.payment_cash_amount ?? (r.payment_method === 'efectivo' ? amount : 0));
       const transferAmount = Number(r.payment_transfer_amount) || (r.payment_method === 'transferencia' ? amount : 0);
       if (r.payment_method === 'efectivo' || r.payment_method === 'mixto') d.efectivo += cashAmount;
       if (r.payment_method === 'transferencia' || r.payment_method === 'mixto') d.transferencia += transferAmount;
@@ -2131,6 +2206,12 @@ function DespachosRepartos({ colors, onBuildRoute }) {
                               <option value="mixto">💵🏦 Efectivo + transferencia</option>
                               <option value="otro">Otro</option>
                             </select>
+                            {r.payment_method === 'efectivo' && ['entregado', 'partial'].includes(r.status) && (
+                              <button type="button" onClick={() => setCashOrder(r)}
+                                style={{ display: 'block', marginTop: 4, color: colors.blue }}>
+                                Corregir efectivo
+                              </button>
+                            )}
                             {r.payment_method === 'mixto' && (
                               <div style={{ marginTop: 4, fontSize: 10, color: colors.textMuted }}>
                                 💵 {CLP(r.payment_cash_amount)} · 🏦 {CLP(r.payment_transfer_amount)}
@@ -2160,6 +2241,8 @@ function DespachosRepartos({ colors, onBuildRoute }) {
         );
       })}
 
+      {cashOrder && <DispatchCashDialog key={cashOrder.stop_key} order={cashOrder} colors={colors}
+        today={today} onClose={() => setCashOrder(null)} onSaved={() => { setCashOrder(null); load(); }} />}
       {debtTooltip && (
         <div style={{ position: 'fixed', zIndex: 2500, left: debtTooltip.left, top: debtTooltip.top, width: '210px', padding: '9px 11px', borderRadius: '8px', border: `1px solid ${colors.border}`, background: colors.bgInput, color: colors.textPrimary, boxShadow: '0 8px 24px rgba(0,0,0,.45)', fontSize: '11px', lineHeight: 1.7, pointerEvents: 'none' }}>
           <div style={{ color: colors.textMuted, fontWeight: 700, marginBottom: '2px' }}>Por cobrar</div>

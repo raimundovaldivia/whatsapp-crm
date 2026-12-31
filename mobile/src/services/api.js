@@ -261,10 +261,10 @@ export async function updateStopStatus(routeId, stopKey, status, paymentMethod, 
   return res.data;
 }
 
-export async function correctStopPayment(routeId, stopKey, previousPaymentMethod, paymentMethod) {
+export async function correctStopPayment(routeId, stopKey, previousPaymentMethod, paymentMethod, cashDetails) {
   const client = await getClient();
   const res = await client.patch(`/api/delivery/routes/${routeId}/correct-stop-payment`, {
-    stopKey, previousPaymentMethod, paymentMethod,
+    stopKey, previousPaymentMethod, paymentMethod, ...cashDetails,
   });
   return res.data;
 }

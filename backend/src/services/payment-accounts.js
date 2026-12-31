@@ -55,7 +55,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
               COALESCE(ct.client_type, 'personal') AS client_type,
               o.total_price::numeric AS total,
               CASE WHEN o.payment_record_source='collection_cash_reset' THEN 0
-                   WHEN o.payment_method='efectivo' THEN o.total_price::numeric
+                   WHEN o.payment_method='efectivo' THEN CASE WHEN o.payment_record_source='dispatch_cash_declared'
+                     THEN COALESCE(o.payment_cash_amount, 0) ELSE o.total_price::numeric END
                    WHEN o.payment_method='mixto' THEN COALESCE(o.payment_cash_amount,0)
                    ELSE 0 END AS cash_amount,
               CASE WHEN o.payment_method='transferencia' THEN o.total_price::numeric
@@ -88,7 +89,8 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
               COALESCE(ct.client_type, 'personal'),
               s.total_price::numeric,
               CASE WHEN s.payment_record_source='collection_cash_reset' THEN 0
-                   WHEN s.payment_method='efectivo' THEN s.total_price::numeric
+                   WHEN s.payment_method='efectivo' THEN CASE WHEN s.payment_record_source='dispatch_cash_declared'
+                     THEN COALESCE(s.payment_cash_amount, 0) ELSE s.total_price::numeric END
                    WHEN s.payment_method='mixto' THEN COALESCE(s.payment_cash_amount,0)
                    ELSE 0 END,
               CASE WHEN s.payment_method='transferencia' THEN s.total_price::numeric
