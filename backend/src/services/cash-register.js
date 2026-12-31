@@ -21,8 +21,12 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     }
   }
   for (const [key, order] of orderMap) {
-    if (delivered.has(key) || warehouseKeys.has(key) || !order.dispatched_at || !order.dispatch_details?.dispatchedBy) continue;
-    delivered.set(key, { key, route: {}, stop: { id: order.id, orderName: order.order_label }, at: order.dispatched_at, manual: true });
+    if (delivered.has(key) || warehouseKeys.has(key)) continue;
+    const knownDelivery = order.dispatched_at && order.dispatch_details?.dispatchedBy;
+    const receiver = dispatchCashReceiver(order);
+    if (!knownDelivery && !receiver) continue;
+    const at = order.dispatched_at || order.payment_marked_at;
+    delivered.set(key, { key, route: {}, stop: { id: order.id, orderName: order.order_label }, at, manual: true });
   }
   const receipts = [], unresolved = [];
   const cashReceiptsByVisit = new Map();
@@ -55,7 +59,7 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     const cashDay = datedCash ? recordedCashDay : day;
     const cashInRange = cash > 0 && cashDay >= from && cashDay <= to;
     if (!deliveryInRange && !cashInRange) continue;
-    const driver = deliveryInRange ? driverFor(dispatchPerson?.id ?? route.driver_user_id, dispatchPerson?.name || route.driver_name) : null;
+    const driver = deliveryInRange && (!manual || dispatchPerson) ? driverFor(dispatchPerson?.id ?? route.driver_user_id, dispatchPerson?.name || route.driver_name) : null;
     const visitId = amounts?.visitKey ? JSON.stringify([route.id, amounts.visitKey, at]) : key;
     if (driver && !deliveriesByVisit.has(visitId)) {
       driver.deliveries += 1;
@@ -88,7 +92,8 @@ function summarize(routes, orders, expenses, from, to, warehousePayments = [], c
     }
   }
   for (const order of warehousePayments) {
-    const driver = driverFor(order.driver_user_id, order.driver_name);
+    const receiver = dispatchCashReceiver(orderMap.get(`bot_${order.id}`) || {});
+    const driver = driverFor(receiver?.id ?? order.driver_user_id, receiver?.name || order.driver_name);
     const cash = Number(order.payment_cash_amount);
     driver.warehouseCashSales += 1;
     driver.cash += cash;
