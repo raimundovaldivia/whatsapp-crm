@@ -92,6 +92,43 @@ function folded(value) {
   return String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
+function campaignSectorReply({ message, history, zone, promotion, products, specialPrices }) {
+  if (promotion?.templateName !== campaignOffers.TEMPLATE || !promotion.active
+      || promotion.campaignDiscounts?.length || !promotion.offers.length) return null;
+
+  const previous = history.findLast(entry => entry.direction === 'outbound')?.content || '';
+  if (!/¿[^?]*\b(?:sector|comuna|zona)\b[^?]*\?/iu.test(previous) || !previous.includes('$')) return null;
+
+  const input = folded(message).trim();
+  if (!input || input.length > 120 || /[?¿]|\b(?:no|pero|quiero|necesito|dame|manda\w*|envia\w*|lleva\w*|pido|pedido|caja\w*|bandeja\w*|huevo\w*|promo\w*|precio\w*|hoy|manana|gracias)\b/u.test(input)) return null;
+  const place = deliveryCoverage.resolveCoveredPlace(input, zone);
+  if (!place) return null;
+
+  const lines = [];
+  const seen = new Set();
+  for (const offer of promotion.offers) {
+    const rule = specialPrices[offer.productId];
+    if (!rule || (rule.campaignGroup && rule.campaignGroup.id !== offer.campaignGroupId)
+        || (!rule.campaignGroup && rule.unitPrice !== offer.price)) continue;
+    if (seen.has(offer.productId)) continue;
+    const product = products.find(candidate => String(candidate.id) === String(offer.productId));
+    if (!product || product.available === false || Number(product.stock) === 0 && product.stock != null) return null;
+    const minimum = rule.campaignGroup?.minimum ?? 1;
+    const cap = rule.campaignGroup?.cap;
+    const quote = pricing.priceItems([
+      { product_id: offer.productId, product_name: offer.label, quantity: minimum },
+    ], products, { specialPrices });
+    if (quote.items.length !== 1 || !quote.items[0].matched || quote.total !== minimum * offer.price) return null;
+    seen.add(offer.productId);
+    const limit = cap != null ? `; máximo ${cap} con descuento` : '';
+    const total = minimum > 1 ? ` (${pricing.fmt(quote.total)} por ${minimum})` : '';
+    lines.push(`- ${offer.label}: ${pricing.fmt(offer.price)} por unidad desde ${minimum}${total}${limit}.`);
+  }
+  if (!lines.length) return null;
+  const commune = place === 'la serena' ? 'La Serena' : 'Coquimbo';
+  return `Sí, despachamos a ese sector de ${commune}. Estas ofertas siguen vigentes:\n${lines.join('\n')}\n¿Qué opción y cantidad te gustaría llevar?`;
+}
+
 function activeOrderRequest(message) {
   const input = folded(message).trim();
   const question = /[¿?]|\b(?:tienen|venden|hay|cuanto|que precio|esta disponible|aceptan|se puede pagar)\b/u.test(input);
@@ -747,7 +784,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
 
   if (sentCampaignOffers.length) {
     personalOffer = null;
-    promotionContext = campaignOffers.toPromotionContextMany(sentCampaignOffers);
+    promotionContext = campaignOffers.toPromotionContextMany(sentCampaignOffers, nowCl);
   }
   if (personalOffer && promotionContext?.oneHourTieredGift && promotionContext.active) personalOffer = null;
   else if (personalOffer) promotionContext = null;
@@ -808,6 +845,8 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   const eggOriginGuidance = previousXlContext.enabled
     && 'Diez Ríos está en Altovalsol, La Serena. Responde con esa ubicación si preguntan dónde estamos o de dónde somos, aunque también consulten por precios o despacho. La ubicación del campo y la cobertura de despacho son datos distintos. Nuestros huevos son de gallinas libres criadas en ese campo.';
   const promotionSection = [promotions.promptSection(promotionContext),
+    promotionContext?.active && promotionContext.templateName === campaignOffers.TEMPLATE
+      && 'Al confirmar el sector, conserva la oferta vigente de cada producto. Si vuelves a cotizar, usa cada precio promocional con su mínimo y tope propios. La ubicación no cambia el precio. Si la cantidad de ese producto no alcanza el mínimo, da el precio ordinario para esa cantidad y menciona cómo acceder a su oferta.',
     holidayBoxOfferIds.size && `Las cajas elegibles tienen ${holidayWhatsappOffer.BOX_DISCOUNT_PCT}% navideño hasta el 1 de enero inclusive. Usa los precios que calcula el pedido.`,
     holidayPrices.length && [
     'La oferta navideña para bandejas XL, L y M es válida hasta el 1 de enero inclusive.',
@@ -1436,6 +1475,14 @@ Reglas estrictas:
   const quoteGuidance = history.some(m => m.instagramQuote)
     ? 'La cita de Instagram identifica a qué responde el cliente. Si responde a una oferta de la tienda, retoma ese producto y presentación. Si ofrece su ubicación, acepta la dirección y pregunta cuántos envases quiere si aún falta la cantidad. Distingue las unidades por envase de la cantidad solicitada. Si ya envió la dirección, úsala. Respeta los precios y la vigencia verificados al cotizar.'
     : '';
+  if (deliveryEnabled && !autoConfirmReview && !activeOrder && !chargeOrder
+      && !orderDraft?.items?.length && ['exploring', 'interested'].includes(currentState)
+      && !sentCampaignCombos.length) {
+    const response = campaignSectorReply({
+      message: userMessage, history, zone: deliveryZone, promotion: promotionContext, products, specialPrices,
+    });
+    if (response) return { response, agentType: 'sales', newState: currentState };
+  }
   const followUpContext = !activeOrder && (conversation.source_channel || 'whatsapp') === 'whatsapp'
     && ['exploring', 'interested', 'collecting_order'].includes(currentState) ? adFollowUp.replyContext(history) : null;
   if (followUpContext) {
