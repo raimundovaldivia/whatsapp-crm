@@ -162,3 +162,27 @@ test('send-bulk applies the persisted weekly exclusion before any Kapso request 
   assert.equal(checks,1); assert.equal(res.body.skipped,1); assert.equal(res.body.sent,0);
   assert.equal(audit.length,1); assert.match(res.body.results[0].error,/pedido esta semana/);
 });
+
+test('explicit resume sends pending jobs and holds uncertain jobs for review', async () => {
+  const { db, pool } = await fixture();
+  try {
+    await db.exec(`INSERT INTO broadcast_jobs (campaign_id, organization_id, position, item, state, result)
+      VALUES (1, 1, 3, '{"phone":"56933333333","templateName":"reenganche"}', 'unknown', '{"pending":true}')`);
+    const resumed = await resumeCampaign({ pool, orgId: 1, campaignId: 1, leaveUncertain: true, resolveSender: async () => {} });
+    assert.equal(resumed.pending, 1);
+    assert.equal(resumed.heldForReview, 1);
+    const sent = [];
+    const { createWorker } = load('src/services/broadcast-worker.js');
+    const worker = createWorker(async job => {
+      sent.push(job.item.phone);
+      return { status: 200, body: { results: [{ success: true }] } };
+    }, pool);
+    await worker.tick();
+    await worker.tick();
+    assert.deepEqual(sent, ['56922222222']);
+    const { rows: [held] } = await db.query('SELECT state, result FROM broadcast_jobs WHERE position = 3');
+    assert.deepEqual(held, { state: 'unknown', result: { pending: true } });
+    const { rows: [campaign] } = await db.query('SELECT status FROM broadcast_campaigns');
+    assert.equal(campaign.status, 'interrupted');
+  } finally { await db.close(); }
+});
