@@ -239,6 +239,34 @@ function splitPendingColorQuestion(message) {
   return null;
 }
 
+function readDraftUpdates(message, draft, products, priceOptions) {
+  const parts = message.split(/\r?\n/u).map(part => part.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  let color;
+  let quantity;
+  const replies = new Set();
+  const { isColorOnlyReply } = require('./egg-order-color');
+  for (const part of parts) {
+    const count = orderQuantityCorrection(part, draft);
+    if (count) {
+      quantity = count;
+    } else if (draft._egg_color_pending && isColorOnlyReply(part)) {
+      color = part;
+    } else {
+      const reply = draftCatalogReply(part, products, priceOptions);
+      if (!reply) return null;
+      replies.add(reply);
+    }
+  }
+  return quantity ? { quantity, color, catalogResponse: [...replies].join(' ') } : null;
+}
+
+function withUpdatedQuantity(draft, quantity) {
+  const updated = { ...draft, items: [{ ...draft.items[0], quantity }] };
+  if (Number(draft.items[0].quantity) !== quantity) delete updated._reviewed_order;
+  return updated;
+}
+
 function draftCatalogNextStep(draft, products) {
   const colorPrompt = draft._egg_color_pending && require('./egg-order-color').chooseColors({
     products, previous: draft, draft: { ...draft }, message: '',
@@ -248,8 +276,8 @@ function draftCatalogNextStep(draft, products) {
 }
 
 function reportsDeliveryDelay(message, order, history) {
-  const input = folded(message);
-  if (/\b(?:si (?:hay|hubo|tienen) (?:alg[uú]n )?problema|no hay problema|agreg\w*|sum\w*|anad\w*|reprogram\w*|no (?:me )?(?:llega|llego) (?:el |la )?(?:link|mensaje|correo|codigo|comprobante))\b/u.test(input)) return false;
+  const input = folded(message).replace(/\bno hay problema\b/gu, '');
+  if (/\b(?:si (?:hay|hubo|tienen) (?:alg[uú]n )?problema|agreg\w*|sum\w*|anad\w*|reprogram\w*|no (?:me )?(?:llega|llego) (?:el |la )?(?:link|mensaje|correo|codigo|comprobante))\b/u.test(input)) return false;
   const delayPatterns = [
     /\b(?:todavia|aun|hasta ahora)\s+no\s+(?:(?:me|nos|lo|la|han|ha)\s+)*(?:lleg\w*|pas\w*|entreg\w*|tra\w*|recib\w*)\b/u,
     /\bno\s+(?:me\s+)?(?:ha[n]?\s+)?(?:llegado|llego|entregado|traido)\s+(?:(?:el|mi)\s+)?(?:pedido|despacho|reparto)\b/u,
@@ -284,7 +312,13 @@ function deliveryDelayReply(order, route, now) {
     status = 'El pedido ' + label + ' figura como entregado en Resel.';
   } else if (order.status === 'paid') {
     status = 'El pedido ' + label + ' figura pagado. La entrega aún está por verificar.';
-  } else if (['partial', 'cancelled', 'postponed', 'not_delivered'].includes(stop) || order.status === 'no_entregado') {
+  } else if (stop === 'postponed') {
+    status = 'La entrega del pedido ' + label + ' figura reprogramada.';
+  } else if (stop === 'cancelled') {
+    status = 'La parada del pedido ' + label + ' figura cancelada en la ruta.';
+  } else if (stop === 'partial') {
+    status = 'El pedido ' + label + ' figura con una entrega parcial.';
+  } else if (stop === 'not_delivered' || order.status === 'no_entregado') {
     status = 'El pedido ' + label + ' registra un intento de entrega que no se completó.';
   } else if (date && date > todayISOChile(now)) {
     status = 'El pedido ' + label + ' tiene como fecha registrada el ' + formatDateEs(date) + '.';
@@ -357,10 +391,10 @@ function joinNatural(values = []) {
 }
 
 function orderQuantityCorrection(message, draft = {}) {
-  if (!Array.isArray(draft.items) || draft.items.length !== 1) return null;
+  if (!Array.isArray(draft.items) || draft.items.length !== 1 || /[¿?]/u.test(message)) return null;
   const text = folded(message).replace(/[^a-z0-9ñ\s]/g, ' ').replace(/\s+/g, ' ').trim();
   const words = { un: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10 };
-  const match = text.match(/^(?:(?:mejor|serian|son|quiero|necesito|dejame)\s+)?(\d{1,2}|un|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(bandejas?|cajas?|packs?|unidades?)(?:\s+(?:por\s+favor|porfa))?$/);
+  const match = text.match(/^(?:(?:(?:no\s+)?mejor|serian|son|quiero|necesito|dejame|solo|solamente)\s+)?(\d{1,2}|un|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\s+(bandejas?|cajas?|packs?|unidades?)(?:\s+(?:por\s+favor|porfa))?$/);
   if (!match) return null;
   const quantity = Number(match[1]) || words[match[1]] || 0;
   return quantity >= 1 && quantity <= 99 ? quantity : null;
@@ -1362,7 +1396,7 @@ Reglas estrictas:
   if (!autoConfirmReview && !currentOrderRequest.edit && !currentOrderRequest.cancellation
       && reportsDeliveryDelay(userMessage, activeOrder, history)
       && postSaleResolution.detectPostSaleResolution(userMessage, {})?.kind !== 'third_party_delivery_status') {
-    const references = [...new Set([...userMessage.matchAll(/(?:\bDR[-\s]*|#)(\d+)\b/giu)].map(match => Number(match[1])))];
+    const references = [...new Set([...userMessage.matchAll(/(?:\bDR[-\s]*|#|\bpedido\s+(?:(?:n[uú]mero|n[.°º]+)\s*)?)(\d+)\b(?!\s+(?:huevos?|bandejas?|cajas?)\b)/giu)].map(match => Number(match[1])))];
     const matches = order => order && (!references.length || references.length === 1 && references[0] === Number(order.id));
     let order = matches(activeOrder) ? activeOrder : null;
     if (!order && typeof db.getRecentDeliveredOrder === 'function') {
@@ -1381,11 +1415,20 @@ Reglas estrictas:
   }
 
   if (!autoConfirmReview && catalogLoaded && currentState === 'collecting_order' && orderDraft?.items?.length) {
+    const priceOptions = { specialPrices: baseSpecialPrices, customerPricing: orderCtx.xlContext };
+    const updates = !activeOrder && !orderDraft.campaign_combo && !orderCtx.keywordSelection
+      ? readDraftUpdates(userMessage, orderDraft, products, priceOptions) : null;
+    if (updates) {
+      const updatedDraft = withUpdatedQuantity(orderDraft, updates.quantity);
+      const selection = updates.color || 'Cantidad solicitada: ' + updates.quantity;
+      const continuation = await handleOrderCollection(orgId, conversationId, conversation,
+        selection, history, updatedDraft, productosTexto, { ...orderCtx, exactQuantityCorrection: true });
+      return { ...continuation, response: [updates.catalogResponse, continuation.response].filter(Boolean).join('\n\n') };
+    }
+
     const split = !activeOrder && orderDraft._egg_color_pending && !orderDraft._reviewed_order
       ? splitPendingColorQuestion(userMessage) : null;
-    const catalogResponse = draftCatalogReply(split?.question || userMessage, products, {
-      specialPrices: baseSpecialPrices, customerPricing: orderCtx.xlContext,
-    });
+    const catalogResponse = draftCatalogReply(split?.question || userMessage, products, priceOptions);
     if (catalogResponse && split) {
       const lastInbound = history.findLastIndex(turn => turn.direction === 'inbound');
       const colorHistory = history.map((turn, index) => index === lastInbound && turn.content === userMessage
@@ -2333,15 +2376,12 @@ REGLAS ABSOLUTAS:
     ? orderQuantityCorrection(userMessage, orderDraft)
     : null;
   if (correctedQuantity) {
-    const correctedDraft = {
-      ...(orderDraft || {}),
-      items: orderDraft.items.map(item => ({ ...item, quantity: correctedQuantity })),
-    };
+    const correctedDraft = withUpdatedQuantity(orderDraft, correctedQuantity);
     L.agent('orders', 0);
     L.step('order_quantity_correction', `${orderDraft.items[0]?.product_name || orderDraft.items[0]?.name || 'producto'} x${correctedQuantity}`);
     return handleOrderCollection(
       orgId, conversationId, conversation, userMessage, history,
-      correctedDraft, productosTexto, orderCtx
+      correctedDraft, productosTexto, { ...orderCtx, exactQuantityCorrection: true }
     );
   }
 
@@ -3826,7 +3866,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     extractedDraft = { ...orderDraft, customer_phone: contactPhone };
   } else if (pendingTrayGrade && !unspecifiedTray && (trayChoice.product || orderInputPolicy.isReviewedAffirmative(userMessage, orderDraft))) {
     extractedDraft = { ...orderDraft };
-  } else if (preservesReviewedDraft || correctsEggColor || paymentOptions || asksPrice || orderCtx.comboDeliveryPreference || orderCtx.acceptedTrayQuote) {
+  } else if (preservesReviewedDraft || correctsEggColor || paymentOptions || asksPrice || orderCtx.comboDeliveryPreference || orderCtx.acceptedTrayQuote || orderCtx.exactQuantityCorrection) {
     extractedDraft = JSON.parse(JSON.stringify(orderDraft));
   } else {
     extractedDraft = await ordersAgent.extractOrderData(extractHistory, orderDraft,
