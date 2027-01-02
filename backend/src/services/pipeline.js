@@ -190,7 +190,7 @@ function unavailableCheeseReply(message, products, priceOptions) {
   return unavailable + ' Tenemos estas aceitunas:\n' + options.map(option => '• ' + option).join('\n');
 }
 
-function draftCatalogReply(message, draft, products, priceOptions) {
+function draftCatalogReply(message, products, priceOptions) {
   const input = folded(message).trim();
   // Las frases que confirman o cambian el pedido siguen por el flujo de compra.
   if (/\b(?:confirm\w*|quiero|quisiera|agreg\w*|sum\w*|anad\w*|quit\w*|sac\w*|cambi\w*|cancel\w*|dejame|anotame|mandame|enviame|prefiero)\b/u.test(input)
@@ -227,18 +227,48 @@ function draftCatalogReply(message, draft, products, priceOptions) {
       return 'Tenemos ' + items.join('; ') + '.';
     });
 
+  return replies.join(' ');
+}
+
+function splitPendingColorQuestion(message) {
+  const { isColorOnlyReply } = require('./egg-order-color');
+  const parts = message.match(/^\s*(.+?)\s*(?:[,;.]|\n)\s*(.+?)\s*$/su);
+  if (parts && isColorOnlyReply(parts[1])) return { color: parts[1], question: parts[2] };
+  const reversed = message.match(/^\s*(.+?\?)\s*(.+?)\s*$/su);
+  if (reversed && isColorOnlyReply(reversed[2])) return { color: reversed[2], question: reversed[1] };
+  return null;
+}
+
+function draftCatalogNextStep(draft, products) {
   const colorPrompt = draft._egg_color_pending && require('./egg-order-color').chooseColors({
     products, previous: draft, draft: { ...draft }, message: '',
   });
-  const nextStep = colorPrompt || (draft._reviewed_order ? checkout.QUESTION_REVIEW_SUFFIX
+  return colorPrompt || (draft._reviewed_order ? checkout.QUESTION_REVIEW_SUFFIX
     : 'Tengo guardado lo que llevamos de tu pedido.');
-  return [replies.join(' '), nextStep].join(draft._reviewed_order ? '\n\n' : ' ');
 }
 
 function reportsDeliveryDelay(message, order, history) {
   const input = folded(message);
   if (/\b(?:si (?:hay|hubo|tienen) (?:alg[uú]n )?problema|no hay problema|agreg\w*|sum\w*|anad\w*|reprogram\w*|no (?:me )?(?:llega|llego) (?:el |la )?(?:link|mensaje|correo|codigo|comprobante))\b/u.test(input)) return false;
-  if (/\b(?:todavia|aun|hasta ahora)\s+no\s+(?:(?:me|nos|lo|la|han|ha)\s+)*(?:lleg\w*|pas\w*|entreg\w*|tra\w*|recib\w*)\b|\bno\s+(?:me\s+)?(?:ha[n]?\s+)?(?:llegado|llego|entregado|traido)\s+(?:(?:el|mi)\s+)?(?:pedido|despacho|reparto)\b|\b(?:sigo|seguimos)\s+esperando\b|\b(?:atras\w*|retras\w*)\b.{0,30}\b(?:pedido|entrega|despacho|reparto|repartidor)\b|\b(?:pedido|entrega|despacho|reparto|repartidor)\b.{0,40}\b(?:atras\w*|retras\w*|no\s+(?:lleg\w*|pas\w*))\b|\b(?:ya\s+)?paso\s+la\s+hora\b/u.test(input)) return true;
+  const delayPatterns = [
+    /\b(?:todavia|aun|hasta ahora)\s+no\s+(?:(?:me|nos|lo|la|han|ha)\s+)*(?:lleg\w*|pas\w*|entreg\w*|tra\w*|recib\w*)\b/u,
+    /\bno\s+(?:me\s+)?(?:ha[n]?\s+)?(?:llegado|llego|entregado|traido)\s+(?:(?:el|mi)\s+)?(?:pedido|despacho|reparto)\b/u,
+    /\b(?:sigo|seguimos)\s+esperando\b|\b(?:ya\s+)?paso\s+la\s+hora\b/u,
+    /\b(?:atras\w*|retras\w*)\b.{0,30}\b(?:pedido|entrega|despacho|reparto|repartidor)\b/u,
+    /\b(?:pedido|entrega|despacho|reparto|repartidor)\b.{0,40}\b(?:atras\w*|retras\w*|no\s+(?:lleg\w*|pas\w*))\b/u,
+  ];
+  if (delayPatterns.some(pattern => pattern.test(input))) return true;
+
+  // Las frases sin mención del pedido necesitan contexto de reparto.
+  if (order && !/\b(?:si no|que pasa si|en caso de que)\b/u.test(input)) {
+    const informalDelayPatterns = [
+      /\b(?:quedaron|dijeron que iban)\s+(?:de |a )?(?:venir|pasar|llegar|entregar)\b.{0,65}\b(?:nada|no (?:han |ha )?(?:lleg\w*|pas\w*|venido))\b/u,
+      /\b(?:no (?:ha[n]? )?pasado nadie|no ha[n]? venido|no (?:ha[n]? )?llegado)\b.{0,28}\b(?:todavia|aun|hasta ahora)\b/u,
+      /^(?:(?:hola|disculp[ae])[, ]+)?no (?:ha[n]? )?(?:pasado|venido|llegado) nadie[.! ]*$/u,
+      /\b(?:estoy|estamos|llevo|llevamos)\b.{0,40}\besperando\b.{0,32}\b(?:repartidor|pedido|entrega|despacho|hace rato)\b/u,
+    ];
+    if (informalDelayPatterns.some(pattern => pattern.test(input))) return true;
+  }
   if (!/\b(?:hubo|hay|paso|ocurrio)\s+(?:algun\s+|un\s+|algo\s+|alguna\s+)?(?:problema|inconveniente|algo)\b/u.test(input)) return false;
   return Boolean(order && (['asignado_ruta', 'en_camino', 'no_entregado'].includes(order.status)
     || history.slice(-6).some(turn => turn.direction === 'outbound'
@@ -1351,10 +1381,24 @@ Reglas estrictas:
   }
 
   if (!autoConfirmReview && catalogLoaded && currentState === 'collecting_order' && orderDraft?.items?.length) {
-    const response = draftCatalogReply(userMessage, orderDraft, products, {
+    const split = !activeOrder && orderDraft._egg_color_pending && !orderDraft._reviewed_order
+      ? splitPendingColorQuestion(userMessage) : null;
+    const catalogResponse = draftCatalogReply(split?.question || userMessage, products, {
       specialPrices: baseSpecialPrices, customerPricing: orderCtx.xlContext,
     });
-    if (response) return { response, agentType: 'sales', newState: currentState };
+    if (catalogResponse && split) {
+      const lastInbound = history.findLastIndex(turn => turn.direction === 'inbound');
+      const colorHistory = history.map((turn, index) => index === lastInbound && turn.content === userMessage
+        ? { ...turn, content: split.color } : turn);
+      const continuation = await handleOrderCollection(orgId, conversationId, conversation,
+        split.color, colorHistory, orderDraft, productosTexto, orderCtx);
+      return { ...continuation, response: [catalogResponse, continuation.response].filter(Boolean).join('\n\n') };
+    }
+    if (catalogResponse) {
+      const next = draftCatalogNextStep(orderDraft, products);
+      return { response: [catalogResponse, next].join(orderDraft._reviewed_order ? '\n\n' : ' '),
+        agentType: 'sales', newState: currentState };
+    }
   }
 
   if (!autoConfirmReview && catalogLoaded) {

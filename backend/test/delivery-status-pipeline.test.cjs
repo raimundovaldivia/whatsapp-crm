@@ -1016,3 +1016,41 @@ for (const [name, message, override, expected] of anaVariants) {
     assert.deepEqual(stateUpdates, []);
   });
 }
+
+
+for (const message of [
+  'Café por favor, ¿qué tipo de queso de cabra tienen?',
+  '¿Qué tipo de queso de cabra tienen? Café por favor',
+  'Café por favor\n¿Qué tipo de queso de cabra tienen?',
+]) test('Diva conserva el color y responde la consulta en el mismo turno: ' + message.replace(/\n/g, ' / '), async () => {
+  const stateUpdates = [];
+  const pipeline = buildPipeline(null, 'draft', {
+    activeOrder: false, pipelineState: 'collecting_order', orderDraft: anaTray,
+    products: anaCatalog, stateUpdates, history: [{ direction: 'inbound', content: message }],
+  });
+  const result = await pipeline.processMessage(1, 71, message, null, { now: new Date('2027-01-02T12:29:00Z') });
+  assert.match(result.response, /Queso fresco de cabra pasteurizado/iu);
+  assert.doesNotMatch(result.response, /¿prefieres mixtas/iu);
+  assert.equal(result.orderCreated, undefined);
+  const selected = stateUpdates.at(-1)?.draft;
+  assert.equal(selected?.items?.length, 1);
+  assert.equal(selected.items[0].product_id, 'xl-c');
+  assert.equal(selected.items[0].quantity, 1);
+});
+
+for (const message of [
+  'Quedaron de pasar a las siete y nada',
+  'No ha pasado nadie todavía',
+  'Llevo rato esperando al repartidor',
+]) test('Diva verifica la ruta ante un atraso coloquial: ' + message, async () => {
+  const stateUpdates = [], poolQueries = [];
+  const pipeline = buildPipeline('2027-01-02', 'en_camino', {
+    activeRoute: { status: 'in_progress' }, deliveryEnabled: true, stateUpdates, poolQueries,
+  });
+  const result = await pipeline.processMessage(1, 71, message, null, { now: new Date('2027-01-02T23:16:00Z') });
+  assert.match(result.response, /#DR-88.*ruta iniciada.*Repartos/u);
+  assert.equal(result.switchToHuman, true);
+  assert.equal(result.orderCreated, undefined);
+  assert.ok(poolQueries.every(({ sql }) => !/^\s*(?:INSERT|UPDATE|DELETE)\b/iu.test(sql)));
+  assert.deepEqual(stateUpdates, []);
+});
