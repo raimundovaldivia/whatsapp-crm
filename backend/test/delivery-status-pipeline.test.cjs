@@ -45,6 +45,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
           cutoffTime: options.cutoffTime,
         });
       }
+      if (key === 'catalog_source' && options.localCatalog) return 'local';
       if (key === 'store_context') return options.storeContext || null;
       if (key === 'store_free_shipping') return options.freeShipping || null;
       if (key === 'payment_info') return options.paymentInfo || null;
@@ -1107,4 +1108,33 @@ for (const [name, input, expected, mustOmit, route] of [
   assert.equal(result.orderCreated, undefined);
   assert.deepEqual(stateUpdates, []);
   assert.ok(poolQueries.every(({ sql }) => !/^\s*(?:INSERT|UPDATE|DELETE)\b/iu.test(sql)));
+});
+
+test('cotiza el queso de cabra de la ficha vigente junto con las aceitunas, sin editar pedidos', async () => {
+  const stateUpdates = [];
+  const pipeline = buildPipeline(null, 'entregado', {
+    localCatalog: true, activeOrder: false, pipelineState: 'interested', stateUpdates,
+    products: [
+      { id: 68, title: 'Queso fresco · pieza de 700 g', price: 10000, stock: 4, active: true },
+      { id: 18, title: 'Aceitunas Verdes 500 g', price: 3700, stock: 8, active: true },
+    ],
+  });
+  const reply = await pipeline.processMessage(1, 71, 'Aceituna y queso de cabra qué valor?');
+  assert.match(reply.response, /queso de cabra fresco · pieza de 700 g: \$10\.000/i);
+  assert.match(reply.response, /aceitunas verdes 500 g: \$3\.700/i);
+  assert.deepEqual(stateUpdates, []);
+});
+
+test('contesta el aviso de reposición según stock y conserva el estado del chat', async () => {
+  for (const stock of [3, 0]) {
+    const stateUpdates = [];
+    const pipeline = buildPipeline(null, 'entregado', {
+      localCatalog: true, activeOrder: false, pipelineState: 'interested', stateUpdates,
+      products: [{ id: 68, title: 'Queso fresco · pieza de 700 g', price: 10000, stock, active: true }],
+    });
+    const reply = await pipeline.processMessage(1, 71, 'Avísame cuando tengan queso para q no vengan solo por aceitunas');
+    assert.match(reply.response, stock ? /disponible.*\$10\.000/i : /le paso tu consulta al equipo/i);
+    assert.equal(Boolean(reply.switchToHuman), stock === 0);
+    assert.deepEqual(stateUpdates, []);
+  }
 });

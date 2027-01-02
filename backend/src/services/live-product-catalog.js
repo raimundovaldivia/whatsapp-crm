@@ -5,6 +5,14 @@ function normalize(text) {
     .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
+function localProductTitle(product) {
+  // La ficha 68 de Diez Ríos se publicó con un nombre genérico.
+  if (String(product.id) === '68' && normalize(product.title) === 'queso fresco pieza de 700 g') {
+    return 'Queso de cabra fresco · pieza de 700 g';
+  }
+  return product.title;
+}
+
 function inStock(stock) {
   return stock == null || Number(stock) === -1 || Number(stock) > 0;
 }
@@ -25,4 +33,4 @@ function selections(products) {
   }));
 }
 
-module.exports = { normalize, availableProducts, selections };
+module.exports = { normalize, localProductTitle, availableProducts, selections };
