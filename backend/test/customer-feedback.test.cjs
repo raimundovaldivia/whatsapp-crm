@@ -294,7 +294,7 @@ test('Evolution completa una encuesta derivada mientras el equipo conserva el co
     },
     './bot-execution': { createBotExecution: () => ({ run: fn => fn(), record: async (_state, data) => calls.push(data?.reason) }) },
     './marketing-opt-out': { recordMarketingOptOut: async () => false },
-    './conversation-mode': { resumeDivaOnInbound: async () => false },
+    './conversation-mode': { ...require('../src/services/conversation-mode'), resumeDivaOnInbound: async () => false },
     './customer-feedback': { recordFeedbackAfterHandoff: async (...args) => {
       assert.deepEqual(args, [7, conversation, 'Llegaron tarde']);
       calls.push('survey');

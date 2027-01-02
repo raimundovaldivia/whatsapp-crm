@@ -169,7 +169,7 @@ test('Meta audio is transcribed, stored with its media and respects human contro
       '../middleware/webhook-auth': { verifyWebhook: () => noop }, '../services/webhook-inbox': { durableWebhook: (_p, fn) => fn },
       '../services/commercial': { permitted: async () => type === 'audio' },
       '../services/audio-transcription': { isConfigured: () => true, transcribeBuffer: async () => { transcripts++; return 'Quiero dos bandejas'; } },
-      '../services/conversation-mode': { resumeDivaOnInbound: async () => false },
+      '../services/conversation-mode': { ...require('../src/services/conversation-mode'), resumeDivaOnInbound: async () => false },
       '../services/notifications': { notifyAgentsNewMessage: async () => {}, notifyAdminHumanPendingReply: async () => {} },
       '../services/media-cache': { get: key => cache.get(key), set: (key, data, contentType) => cache.set(key, { data, contentType }) },
       '../db/database': {
