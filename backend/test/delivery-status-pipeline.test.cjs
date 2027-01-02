@@ -979,7 +979,7 @@ test('Ana María: responde por el queso y retoma el color de la misma bandeja; v
 
 const anaVariants = [
   ['queso sin stock', '¿Tienen queso de cabra?', { products: anaCatalog.map(p => p.id === 'goat' ? { ...p, inventoryQuantity: 0 } : p) },
-    /no tenemos disponible: queso de cabra.*la bandeja de 30/iu],
+    /no tenemos queso de cabra disponible.*la bandeja de 30/iu],
   ['precio de aceitunas', '¿Cuánto cuestan las aceitunas moradas?', {}, /Aceitunas moradas 500 g: \$5\.000.*la bandeja de 30/iu],
   ['dos consultas juntas', '¿Tienen aceitunas y queso de cabra?', {}, /Queso fresco de cabra.*Aceitunas moradas.*la bandeja de 30/iu],
   ['dos bandejas en lugar de una', '¿Hay queso de cabra?', { orderDraft: { ...anaTray, items: [{ ...anaTray.items[0], quantity: 2 }] } },
