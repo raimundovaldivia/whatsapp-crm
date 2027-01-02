@@ -240,7 +240,7 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
     setHistoryData(await ordersAPI.history(phone) || null);
   }, [conversation.phone_number]);
 
-  const openHistoryEdit = useCallback((order) => {
+  const openHistoryEdit = useCallback((order, canEditItems) => {
     let items = [];
     try { items = Array.isArray(order.items) ? order.items : JSON.parse(order.items || '[]'); } catch { items = []; }
     if (!Array.isArray(items)) items = [];
@@ -262,6 +262,8 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
       source: order._source,
       id: order._source === 'shopify' ? order.shopify_order_id : order.id,
       dbId: order.id,
+      catalogPhone: canEditItems ? String(order.customer_phone || order.phone_number || conversation.phone_number || '').trim() : null,
+      canEditItems,
       label: order.shopify_name || (order._source === 'bot' ? crmOrderLabel(order.id) : `#${order.id}`),
       address,
       city,
@@ -271,21 +273,34 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
       updateContact: true,
       items: items.map((item, index) => ({
         key: `${Date.now()}_${index}`,
-        name: item.name || item.title || '',
+        name: item.name || item.title || item.product_name || '',
         quantity: Math.max(1, Number(item.quantity) || 1),
         price: Math.max(0, Number(item.price) || 0),
       })),
     });
     setHistoryEditError('');
+  }, [conversation.phone_number]);
+
+  const historyCatalogPhone = historyEdit?.catalogPhone;
+  useEffect(() => {
+    if (historyCatalogPhone == null) return undefined;
+
+    let cancelled = false;
+    setHistoryProducts([]);
     setHistoryProductsLoading(true);
-    api.get('/products')
-      .then(response => {
-        const catalog = response.data?.products || response.data?.data || [];
-        setHistoryProducts(catalog.filter(product => product.active !== false));
+    api.get('/products/order-options', { params: { phone: historyCatalogPhone } })
+      .then(({ data }) => {
+        if (!cancelled) setHistoryProducts(data?.products || []);
       })
-      .catch(() => setHistoryProducts([]))
-      .finally(() => setHistoryProductsLoading(false));
-  }, []);
+      .catch(() => {
+        if (!cancelled) setHistoryProducts([]);
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryProductsLoading(false);
+      });
+
+    return () => { cancelled = true; };
+  }, [historyCatalogPhone]);
 
   const updateHistoryItem = useCallback((key, field, value) => {
     setHistoryEdit(current => current ? {
@@ -310,20 +325,20 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
   const saveHistoryEdit = useCallback(async () => {
     if (!historyEdit) return;
     const address = historyEdit.address.trim();
-    const cleanItems = historyEdit.items.map(item => ({
+    const cleanItems = historyEdit.canEditItems ? historyEdit.items.map(item => ({
       name: item.name.trim(),
       quantity: Math.max(0, Math.round(Number(item.quantity) || 0)),
       price: Math.max(0, Math.round(Number(item.price) || 0)),
-    })).filter(item => item.name && item.quantity > 0);
+    })).filter(item => item.name && item.quantity > 0) : undefined;
     if (!address) { setHistoryEditError('Ingresa la dirección de entrega.'); return; }
-    if (!cleanItems.length) { setHistoryEditError('El pedido debe tener al menos un producto.'); return; }
+    if (historyEdit.canEditItems && !cleanItems.length) { setHistoryEditError('El pedido debe tener al menos un producto.'); return; }
     setHistoryEditSaving(true);
     setHistoryEditError('');
     try {
       const { data } = await api.patch('/orders/history-edit', {
         source: historyEdit.source,
         id: historyEdit.id,
-        items: cleanItems,
+        ...(historyEdit.canEditItems ? { items: cleanItems } : {}),
         address,
         city: historyEdit.city.trim(),
         ...addressDetails(historyEdit),
@@ -2179,6 +2194,7 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
                         const isShopify = o._source === 'shopify';
                         const fs = isShopify ? (o.financial_status||'').toUpperCase() : (o.status||'').toUpperCase();
                         const isPaid = isShopify ? fs === 'PAID' : ['PAID', 'PAYMENT_RECEIVED'].includes(fs);
+                        const canEditItems = !isPaid && !['CANCELLED', 'VOIDED', 'REFUNDED'].includes(fs) && o.crm_status !== 'cancelled';
                         const canMarkPaid = !isPaid && !['CANCELLED', 'VOIDED', 'REFUNDED'].includes(fs);
                         // Etiqueta + color para TODOS los estados (Shopify y bot).
                         const STATUS_STYLE = {
@@ -2202,10 +2218,10 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
                               <div style={{ display:'flex', alignItems:'center', justifyContent:'flex-end', gap:'6px', flexWrap:'wrap' }}>
                                 <button
                                   type="button"
-                                  onClick={() => openHistoryEdit(o)}
-                                  title="Editar productos y dirección"
+                                  onClick={() => openHistoryEdit(o, canEditItems)}
+                                  title={canEditItems ? 'Editar productos y dirección' : 'Editar entrega'}
                                   style={{ display:'inline-flex', alignItems:'center', gap:'4px', padding:'4px 8px', borderRadius:'7px', border:`1px solid ${colors.border}`, backgroundColor:colors.bgSub, color:colors.textPrimary, cursor:'pointer', fontSize:'10px', fontWeight:700 }}>
-                                  <Pencil size={11} /> Editar
+                                  <Pencil size={11} /> {canEditItems ? 'Editar' : 'Editar entrega'}
                                 </button>
                                 {canMarkPaid && (
                                   <button
@@ -2326,50 +2342,55 @@ export default function ChatWindow({ conversation, drafts, messages, messagesLoa
                   <div style={{ position:'sticky', top:0, zIndex:1, display:'flex', alignItems:'center', justifyContent:'space-between', padding:'15px 18px', backgroundColor:colors.bgPanel, borderBottom:`1px solid ${colors.border}` }}>
                     <div>
                       <div style={{ color:colors.textPrimary, fontWeight:800, fontSize:'15px' }}>Editar pedido {historyEdit.label}</div>
-                      <div style={{ color:colors.textSecondary, fontSize:'11px', marginTop:'2px' }}>Productos, cantidades, precios y lugar de entrega</div>
+                      <div style={{ color:colors.textSecondary, fontSize:'11px', marginTop:'2px' }}>{historyEdit.canEditItems ? 'Productos, cantidades, precios y lugar de entrega' : 'Datos de entrega'}</div>
                     </div>
                     <button type="button" onClick={() => setHistoryEdit(null)} disabled={historyEditSaving} style={{ border:0, background:'none', color:colors.textSecondary, cursor:'pointer', padding:'4px' }}><X size={18} /></button>
                   </div>
 
                   <div style={{ padding:'16px 18px' }}>
-                    <div style={{ fontSize:'12px', fontWeight:800, color:colors.textPrimary, marginBottom:'9px' }}>Productos</div>
-                    <div style={{ display:'flex', flexDirection:'column', gap:'8px' }}>
-                      {historyEdit.items.map((item, index) => (
-                        <div key={item.key} style={{ display:'grid', gridTemplateColumns:'minmax(0,1fr) 76px 105px 34px', gap:'7px', alignItems:'center' }}>
-                          <select
-                            value={historyProducts.find(product => product.title === item.name)?.id || (item.name ? `custom_${item.key}` : '')}
-                            onChange={e => selectHistoryProduct(item.key, e.target.value)}
-                            disabled={historyProductsLoading}
-                            aria-label={`Producto ${index + 1}`}
-                            style={{ minWidth:0, width:'100%', padding:'9px 10px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bg, color:item.name ? colors.textPrimary : colors.textSecondary, cursor:historyProductsLoading?'wait':'pointer' }}>
-                            <option value="">{historyProductsLoading ? 'Cargando productos…' : 'Seleccionar producto…'}</option>
-                            {item.name && !historyProducts.some(product => product.title === item.name) && (
-                              <option value={`custom_${item.key}`}>{item.name} (fuera del catálogo)</option>
-                            )}
-                            {historyProducts.map(product => (
-                              <option key={product.id} value={product.id}>
-                                {product.title} · ${Number(product.price || 0).toLocaleString('es-CL')}
-                              </option>
-                            ))}
-                          </select>
-                          <input type="number" min="1" value={item.quantity} onChange={e => updateHistoryItem(item.key, 'quantity', e.target.value)} aria-label={`Cantidad producto ${index + 1}`}
-                            style={{ minWidth:0, padding:'9px 8px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bg, color:colors.textPrimary }} />
-                          <input type="number" min="0" value={item.price} onChange={e => updateHistoryItem(item.key, 'price', e.target.value)} aria-label={`Precio producto ${index + 1}`}
-                            style={{ minWidth:0, padding:'9px 8px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bg, color:colors.textPrimary }} />
-                          <button type="button" onClick={() => setHistoryEdit(current => ({ ...current, items:current.items.filter(row => row.key !== item.key) }))}
-                            title="Quitar producto" style={{ width:'34px', height:'34px', borderRadius:'8px', border:`1px solid ${colors.dangerSoft}55`, backgroundColor:`${colors.dangerSoft}14`, color:colors.dangerSoft, cursor:'pointer' }}><X size={14} /></button>
+                    {historyEdit.canEditItems && (
+                      <>
+                        <div style={{ fontSize:'12px', fontWeight:800, color:colors.textPrimary, marginBottom:'9px' }}>Productos</div>
+                        <div style={{ display:'flex', flexDirection:'column', gap:'8px' }}>
+                          {historyEdit.items.map((item, index) => (
+                            <div key={item.key} style={{ display:'grid', gridTemplateColumns:'minmax(0,1fr) 76px 105px 34px', gap:'7px', alignItems:'center' }}>
+                              <div style={{ display:'grid', gap:'6px', minWidth:0 }}>
+                                <select
+                                  value=""
+                                  onChange={e => selectHistoryProduct(item.key, e.target.value)}
+                                  disabled={historyProductsLoading}
+                                  aria-label={`Producto ${index + 1}`}
+                                  style={{ minWidth:0, width:'100%', padding:'9px 10px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bg, color:item.name ? colors.textPrimary : colors.textSecondary, cursor:historyProductsLoading?'wait':'pointer' }}>
+                                  <option value="">{historyProductsLoading ? 'Cargando productos…' : 'Seleccionar producto…'}</option>
+                                  {historyProducts.map(product => (
+                                    <option key={product.id} value={product.id}>
+                                      {product.title} · ${Number(product.price || 0).toLocaleString('es-CL')}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input value={item.name} onChange={e => updateHistoryItem(item.key, 'name', e.target.value)} aria-label={`Nombre producto ${index + 1}`}
+                                  placeholder="Nombre del producto" style={{ minWidth:0, padding:'9px 8px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bg, color:colors.textPrimary }} />
+                              </div>
+                              <input type="number" min="1" value={item.quantity} onChange={e => updateHistoryItem(item.key, 'quantity', e.target.value)} aria-label={`Cantidad producto ${index + 1}`}
+                                style={{ minWidth:0, padding:'9px 8px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bg, color:colors.textPrimary }} />
+                              <input type="number" min="0" value={item.price} onChange={e => updateHistoryItem(item.key, 'price', e.target.value)} aria-label={`Precio producto ${index + 1}`}
+                                style={{ minWidth:0, padding:'9px 8px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bg, color:colors.textPrimary }} />
+                              <button type="button" onClick={() => setHistoryEdit(current => ({ ...current, items:current.items.filter(row => row.key !== item.key) }))}
+                                title="Quitar producto" style={{ width:'34px', height:'34px', borderRadius:'8px', border:`1px solid ${colors.dangerSoft}55`, backgroundColor:`${colors.dangerSoft}14`, color:colors.dangerSoft, cursor:'pointer' }}><X size={14} /></button>
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
-                    <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:'12px', marginTop:'10px' }}>
-                      <button type="button" onClick={() => setHistoryEdit(current => ({ ...current, items:[...current.items, { key:`new_${Date.now()}`, name:'', quantity:1, price:0 }] }))}
-                        style={{ display:'inline-flex', alignItems:'center', gap:'5px', padding:'7px 10px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bgSub, color:colors.textPrimary, cursor:'pointer', fontSize:'11px', fontWeight:700 }}><Plus size={13} /> Agregar producto</button>
-                      <div style={{ color:colors.textPrimary, fontSize:'12px', fontWeight:800 }}>
-                        Total: ${historyEdit.items.reduce((sum, item) => sum + (Number(item.quantity) || 0) * (Number(item.price) || 0), 0).toLocaleString('es-CL')}
-                      </div>
-                    </div>
+                        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:'12px', marginTop:'10px' }}>
+                          <button type="button" onClick={() => setHistoryEdit(current => ({ ...current, items:[...current.items, { key:`new_${Date.now()}`, name:'', quantity:1, price:0 }] }))}
+                            style={{ display:'inline-flex', alignItems:'center', gap:'5px', padding:'7px 10px', borderRadius:'8px', border:`1px solid ${colors.border}`, backgroundColor:colors.bgSub, color:colors.textPrimary, cursor:'pointer', fontSize:'11px', fontWeight:700 }}><Plus size={13} /> Agregar producto</button>
+                          <div style={{ color:colors.textPrimary, fontSize:'12px', fontWeight:800 }}>
+                            Total: ${historyEdit.items.reduce((sum, item) => sum + (Number(item.quantity) || 0) * (Number(item.price) || 0), 0).toLocaleString('es-CL')}
+                          </div>
+                        </div>
 
-                    <div style={{ height:'1px', backgroundColor:colors.border, margin:'17px 0' }} />
+                        <div style={{ height:'1px', backgroundColor:colors.border, margin:'17px 0' }} />
+                      </>
+                    )}
                     <div style={{ fontSize:'12px', fontWeight:800, color:colors.textPrimary, marginBottom:'9px' }}>Entrega</div>
                     <ClientAddressFields phone={conversation.phone_number} address={historyEdit.address} city={historyEdit.city}
                       details={historyEdit} onDetailsChange={data => setHistoryEdit(current => ({ ...current, ...addressDetails(data) }))}
