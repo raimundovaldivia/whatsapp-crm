@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { formatTime } from '../utils/dates.js';
-import { Bot, User, Check, CheckCheck, AlertCircle, Clock, FileText, Image, SmilePlus, Reply, MapPin, X } from 'lucide-react';
+import { Bot, User, FileText, Image, SmilePlus, Reply, MapPin, X } from 'lucide-react';
+import MessageStatusIcon from './MessageStatusIcon.jsx';
 import { useTheme } from '../theme.js';
 import { API_BASE, conversationsAPI, paymentProofsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
@@ -126,14 +127,6 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
     : '';
 
   const time = message.created_at ? formatTime(message.created_at) : '';
-
-  const StatusIcon = ({ status }) => {
-    if (status === 'failed') return <AlertCircle size={14} aria-label="No enviado" style={{ color: colors.red }} />;
-    if (status === 'pending' || !status) return <Clock size={14} aria-label="Pendiente de confirmación" style={{ color: colors.textSecondary }} />;
-    if (status === 'read')      return <CheckCheck size={14} style={{ color: '#53bdeb' }} />;
-    if (status === 'delivered') return <CheckCheck size={14} style={{ color: colors.textSecondary }} />;
-    return <Check size={14} style={{ color: colors.textSecondary }} />;
-  };
 
   const getOutboundBg = () => {
     if (isAI) return isDark ? colors.bgAccent : colors.greenTint;
@@ -268,7 +261,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
                 {pdfReview.notice && <div role="status">{pdfReview.notice}</div>}
               </div>}
               {String(message.content || '').includes('\n') && <p style={{ margin:'6px 3px 0', fontSize:'12px', color:colors.textSecondary, whiteSpace:'pre-wrap' }}>{String(message.content).split('\n').slice(1).join('\n')}</p>}
-              <div style={{ display:'flex', alignItems:'center', gap:'3px', justifyContent:'flex-end', marginTop:'5px' }}><span style={{ fontSize:'11px', color:colors.textSecondary }}>{time}</span>{isOutbound && <StatusIcon status={message.status} />}</div>
+              <div style={{ display:'flex', alignItems:'center', gap:'3px', justifyContent:'flex-end', marginTop:'5px' }}><span style={{ fontSize:'11px', color:colors.textSecondary }}>{time}</span>{isOutbound && <MessageStatusIcon status={message.status} />}</div>
             </div>
           ) : message.type === 'video' && message.media_id ? (
             /* ── Video recibido ── */
@@ -294,7 +287,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
               )}
               <div style={{ display:'flex', alignItems:'center', gap:'3px', justifyContent:'flex-end', marginTop:'4px' }}>
                 <span style={{ fontSize:'11px', color:colors.textSecondary }}>{time}</span>
-                {isOutbound && <StatusIcon status={message.status} />}
+                {isOutbound && <MessageStatusIcon status={message.status} />}
               </div>
             </div>
           ) : message.type === 'audio' && message.media_id ? (
@@ -309,7 +302,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
               )}
               <div style={{ display: 'flex', alignItems: 'center', gap: '3px', justifyContent: 'flex-end', marginTop: '3px' }}>
                 <span style={{ fontSize: '11px', color: colors.textSecondary }}>{time}</span>
-                {isOutbound && <StatusIcon status={message.status} />}
+                {isOutbound && <MessageStatusIcon status={message.status} />}
               </div>
             </div>
           ) : message.type === 'image' ? (
@@ -387,7 +380,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
                 {/* Timestamp */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '3px', justifyContent: 'flex-end', marginTop: '4px' }}>
                   <span style={{ fontSize: '11px', color: colors.textSecondary }}>{time}</span>
-                  {isOutbound && <StatusIcon status={message.status} />}
+                  {isOutbound && <MessageStatusIcon status={message.status} />}
                 </div>
               </div>
             </>
@@ -408,7 +401,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
               </p>
               <div style={{ display: 'flex', alignItems: 'center', gap: '3px', justifyContent: 'flex-end', marginTop: '4px' }}>
                 <span style={{ fontSize: '11px', color: colors.textSecondary }}>{time}</span>
-                {isOutbound && <StatusIcon status={message.status} />}
+                {isOutbound && <MessageStatusIcon status={message.status} />}
               </div>
             </>
           )}
