@@ -1576,6 +1576,9 @@ function DespachosRepartos({ colors, onBuildRoute }) {
   const [itemsModal, setItemsModal] = useState(null);  // { source, id, name, label }
   const [itemRows,   setItemRows]   = useState(null);  // null = cargando
   const [itemsBusy,  setItemsBusy]  = useState(false);
+  const [itemsCatalog, setItemsCatalog] = useState([]);
+  const [itemsDeliveryFee, setItemsDeliveryFee] = useState(0);
+  const [itemsLoadError, setItemsLoadError] = useState('');
 
   useEffect(() => {
     api.get('/delivery/drivers').then(r => setDrivers(r.data.drivers || [])).catch(() => {});
@@ -1697,15 +1700,39 @@ function DespachosRepartos({ colors, onBuildRoute }) {
   }
 
   // Editor de productos entregados (recalcula total). Bajo el modulo edit_delivered_items.
-  async function openItems(r) {
-    setItemsModal({ source: r.source, id: r.order_id, name: r.customer_name || 'cliente', label: r.order_label || '' });
+  function openItems(r) {
+    if (!canEditItems || !r.can_edit_products) return;
     setItemRows(null);
-    try {
-      const { data } = await api.get(`/orders/order-items?source=${r.source}&id=${encodeURIComponent(r.order_id)}`);
-      setItemRows((data.items || []).map(i => ({ name: i.name || '', quantity: Number(i.quantity) || 0, price: Number(i.price) || 0, extra: !!i.extra })));
-    } catch (e) { setItemRows([]); }
+    setItemsCatalog([]);
+    setItemsDeliveryFee(0);
+    setItemsLoadError('');
+    setItemsModal({ source: r.source, id: r.order_id, name: r.customer_name || 'cliente', label: r.order_label || '' });
   }
+
+  useEffect(() => {
+    if (!itemsModal) return undefined;
+
+    let cancelled = false;
+    const { source, id } = itemsModal;
+    api.get('/orders/order-items', { params: { source, id, includeCatalog: '1' } })
+      .then(({ data }) => {
+        if (cancelled) return;
+        setItemsCatalog(data.products || []);
+        setItemsDeliveryFee(Number(data.deliveryFee) || 0);
+        setItemRows(data.items || []);
+      })
+      .catch(error => {
+        if (!cancelled) setItemsLoadError(error.response?.data?.error || 'No se pudo cargar el pedido y su catálogo.');
+      });
+
+    return () => { cancelled = true; };
+  }, [itemsModal]);
+
   const setItem = (i, patch) => setItemRows(prev => prev.map((it, k) => k === i ? { ...it, ...patch } : it));
+  function selectItemProduct(index, productId) {
+    const product = itemsCatalog.find(option => String(option.id) === productId);
+    if (product) setItem(index, { name: product.title, price: Number(product.price) || 0 });
+  }
   const removeItem = (i) => setItemRows(prev => prev.filter((_, k) => k !== i));
   const addItem = () => setItemRows(prev => [...(prev || []), { name: '', quantity: 1, price: 0, extra: true }]);
   async function saveItems() {
@@ -1716,8 +1743,14 @@ function DespachosRepartos({ colors, onBuildRoute }) {
       alertOrderEditNotification(data.notification);
       if (data.checklistReset) alert(`Se actualizaron ${data.syncedRoutes} ruta(s) sin iniciar y se reinició su checklist de carga.`);
       setItemsModal(null); setItemRows(null); load();
-    } catch (e) { alert(e.response?.data?.error || 'No se pudo guardar'); }
-    finally { setItemsBusy(false); }
+    } catch (e) {
+      alert(e.response?.data?.error || 'No se pudo guardar');
+      if (e.response?.status === 409) {
+        setItemsModal(null);
+        setItemRows(null);
+        load();
+      }
+    } finally { setItemsBusy(false); }
   }
 
   const load = useCallback(() => {
@@ -2230,13 +2263,14 @@ function DespachosRepartos({ colors, onBuildRoute }) {
                             )}
                           </td>
                           <td style={{ padding: '8px 12px', color: colors.textPrimary, whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
-                            {!canEditItems ? (
-                              ['entregado', 'partial'].includes(r.status) ? CLP(r.total || 0) : <span style={{ color: colors.textMuted }}>{CLP(r.total)}</span>
+                            {canEditItems && r.can_edit_products ? (
+                              <button type="button" onClick={() => openItems(r)} title="Editar productos y monto"
+                                aria-label={`Editar productos de ${r.order_label}`}
+                                style={{ background: 'none', color: colors.textPrimary, border: 0, padding: 0, cursor: 'pointer', borderBottom: `1px dashed ${colors.blue}` }}>
+                                {CLP(r.total)} <span aria-hidden="true" style={{ color: colors.blue, fontSize: '11px' }}>✎</span>
+                              </button>
                             ) : (
-                              <span onClick={() => openItems(r)} title="Editar productos y monto"
-                                style={{ cursor: 'pointer', borderBottom: `1px dashed ${colors.blue}` }}>
-                                {['entregado', 'partial'].includes(r.status) ? CLP(r.total || 0) : <span style={{ color: colors.textMuted }}>{CLP(r.total)}</span>} <span style={{ color: colors.blue, fontSize: '11px' }}>✎</span>
-                              </span>
+                              ['entregado', 'partial'].includes(r.status) ? CLP(r.total || 0) : <span style={{ color: colors.textMuted }}>{CLP(r.total)}</span>
                             )}
                           </td>
                           <td style={{ padding: '8px 12px', fontSize: '11px', color: ci?.color || colors.textMuted, whiteSpace: 'nowrap' }}>{ci ? `${ci.icon} ${ci.label}` : '—'}</td>
@@ -2356,7 +2390,7 @@ function DespachosRepartos({ colors, onBuildRoute }) {
 
       {itemsModal && (() => {
         const rows = itemRows || [];
-        const itTotal = rows.reduce((sum, i) => sum + (Number(i.price) || 0) * (Number(i.quantity) || 0), 0);
+        const itTotal = rows.reduce((sum, i) => sum + (Number(i.price) || 0) * (Number(i.quantity) || 0), itemsDeliveryFee);
         return (
           <div onClick={() => { if (!itemsBusy) { setItemsModal(null); setItemRows(null); } }}
             style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000, padding: 16 }}>
@@ -2365,8 +2399,10 @@ function DespachosRepartos({ colors, onBuildRoute }) {
               <div style={{ color: colors.textPrimary, fontWeight: 800, fontSize: 16 }}>Editar productos</div>
               <div style={{ color: colors.textMuted, fontSize: 12, marginBottom: 14 }}>{itemsModal.name} · {itemsModal.label}</div>
 
-              {itemRows === null ? (
-                <div style={{ color: colors.textMuted, fontSize: 13, padding: '20px 0' }}>Cargando productos…</div>
+              {itemsLoadError ? (
+                <div role="alert" style={{ color: colors.dangerSoft, fontSize: 13, padding: '20px 0' }}>{itemsLoadError}</div>
+              ) : itemRows === null ? (
+                <div role="status" style={{ color: colors.textMuted, fontSize: 13, padding: '20px 0' }}>Cargando productos…</div>
               ) : rows.length === 0 ? (
                 <div style={{ color: colors.textMuted, fontSize: 13, padding: '10px 0' }}>Este pedido no tiene productos con detalle. Puedes agregar uno.</div>
               ) : (
@@ -2374,6 +2410,18 @@ function DespachosRepartos({ colors, onBuildRoute }) {
                   {rows.map((it, i) => (
                     <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, border: `1px solid ${colors.border}`, borderRadius: 10, padding: '8px 10px' }}>
                       <div style={{ flex: 1, minWidth: 0 }}>
+                        {itemsCatalog.length > 0 && (
+                          <select value="" onChange={e => selectItemProduct(i, e.target.value)}
+                            aria-label={`Producto del catálogo ${i + 1}`}
+                            style={ui.input(colors, { width: '100%', padding: '5px 8px', fontSize: 13, marginBottom: 4 })}>
+                            <option value="">Elegir producto del catálogo</option>
+                            {itemsCatalog.map(product => (
+                              <option key={product.id} value={String(product.id)}>
+                                {product.title} · {CLP(product.price)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                         <input value={it.name} onChange={e => setItem(i, { name: e.target.value })} placeholder="Producto"
                           style={ui.input(colors, { width: '100%', padding: '5px 8px', fontSize: 13, marginBottom: 4 })} />
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2406,6 +2454,9 @@ function DespachosRepartos({ colors, onBuildRoute }) {
                   style={{ ...ui.btn(colors, 'ghost'), color: colors.blue, padding: '6px 0', marginTop: 8 }}>+ Agregar producto</button>
               )}
 
+              {itemsDeliveryFee > 0 && (
+                <div style={{ marginTop: 10, color: colors.textMuted, fontSize: 12 }}>Despacho {CLP(itemsDeliveryFee)}</div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14, paddingTop: 12, borderTop: `1px solid ${colors.border}` }}>
                 <span style={{ color: colors.textSecondary, fontSize: 13, fontWeight: 700 }}>Total</span>
                 <span style={{ color: colors.textPrimary, fontSize: 18, fontWeight: 800 }}>{CLP(itTotal)}</span>

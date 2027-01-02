@@ -31,6 +31,13 @@ function orderIsPaid(source, row) {
   return source === 'bot' ? row?.status === 'paid' : String(row?.financial_status || '').toLowerCase() === 'paid';
 }
 
+function canEditOrderProducts(source, order) {
+  if (!order) return false;
+  const status = String(source === 'shopify' ? order.financial_status : order.status).toLowerCase();
+  return !['paid', 'payment_received', 'cancelled', 'voided', 'refunded'].includes(status)
+    && order.crm_status !== 'cancelled';
+}
+
 function canResetCashPayment(source, recordSource, paymentMark) {
   // En Resel el origen puede venir de una regularización histórica.
   // El movimiento, la conciliación y los abonos se validan por separado.
@@ -68,4 +75,4 @@ function dispatchCashReceiver(order) {
   return Number.isFinite(at.getTime()) && at.toISOString() === details.cashPaymentAt ? details.cashReceivedBy : null;
 }
 
-module.exports = { CARD_PAYMENT_METHODS, isCardPayment, paymentBreakdown, deliveryPaymentBreakdown, orderIsPaid, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver };
+module.exports = { CARD_PAYMENT_METHODS, isCardPayment, paymentBreakdown, deliveryPaymentBreakdown, orderIsPaid, canEditOrderProducts, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver };
