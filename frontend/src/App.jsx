@@ -247,6 +247,10 @@ export default function App() {
           const byId = new Map(localMessages.map(message => [message.id, message]));
           for (const message of freshMessages) {
             const existing = byId.get(message.id);
+            if (message.hidden_from_chat_at || existing?.hidden_from_chat_at) {
+              byId.set(message.id, message.hidden_from_chat_at ? message : existing);
+              continue;
+            }
             byId.set(message.id, { ...existing, ...message, reactions: mergeMessageReactions(existing?.reactions, message.reactions) });
           }
           const merged = [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
@@ -289,6 +293,21 @@ export default function App() {
     }
   }, [appState]);
 
+  const applyHiddenMessage = useCallback(message => {
+    const conversationId = message.conversation_id;
+    setMessages(previous => {
+      const list = previous[conversationId] || [];
+      const updated = list.some(item => item.id === message.id)
+        ? list.map(item => item.id === message.id ? message : item)
+        : [...list, message].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+      return { ...previous, [conversationId]: updated };
+    });
+  }, []);
+
+  const handleDeleteMessage = useCallback(async (conversationId, messageId) => {
+    applyHiddenMessage(await conversationsAPI.deleteMessage(conversationId, messageId));
+  }, [applyHiddenMessage]);
+
   // ── Socket.io ───────────────────────────────────────────────────
   const handleNewMessage = useCallback(({ message, conversation }) => {
     setConversations(prev => {
@@ -298,6 +317,10 @@ export default function App() {
         : [conversation, ...prev];
       return updated.sort((a, b) => new Date(b.last_message_at) - new Date(a.last_message_at));
     });
+    if (message?.hidden_from_chat_at) {
+      applyHiddenMessage(message);
+      return;
+    }
     if (message) {
       if (message.outbound_queue) {
         setMessages(prev => {
@@ -318,7 +341,7 @@ export default function App() {
         return { ...prev, [conversation.id]: [...existing, message] };
       });
     }
-  }, []);
+  }, [applyHiddenMessage]);
 
   const handleAgentModeChanged = useCallback(({ conversationId, mode }) => {
     setConversations(prev => prev.map(c => {
@@ -420,6 +443,10 @@ export default function App() {
         const byId = new Map(existing.map(message => [message.id, message]));
         for (const message of msgs) {
           const cached = byId.get(message.id);
+          if (message.hidden_from_chat_at) {
+            byId.set(message.id, message);
+            continue;
+          }
           byId.set(message.id, cached
             ? { ...cached, reactions: mergeMessageReactions(cached.reactions, message.reactions) }
             : message);
@@ -439,13 +466,17 @@ export default function App() {
     }
   }, [isMobile]);
 
-  const loadCollectionChatMessages = useCallback(async conversationId => {
+  const loadOrderChatMessages = useCallback(async (conversationId, options) => {
     const beforeLoad = new Map((messagesRef.current[conversationId] || []).map(message => [message.id, message]));
-    const data = await conversationsAPI.getMessages(conversationId, { preview: true });
+    const data = await conversationsAPI.getMessages(conversationId, options);
     setMessages(previous => {
       const byId = new Map((previous[conversationId] || []).map(message => [message.id, message]));
       for (const message of data.messages) {
         const cached = byId.get(message.id);
+        if (message.hidden_from_chat_at || cached?.hidden_from_chat_at) {
+          byId.set(message.id, message.hidden_from_chat_at ? message : cached);
+          continue;
+        }
         // Preserve any socket update received while the preview request was in flight.
         byId.set(message.id, cached && cached !== beforeLoad.get(message.id)
           ? { ...message, ...cached }
@@ -499,6 +530,7 @@ export default function App() {
     agent:      new Set(['chats']),
   };
   const userRole = user?.role || 'agent';
+  const deleteChatMessage = ['owner', 'admin'].includes(userRole) ? handleDeleteMessage : undefined;
   const allowedViews = ROLE_VIEWS[userRole] || ROLE_VIEWS.agent;
   const mailbox = mailboxAccess?.userId === user?.id && mailboxAccess?.orgId === org?.id
     ? mailboxAccess?.config : null;
@@ -707,6 +739,7 @@ export default function App() {
                 availableConversations={visibleConversations}
                 onSendMessage={handleSendMessage}
                 onReact={handleReact}
+                onDeleteMessage={deleteChatMessage}
                 onToggleAgentMode={handleToggleAgentMode}
                 onRefresh={loadConversations}
                 botTyping={botTypingConvs.has(selectedId)}
@@ -766,6 +799,9 @@ export default function App() {
       {view === 'orders' && (
         <OrdersPanel
           canRemoveRouteOrder={['owner', 'admin', 'supervisor', 'coordinador'].includes(userRole)}
+          chatMessages={messages}
+          onLoadChatMessages={loadOrderChatMessages}
+          onDeleteChatMessage={deleteChatMessage}
           onSelectConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
           onOrderPaid={() => setPendingOrders(n => Math.max(0, n - 1))}
           onOrderUnpaid={loadOrderStats}
@@ -811,7 +847,8 @@ export default function App() {
         <OrdersPanel
           paymentsMode
           chatMessages={messages}
-          onLoadChatMessages={loadCollectionChatMessages}
+          onLoadChatMessages={loadOrderChatMessages}
+          onDeleteChatMessage={deleteChatMessage}
           onSendChatReply={handleSendMessage}
           onSelectConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
           onOrderPaid={() => setPendingOrders(n => Math.max(0, n - 1))}

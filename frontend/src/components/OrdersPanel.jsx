@@ -21,6 +21,7 @@ import OrderPaymentDialog from './OrderPaymentDialog.jsx';
 import OrderChatImage from './OrderChatImage.jsx';
 import OrderChatVoucher from './OrderChatVoucher.jsx';
 import MessageStatusIcon from './MessageStatusIcon.jsx';
+import DeleteChatMessageButton from './DeleteChatMessageButton.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
 import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
@@ -168,7 +169,7 @@ function getShopifyFulfillmentStyle(status, colors) {
 }
 
 // ─── Componente principal ─────────────────────────────────────────
-export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false, chatMessages, onLoadChatMessages, onSendChatReply }) {
+export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false, chatMessages, onLoadChatMessages, onDeleteChatMessage, onSendChatReply }) {
   const [returnOrder,setReturnOrder]=useState(null);
   const { colors, isDark } = useTheme();
   const orderCardTheme = {
@@ -250,7 +251,7 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
     setDrawerLoading(true);
     try {
       const data = await (onLoadChatMessages
-        ? onLoadChatMessages(convId)
+        ? onLoadChatMessages(convId, { preview: paymentsMode })
         : conversationsAPI.getMessages(convId, { preview: paymentsMode }));
       if (requestId !== drawerRequestRef.current) return;
       // getMessages devuelve { conversation, messages } — extraer solo el array
@@ -299,7 +300,7 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
     if (!drawerLiveMsgs?.length) return drawerMsgs;
     const byId = new Map(drawerMsgs.map(message => [message.id, message]));
     for (const message of drawerLiveMsgs) {
-      byId.set(message.id, { ...byId.get(message.id), ...message });
+      byId.set(message.id, message.hidden_from_chat_at ? message : { ...byId.get(message.id), ...message });
     }
     return [...byId.values()].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
   }, [drawerMsgs, drawerLiveMsgs]);
@@ -1749,6 +1750,13 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
               <div style={{ textAlign: 'center', padding: '40px', color: colors.textSecondary }}>Sin mensajes</div>
             ) : visibleDrawerMsgs.map((msg, i) => {
               const isOut = msg.direction === 'outbound';
+              if (msg.hidden_from_chat_at) {
+                return (
+                  <div key={msg.id} style={{ textAlign: isOut ? 'right' : 'left', color: colors.textSecondary, fontSize: '12px' }}>
+                    <em>Mensaje eliminado</em> · {formatDateTime(msg.created_at)}
+                  </div>
+                );
+              }
               return (
                 <div key={msg.id ?? i} style={{ display: 'flex', justifyContent: isOut ? 'flex-end' : 'flex-start' }}>
                   <div style={{ maxWidth: '80%', backgroundColor: isOut ? colors.green + '22' : colors.bgSub, border: `1px solid ${isOut ? colors.green + '44' : colors.border}`, borderRadius: isOut ? '12px 12px 2px 12px' : '12px 12px 12px 2px', padding: '8px 12px' }}>
@@ -1759,6 +1767,7 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
                       )}
                     </div>
                     <div style={{ color: colors.textSecondary, fontSize: '10px', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px', justifyContent: isOut ? 'flex-end' : 'flex-start' }}>
+                      <DeleteChatMessageButton message={msg} onDeleteMessage={onDeleteChatMessage} />
                       <span>{formatDateTime(msg.created_at)}</span>
                       {isOut && (msg.outbound_queue?.state === 'queued' && (!msg.status || msg.status === 'pending')
                         ? <span>· En cola</span>

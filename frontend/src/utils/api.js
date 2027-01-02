@@ -61,6 +61,7 @@ export const conversationsAPI = {
   markAsRead: (id) => api.patch(`/conversations/${id}/read`),
   getOrders: (id) => api.get(`/conversations/${id}/orders`).then(r => r.data.data),
   sendEscalationFeedback: (id, feedback) => api.post(`/conversations/${id}/escalation-feedback`, { feedback }).then(r => r.data),
+  deleteMessage: (id, messageId) => api.delete(`/conversations/${id}/messages/${messageId}`).then(r => r.data.data),
   deleteMessages: (id) => api.delete(`/conversations/${id}/messages`).then(r => r.data),
   startConversation: (data) => api.post('/conversations/start', data).then(r => r.data),
   sendTemplate: (id, data) => api.post(`/conversations/${id}/send-template`, data).then(r => r.data),

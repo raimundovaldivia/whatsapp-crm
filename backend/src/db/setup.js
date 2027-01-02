@@ -459,6 +459,8 @@ async function setupDatabase() {
       -- Migración: media_id para mensajes con imagen o audio
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_id TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivery_error JSONB;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS hidden_from_chat_at TIMESTAMPTZ;
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS hidden_from_chat_by INTEGER;
       ${addMessageReactionsColumn};
       ${addMessageReplyQuoteColumn};
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_provider TEXT;
