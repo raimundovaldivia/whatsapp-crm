@@ -35,7 +35,7 @@ const { getPool } = require('../db/database');
 const collection  = require('../services/payment-collection');
 const { keyOf: stopKeyFor, groupDeliveryOrders, deliveryVisitStops, customerKey, deliveryBalance } = require('../services/delivery-visits');
 const { installmentTotal } = require('../services/order-installments');
-const { deliveryPaymentBreakdown, orderIsPaid, CARD_PAYMENT_METHODS, isCardPayment } = require('../utils/payment-breakdown');
+const { deliveryPaymentBreakdown, orderIsPaid, canEditOrderProducts, CARD_PAYMENT_METHODS, isCardPayment } = require('../utils/payment-breakdown');
 const deliveryNotifications = require('../services/delivery-notifications');
 const orderNotices = require('../services/order-notices');
 const deliveryTracking = require('../services/delivery-tracking');
@@ -4503,7 +4503,7 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
            FROM orders WHERE organization_id = $1 AND id = ANY($2::int[])`,
         [req.orgId, [...botIds].map(Number)]).then(r => r.rows) : [],
       shopIds.size ? pool.query(
-        `SELECT shopify_order_id AS id, crm_status AS status, financial_status, payment_method, payment_cash_amount, payment_transfer_amount, charge_requested_at,
+        `SELECT shopify_order_id AS id, crm_status AS status, crm_status, financial_status, payment_method, payment_cash_amount, payment_transfer_amount, charge_requested_at,
                 charge_request_count, total_price, customer_phone, delivery_modified,
                  NULL::text AS proof_status,
                 (SELECT m.status FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.whatsapp_message_id=shopify_orders.charge_message_id AND c.organization_id=shopify_orders.organization_id) AS charge_status,
@@ -4593,6 +4593,7 @@ router.get('/dispatches', requireRole('owner', 'admin', 'supervisor', 'coordinad
           cash_receiver_id: savedAmounts.cashReceiverId || null,
           payment_transfer_amount: paymentTransfer,
           paid,
+          can_edit_products: canEditOrderProducts(st.source, ord),
           proof_status: ord?.proof_status || null,  // pending | pre_verified | verified | rejected
           charge: {
             sent_at: ['sent','delivered','read'].includes(ord?.charge_status) ? ord?.charge_requested_at : null,
