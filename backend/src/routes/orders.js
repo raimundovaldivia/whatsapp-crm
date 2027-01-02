@@ -327,8 +327,8 @@ router.get('/history/:phone', async (req, res) => {
     const variants = await resolveCustomerPhones(pool, req.orgId, phone);
 
     const { rows: shopifyOrders } = await pool.query(`
-      SELECT id, shopify_order_id, shopify_name, customer_name, total_price,
-             financial_status, fulfillment_status, shopify_created_at, items,
+      SELECT id, shopify_order_id, shopify_name, customer_name, customer_phone, total_price,
+             financial_status, fulfillment_status, shopify_created_at, items, delivery_note,
              COALESCE(shipping_address1, raw_json->'shippingAddress'->>'address1') AS shipping_address1,
              COALESCE(shipping_address2, raw_json->'shippingAddress'->>'address2') AS shipping_address2,
              shipping_address_description, shipping_city, manual_delivery_point, payment_method, payment_marked_at,
@@ -342,8 +342,8 @@ router.get('/history/:phone', async (req, res) => {
     `, [req.orgId, variants]);
 
     const { rows: botOrders } = await pool.query(`
-      SELECT id, customer_name, total_price, status, created_at, items, shipping_address, manual_delivery_point,
-             payment_method, payment_marked_at, payment_cash_amount,
+      SELECT id, customer_name, customer_phone, total_price, status, created_at, items, shipping_address, manual_delivery_point,
+             delivery_note, notes, payment_method, payment_marked_at, payment_cash_amount,
              payment_transfer_amount, payment_record_source, delivered_at, delivery_date::text AS delivery_date
       FROM orders
       WHERE organization_id = $1
