@@ -2292,9 +2292,13 @@ router.post('/campaigns/:id/resume', async (req, res) => {
     if (req.body?.excludeOrdersThisWeek !== undefined && typeof req.body.excludeOrdersThisWeek !== 'boolean') {
       return res.status(400).json({ error: 'excludeOrdersThisWeek debe ser verdadero o falso' });
     }
+    if (req.body?.leaveUncertain !== undefined && typeof req.body.leaveUncertain !== 'boolean') {
+      return res.status(400).json({ error: 'leaveUncertain debe ser verdadero o falso' });
+    }
     const result = await require('../services/broadcast-resume').resumeCampaign({
       pool: getPool(), orgId: req.orgId, campaignId: req.params.id,
       excludeOrdersThisWeek: req.body?.excludeOrdersThisWeek !== false,
+      leaveUncertain: req.body?.leaveUncertain === true,
       resolveSender: require('../services/broadcast-sender').resolveSender,
     });
     res.json({ success: true, ...result });
@@ -2910,8 +2914,8 @@ async function sendBulk(req, res) {
     return res.status(400).json({ success: false, error: 'items[] requerido' });
   }
 
+  const campaign = campaignId ? await getBroadcastCampaign(req.orgId, campaignId) : null;
   if (campaignId) {
-    const campaign = await getBroadcastCampaign(req.orgId, campaignId);
     if (!campaign) return res.status(404).json({ success: false, error: 'Campaña no encontrada' });
     if (campaign.sending_provider === 'evolution' && campaign.pacing_settings?.generationMode !== 'instruction') {
       return res.status(409).json({ error: EVOLUTION_DRAFTS_REQUIRED });
