@@ -330,4 +330,73 @@ async function regeneratePendingMessages({ pool, orgId, campaignId, instruction,
   });
 }
 
-module.exports = { pendingMessages, savePendingMessages, regeneratePendingMessages, excludeRecentCampaigns };
+
+const EXPIRED_OFFER = 'La oferta venció antes del envío; mensaje omitido';
+
+async function updateExpiredCampaign({ pool, orgId, campaignId, userId, message }) {
+  if (typeof message !== 'string' || !message.trim() || message.length > 4096) {
+    throw httpError('Escribe un mensaje actualizado de hasta 4096 caracteres.', 400);
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await editableCampaign(client, orgId, campaignId, true);
+    const { rows: [counts] } = await client.query(`
+      WITH eligible AS (
+        SELECT j.id, j.state, j.item->>'phone' AS phone
+        FROM broadcast_jobs j
+        WHERE j.organization_id = $1 AND j.campaign_id = $2
+          AND (j.state = 'pending' OR (
+            j.state = 'done' AND j.result->>'skipped' = 'true' AND j.result->>'error' = $3
+            AND EXISTS (SELECT 1 FROM broadcast_campaign_recipients r
+              WHERE r.organization_id = $1 AND r.campaign_id = $2
+                AND r.destination_phone = j.item->>'phone' AND r.whatsapp_message_id IS NULL
+                AND r.result_status = 'skipped' AND r.error_message = $3)
+          ))
+      ), safe AS (
+        SELECT DISTINCT ON (e.phone) e.*
+        FROM eligible e
+        WHERE NOT EXISTS (SELECT 1 FROM broadcast_campaign_recipients r
+          WHERE r.organization_id = $1 AND r.campaign_id = $2
+            AND r.destination_phone = e.phone
+            AND (r.whatsapp_message_id IS NOT NULL OR r.result_status IN ('accepted', 'unknown')))
+          AND NOT EXISTS (SELECT 1 FROM broadcast_jobs j
+            WHERE j.organization_id = $1 AND j.campaign_id = $2 AND j.item->>'phone' = e.phone
+              AND (j.state = 'unknown' OR j.result->>'success' = 'true'))
+        ORDER BY e.phone, (e.state = 'pending') DESC, e.id
+      ), blocked AS (
+        UPDATE broadcast_jobs j SET state = 'done', result = jsonb_build_object(
+          'phone', e.phone, 'success', false, 'skipped', true, 'error', 'Envío previo o destinatario duplicado')
+        FROM eligible e WHERE j.id = e.id AND e.state = 'pending'
+          AND NOT EXISTS (SELECT 1 FROM safe WHERE safe.id = e.id)
+      ), revised AS (
+        UPDATE broadcast_jobs j SET state = 'pending', claimed_at = NULL, result = NULL,
+          item = (j.item - 'offer' - 'offers' - 'campaignOfferIds')
+            || jsonb_build_object('message', $4::text)
+            || CASE WHEN s.state = 'done' THEN jsonb_build_object('previousOmission', j.result) ELSE '{}'::jsonb END
+        FROM safe s WHERE j.id = s.id RETURNING s.phone, s.state AS previous_state
+      ), clear_old_omissions AS (
+        DELETE FROM broadcast_campaign_recipients r USING revised
+        WHERE revised.previous_state = 'done' AND r.organization_id = $1 AND r.campaign_id = $2
+          AND r.destination_phone = revised.phone AND r.whatsapp_message_id IS NULL
+          AND r.result_status = 'skipped' AND r.error_message = $3
+      )
+      SELECT COUNT(*) FILTER (WHERE previous_state = 'pending')::int AS pending,
+        COUNT(*) FILTER (WHERE previous_state = 'done')::int AS recovered FROM revised`,
+    [orgId, campaignId, EXPIRED_OFFER, message.trim()]);
+    if (counts.pending + counts.recovered === 0) throw httpError('No hay destinatarios elegibles para actualizar.');
+    await client.query(`UPDATE broadcast_campaigns
+      SET pacing_settings = pacing_settings || jsonb_build_object('excludeOrdersThisWeek', true,
+        'lastPendingEdit', jsonb_build_object('at', NOW(), 'userId', $3::integer, 'count', $4::integer))
+      WHERE organization_id = $1 AND id = $2`, [orgId, campaignId, userId, counts.pending + counts.recovered]);
+    await client.query('COMMIT');
+    return counts;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = { pendingMessages, savePendingMessages, regeneratePendingMessages, excludeRecentCampaigns, updateExpiredCampaign };
