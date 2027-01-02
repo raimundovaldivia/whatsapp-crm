@@ -1,7 +1,7 @@
 const db = require('../db/database');
 const { createBotExecution } = require('./bot-execution');
 const pipeline = require('./pipeline');
-const { resumeDivaOnInbound, resumeDivaAfterTerminalReply } = require('./conversation-mode');
+const { getInboundConversation, resumeDivaOnInbound, resumeDivaAfterTerminalReply } = require('./conversation-mode');
 const { notifyAdminHumanPendingReply } = require('./notifications');
 const provider = require('./whatsapp-provider');
 const { isCourtesyOnly, isMarketingOptOut, isTerminalConversationReply } = require('./inbound-message-policy');
@@ -54,7 +54,8 @@ async function processInboundText({ org, whatsappConfig, parsed, io, markAsRead,
     if (db.updateLastInbound) await db.updateLastInbound(conversation.id);
     if (markAsRead) await markAsRead().catch(() => {});
 
-    let updatedConv = await db.getConversationById(conversation.id);
+    const updatedConv = await getInboundConversation(conversation.id, org.id, db);
+    if (!updatedConv) return execution.record('skipped', { reason: 'CONVERSATION_NOT_FOUND' });
     await execution.record('mode_checked', { mode: updatedConv.agent_mode, state: updatedConv.pipeline_state });
     io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: savedMsg, conversation: updatedConv });
     if (optedOut) return execution.record('skipped', { reason: 'OPTED_OUT' });

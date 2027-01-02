@@ -26,7 +26,7 @@ const mediaCache                = require('../services/media-cache');
 const { handleAgentCommand, hasActiveCampaign } = require('../services/agent-commands');
 const pipelineOutbound          = require('../services/pipeline-outbound');
 const { notifyAdmin, markAdminWindowOpen } = require('../services/admin-notify');
-const { resumeDivaOnInbound, resumeDivaAfterTerminalReply, keepHumanAfterReply } = require('../services/conversation-mode');
+const { getInboundConversation, resumeDivaOnInbound, resumeDivaAfterTerminalReply, keepHumanAfterReply } = require('../services/conversation-mode');
 const { isDeliveredOrder, buildPaymentProofReply } = require('../services/payment-proof-reply');
 const campaignGuard = require('../services/broadcast-campaign-guard');
 const { isTerminalConversationReply } = require('../services/inbound-message-policy');
@@ -279,7 +279,8 @@ async function handleOfficialWebhook(req, res, provider = 'kapso', service = kap
     await service.markAsRead(parsed.messageId, whatsappConfig);
 
     // 3. Emitir al CRM en tiempo real (el mensaje siempre aparece inmediatamente)
-    const updatedConv = await db.getConversationById(conversation.id);
+    const updatedConv = await getInboundConversation(conversation.id, org.id, db);
+    if (!updatedConv) return execution.record('skipped', { reason: 'CONVERSATION_NOT_FOUND' });
     io?.to(`org_${org.id}`).emit(`new_message_${org.id}`, { message: savedMsg, conversation: updatedConv });
     await execution.record('mode_checked', { mode: updatedConv.agent_mode, state: updatedConv.pipeline_state });
     if (optedOut) return execution.record('skipped', { reason: 'OPTED_OUT' });

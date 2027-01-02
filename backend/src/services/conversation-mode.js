@@ -33,6 +33,15 @@ async function shouldResumeDivaOnInbound(conversation, database, now = Date.now(
   return mostRecentActivityMinutes >= threshold;
 }
 
+async function getInboundConversation(conversationId, orgId, database) {
+  const conversation = await database.getConversationById(conversationId, orgId);
+  if (conversation?.agent_mode !== 'ai' || !conversation.campaign_manual_hold) return conversation;
+
+  // An explicit human takeover can happen between the read and this guarded update.
+  await database.clearStaleCampaignHold(conversationId, orgId);
+  return database.getConversationById(conversationId, orgId);
+}
+
 async function resumeDivaOnInbound(conversation, database, now = Date.now()) {
   if (!await shouldResumeDivaOnInbound(conversation, database, now)) return false;
   if (await database.setAgentMode(conversation.id, 'ai') === false) return false;
@@ -101,6 +110,7 @@ module.exports = {
   COORDINATION_IDLE_MINUTES,
   minutesSince,
   shouldResumeDivaOnInbound,
+  getInboundConversation,
   resumeDivaOnInbound,
   resumeDivaAfterTerminalReply,
   activateDivaForAutomatedMessage,
