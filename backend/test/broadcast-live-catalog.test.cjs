@@ -43,3 +43,19 @@ test('la ficha vigente de 700 g se ofrece como queso de cabra solo mientras teng
   assert.equal(mismatch(message, available), null);
   assert.match(mismatch(message, forAudience([{ ...product, stock: 0 }], 'natural')), /queso/);
 });
+
+test('queso fresco de cabra coincide como fresco y como cabra en campañas y pedidos', () => {
+  const goatCheese = { id: 3, title: 'Queso fresco de cabra · pieza de 700 g', stock: 14, price: 10000 };
+  const catalog = forAudience([goatCheese], 'natural');
+  assert.equal(mismatch('Tenemos queso de cabra para hoy.', catalog), null);
+  assert.equal(mismatch('Tenemos queso fresco de 700 g.', catalog), null);
+  assert.match(mismatch('Tenemos queso fresco de vaca.', catalog), /queso/);
+  const { selectCategory } = require('../src/services/order-category-selection');
+  const request = selectCategory('Quiero queso de cabra', { items: [] }, catalog);
+  assert.match(request.response, /Queso fresco de cabra.+Cuántas/);
+  const selection = selectCategory('Dos piezas', request.draft, catalog);
+  assert.equal(selection.draft.items[0].product_name, goatCheese.title);
+  assert.equal(selection.draft.items[0].quantity, 2);
+  const exact = selectCategory('Quiero 2 quesos de cabra', { items: [] }, catalog);
+  assert.equal(exact.draft.items[0].product_name, goatCheese.title);
+});
