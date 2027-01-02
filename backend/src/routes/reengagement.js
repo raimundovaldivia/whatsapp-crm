@@ -3024,12 +3024,28 @@ async function sendBulk(req, res) {
         continue;
       }
       const isTemplate = !!item.templateName && !direct;
+      const messageToCheck = String(isTemplate ? item.previewText || '' : item.message || '').trim();
+      const offerRules = require('../services/campaign-offers');
+      const offerList = offerRules.offerListFrom(item);
+      let currentCatalog;
+      if (messageToCheck || offerList.length) {
+        const liveCatalog = require('../services/broadcast-live-catalog');
+        const audienceContact = campaign?.test_mode && item.originalPhone
+          ? await db.getContact(req.orgId, item.originalPhone) : contact;
+        currentCatalog = liveCatalog.forAudience(await db.getProducts(req.orgId, true),
+          audienceContact?.client_type === 'empresa' ? 'empresa' : 'natural');
+        const issue = liveCatalog.mismatch(messageToCheck, currentCatalog, offerList);
+        if (issue) {
+          await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: issue });
+          results.push({ phone: item.phone, success: false, skipped: true, error: issue });
+          continue;
+        }
+      }
       if (direct) {
         if (!String(item.message || '').trim()) throw new Error('El mensaje directo está vacío');
         // A queued offer can expire after approval while earlier recipients are sent.
         // Check again even when its draft was already persisted at campaign start.
-        const offerRules = require('../services/campaign-offers');
-        if (offerRules.offerListFrom(item).some(offer => offerRules.isExpiredOffer(offer))) {
+        if (offerList.some(offer => offerRules.isExpiredOffer(offer))) {
           const reason = 'La oferta venció antes del envío; mensaje omitido';
           await recordBroadcastRecipient(req.orgId, campaignId, item, { status: 'skipped', errorMessage: reason });
           results.push({ phone: item.phone, success: false, skipped: true, error: reason });
@@ -3040,15 +3056,10 @@ async function sendBulk(req, res) {
         if (item.campaignOfferIds?.length) {
           // Borradores creados al iniciar la campaña; cada uno pasa a 'sent' solo si WhatsApp acepta.
           offerDrafts = item.campaignOfferIds.map(id => ({ id }));
-        } else if (require('../services/campaign-offers').offerListFrom(item).length) {
-          const offerList = require('../services/campaign-offers').offerListFrom(item);
-          const products = await db.getProducts(req.orgId, true);
-          const contact = await db.getContact(req.orgId, campaign.test_mode && item.originalPhone ? item.originalPhone : item.phone);
-          const catalog = offerRules.offerCatalogForAudience(products.map(p => ({ product_id: String(p.id), title: p.title, available: !p.deprecated_at, stock: p.stock, price: p.price, unit_cost: p.unit_cost, min_margin_pct: p.min_margin_pct, is_business: p.is_business })),
-            contact?.client_type === 'empresa' ? 'empresa' : 'natural');
+        } else if (offerList.length) {
           const reasons = offerRules.hasOfferConflicts(offerList) ? ['Hay ofertas con alcances superpuestos.'] : [];
           for (const entry of offerList) {
-            const check = require('../services/campaign-offers').validateOfferDraft(entry, { catalog });
+            const check = offerRules.validateOfferDraft(entry, { catalog: currentCatalog });
             if (!check.ok) reasons.push(...check.missing.map(f => `falta ${f}`), ...check.errors);
           }
           if (reasons.length) {

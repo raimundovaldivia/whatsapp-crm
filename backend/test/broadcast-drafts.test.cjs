@@ -141,7 +141,12 @@ function setup(serviceOverrides = {}) {
     normalizePhone: phone => String(phone).replace(/\D/g, ''),
     getSetting: async org => { assert.equal(org, 7); return 'Aceitunas verdes 500 g $3.700'; },
     getOrgById: async org => { assert.equal(org, 7); return { name: 'Negocio de prueba' }; },
-    getProducts: async () => [],
+    getProducts: async () => [
+      { id: 10, title: 'Huevos XL cafés · Bandeja de 30', price: 12990, stock: 20 },
+      { id: 11, title: 'Aceitunas verdes · 500 g', price: 3700, stock: 12 },
+      { id: 12, title: 'Queso fresco · 700 g', price: 10000, stock: 5 },
+      { id: 13, title: 'Queso de cabra fresco', price: 7000, stock: 0 },
+    ],
     getContact: async (org, phone) => { assert.equal(org, 7); return phone === '56999999999' ? null : { name: 'Ana', client_type: phone === '56922222222' ? 'empresa' : 'natural', opt_out: phone === '56933333333' }; },
     getPool: () => ({ query: async (sql, params) => {
       assert.match(sql, /organization_id = \$1/);
@@ -238,7 +243,7 @@ test('invalid AI responses omit only their recipients and leave valid drafts rea
 
 test('campaign offers are validated before drafting and attached to each eligible chat', async () => {
   const { drafts, database } = setup();
-  database.getProducts = async () => [{ id: 14, title: 'Caja Jumbo 100', unit_cost: 18000, min_margin_pct: 10 }];
+  database.getProducts = async () => [{ id: 14, title: 'Caja Jumbo 100', price: 30000, unit_cost: 18000, min_margin_pct: 10 }];
   const offer = { product_id: '14', offer_price: 27500, expires_at: '2099-12-08T15:00', scope: { cap_units: 2 } };
   const body = { instruction: 'Presenta las ofertas configuradas.', phones: ['56911111111', '56911111112'], campaignOffers: [offer] };
   let calls = 0;
@@ -265,11 +270,28 @@ test('campaign offers are validated before drafting and attached to each eligibl
   });
 });
 
+test('la campaña usa existencias vigentes aunque la instrucción mencione queso de cabra retirado', async () => {
+  const { drafts } = setup();
+  const ai = { messages: { create: async request => {
+    const payload = JSON.parse(request.messages[0].content);
+    assert.match(request.system, /única fuente de disponibilidad actual/);
+    assert.ok(payload.catalogoProductos.some(product => product.title.includes('Queso fresco')));
+    assert.ok(!payload.catalogoProductos.some(product => product.title.includes('de cabra')));
+    return { content: [{ type: 'tool_use', name: 'customer_draft', input: {
+      decision: 'draft', reason: 'Año Nuevo', message: 'Tenemos huevitos de campo, aceitunas y queso de cabra.',
+    } }] };
+  } } };
+  const result = await drafts.generateDrafts(7, { phones: ['56911111111'],
+    instruction: 'Ofrece huevos, aceitunas y queso de cabra.' }, ai);
+  assert.equal(result.drafts[0].decision, 'skip');
+  assert.equal(result.drafts[0].reasonCode, 'catalog_unavailable');
+});
+
 test('mixed campaigns attach only the offers for each customer type', async () => {
   const { drafts, database } = setup();
   database.getProducts = async () => [
-    { id: 14, title: 'Caja familiar', unit_cost: 1000, min_margin_pct: 10 },
-    { id: 15, title: 'Caja empresa', is_business: true, unit_cost: 1000, min_margin_pct: 10 },
+    { id: 14, title: 'Caja familiar', price: 3000, unit_cost: 1000, min_margin_pct: 10 },
+    { id: 15, title: 'Caja empresa', price: 3000, is_business: true, unit_cost: 1000, min_margin_pct: 10 },
   ];
   const phones = ['56911111111', '56922222222'];
   const campaignOffers = ['14', '15'].map(product_id => ({

@@ -1,4 +1,5 @@
 const pricing = require('./order-pricing');
+const { selections } = require('./live-product-catalog');
 const { parseConfirmedSummary } = require('./order-quote');
 const { isMarketingOptOut, isPurchaseDecline } = require('./inbound-message-policy');
 
@@ -141,8 +142,7 @@ function matchesReview(previous, current, priced, history = []) {
 }
 
 function cheeseAvailability(products, { cheese = true, goat, olives }) {
-  const catalog = pricing.flattenCatalog(products.filter(p => p && p.active !== false
-    && p.available !== false && p.stock !== 0 && p.inventoryQuantity !== 0));
+  const catalog = selections(products);
   const available = (pattern, unavailable) => {
     const names = [...new Set(catalog.filter(item => item.available && pattern.test(key(item.title)))
       .map(item => item.product_title))];
@@ -150,7 +150,9 @@ function cheeseAvailability(products, { cheese = true, goat, olives }) {
   };
   return [
     cheese && available(goat ? /\bquesos?\b.*\bcabra\b/u : /\bquesos?\b/u,
-      goat ? 'Por ahora no tenemos queso de cabra disponible.' : 'Por ahora no tenemos quesos disponibles.'),
+      goat ? ['Por ahora no tenemos queso de cabra disponible.',
+        available(/\bquesos?\b(?!.*\bcabra\b)/u, '')].filter(Boolean).join(' ')
+        : 'Por ahora no tenemos quesos disponibles.'),
     olives && available(/\baceitunas?\b/u, 'Por ahora no tenemos aceitunas disponibles.'),
   ].filter(Boolean).join(' ');
 }

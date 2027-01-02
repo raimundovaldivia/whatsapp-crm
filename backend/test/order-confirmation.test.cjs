@@ -9,6 +9,53 @@ const draft = () => ({
   items: [{ product_name: 'Huevos XL cafés · Bandeja de 30', quantity: 1 }],
 });
 
+const categoryCatalog = [
+  { id: 71, title: 'Huevos M cafés · Bandeja de 30', price: 8990, stock: 20 },
+  { id: 72, title: 'Huevos XL cafés · Bandeja de 30', price: 12990, stock: 20 },
+  { id: 73, title: 'Huevos XL mixtos · Bandeja de 30', price: 11990, stock: 20 },
+  { id: 74, title: 'Huevos M cafés · Caja de 180', price: 29990, stock: 3 },
+  { id: 75, title: 'Queso fresco · pieza de 700 g', price: 10000, stock: 10 },
+  { id: 76, title: 'Queso de cabra fresco pasteurizado · pieza de 900 g', price: 7000, stock: 0, active: false },
+  { id: 77, title: 'Aceitunas negras · 500 g', price: 4500, stock: 10 },
+];
+const basketWithOlives = [{ product_name: categoryCatalog[6].title, quantity: 2 }];
+
+for (const scenario of [
+  { name: 'Marcela responde al saludo de campaña', turns: ['Si necesitamos huevos'], replies: [/formato.+bandeja.+caja/i], extractLegacy: true },
+  { name: 'huevos en varios turnos', turns: ['Huevos', 'Bandeja', 'M', '2'], replies: [/formato/i, /calibre.+M.+XL/i, /M cafés.+Cuántas/i, /17\.980/], selected: [[categoryCatalog[0].title, 2]] },
+  { name: 'huevos con formato y cantidad ya indicados', turns: ['Quiero 2 bandejas de huevos', 'XL', 'Mixtas'], replies: [/calibre/i, /color.+cafés.+mixtos/i, /23\.980/], selected: [[categoryCatalog[2].title, 2]] },
+  { name: 'huevos con color sin calibre', turns: ['Necesito huevos cafés', 'Caja', '1'], replies: [/formato/i, /Caja de 180.+Cuántas/i, /29\.990/], selected: [[categoryCatalog[3].title, 1]] },
+  { name: 'huevos de una sola variante', products: [categoryCatalog[0]], turns: ['Necesito huevitos', 'Una'], replies: [/M cafés.+Cuántas/i, /8\.990/], selected: [[categoryCatalog[0].title, 1]] },
+  { name: 'queso fresco actual', turns: ['Quiero queso', 'Dos piezas'], replies: [/Queso fresco.+Cuántas/i, /20\.000/], selected: [[categoryCatalog[4].title, 2]] },
+  { name: 'pedido conjunto con aceitunas', basket: basketWithOlives, turns: ['Agrega queso', 'Una pieza'], replies: [/Queso fresco.+Cuántas/i, /19\.000/], selected: [[categoryCatalog[6].title, 2], [categoryCatalog[4].title, 1]] },
+  { name: 'queso de cabra retirado sin sustituir automáticamente', basket: basketWithOlives, turns: ['Quiero queso de cabra'], replies: [/queso de cabra (?:no está disponible|disponible).+Queso fresco/i], selected: [[categoryCatalog[6].title, 2]] },
+  { name: 'dos quesos activos piden solo variedad', products: [...categoryCatalog, { id: 78, title: 'Queso mantecoso · pieza de 500 g', price: 8000, stock: 3 }], turns: ['Quiero 2 quesos', 'Mantecoso'], replies: [/tipo.+fresco.+mantecoso/i, /16\.000/], selected: [['Queso mantecoso · pieza de 500 g', 2]] },
+  { name: 'consulta de pago intercalada conserva selección y pedido', basket: basketWithOlives, turns: ['Agrega queso', '¿Puedo pagar por transferencia?', '1'], replies: [/Queso fresco.+Cuántas/i, /transferencia/i, /19\.000/], selected: [[categoryCatalog[6].title, 2], [categoryCatalog[4].title, 1]] },
+  { name: 'confirmación genérica con queso aún por definir', basket: basketWithOlives, turns: ['Agrega queso', 'Sí, confirmo'], replies: [/Queso fresco.+Cuántas/i, /producto que falta/i], selected: [[categoryCatalog[6].title, 2]] },
+]) {
+  test('catálogo en el chat: ' + scenario.name, async () => {
+    const sentCampaign = { direction: 'outbound', content: '¡Feliz Año Nuevo! ¿Reservas huevitos de campo, aceitunas o queso de cabra?' };
+    const history = [sentCampaign];
+    const options = { state: scenario.basket ? 'collecting_order' : 'interested', trackState: true, history,
+      products: scenario.products || categoryCatalog,
+      draft: { ...draft(), items: scenario.basket || [] },
+      ...(scenario.extractLegacy && { extract: previous => ({ ...previous, items: [{ name: 'Huevos de campo', quantity: 1 }] }) }) };
+    const { pipeline, calls, currentDraft } = fixture(options);
+    for (const [index, message] of scenario.turns.entries()) {
+      history.push({ direction: 'inbound', content: message });
+      const result = await pipeline.processMessage(7, 91, message, null, { now: '2027-01-02T12:30:00Z' });
+      assert.match(result.response, scenario.replies[index]);
+      assert.doesNotMatch(result.response, /pedido confirmado/i);
+      history.push({ direction: 'outbound', content: result.response });
+    }
+    assert.equal(calls.orders.length, 0);
+    assert.equal(calls.claims, 0);
+    const saved = currentDraft();
+    assert.equal(saved.address, options.draft.address);
+    if (scenario.selected) assert.deepEqual(saved.items.map(item => [item.product_name, item.quantity]), scenario.selected);
+  });
+}
+
 for (const channel of ['instagram', 'facebook', 'whatsapp']) {
   test(`${channel}: confirmar y reiterar indicaciones revisadas crea una sola orden sin derivar`, async () => {
     const history = [];
@@ -482,7 +529,7 @@ function fixture(options = {}) {
       : { context: async () => ({ enabled: false, eligible: false }), forStore: value => value, prompt: () => '', applyQuote: value => value },
     './scheduled-orders': { isFutureOrderIntent: () => false, isSoftFutureIntent: () => false, extractScheduledOrderData: async () => ({}), formatDateEs: value => value },
   });
-  return { pipeline, calls };
+  return { pipeline, calls, currentDraft: () => current };
 }
 
 test('SALIR registra la baja y borra el borrador antes del turno de IA', async () => {
