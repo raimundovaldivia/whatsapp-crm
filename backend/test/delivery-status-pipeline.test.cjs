@@ -1054,3 +1054,57 @@ for (const message of [
   assert.ok(poolQueries.every(({ sql }) => !/^\s*(?:INSERT|UPDATE|DELETE)\b/iu.test(sql)));
   assert.deepEqual(stateUpdates, []);
 });
+
+
+const sprintCases = [
+  { name: 'cantidad y color en mensajes seguidos', input: 'Mejor dos bandejas\nCafé por favor', quantity: 2, product: 'xl-c' },
+  { name: 'color, luego cantidad y consulta', input: 'Café por favor\nMejor dos bandejas\n¿Qué tipo de queso de cabra tienen?', quantity: 2, product: 'xl-c', reply: /queso fresco/iu },
+  { name: 'consulta intercalada entre cantidad y color', input: 'Mejor dos bandejas\n¿Qué queso de cabra tienen?\nCafé por favor', quantity: 2, product: 'xl-c', reply: /queso fresco/iu },
+  { name: 'pregunta entre dos mensajes separados con borrador persistido', inputs: ['Café por favor', '¿Cuánto cuestan las aceitunas moradas?', 'Mejor dos bandejas'], quantity: 2, product: 'xl-c', reply: /aceitunas moradas.*5\.000/iu, replyAt: 1 },
+  { name: 'la última corrección de cantidad prevalece', input: 'Mejor tres bandejas\nNo, mejor dos bandejas\nCafé por favor', quantity: 2, product: 'xl-c' },
+  { name: 'reducir a solo una bandeja', input: 'Solo una bandeja', quantity: 1, product: 'xl-c', initial: { ...anaTray, _egg_color_pending: null, items: [{ product_name: anaCatalog[0].title, product_id: 'xl-c', quantity: 2 }] } },
+  { name: 'cantidad con consultas de precio y color pendiente', input: 'Mejor dos bandejas\n¿Cuánto cuesta el queso de cabra?', quantity: 2, reply: /\$8\.000[\s\S]*2 bandejas/iu },
+];
+
+for (const scenario of sprintCases) test('Lote de diez / ' + scenario.name, async () => {
+  let draft = scenario.initial || anaTray;
+  const history = [];
+  let response;
+  for (const [index, message] of (scenario.inputs || [scenario.input]).entries()) {
+    const stateUpdates = [];
+    history.push(...message.split('\n').map(content => ({ direction: 'inbound', content })));
+    const pipeline = buildPipeline(null, 'draft', {
+      activeOrder: false, pipelineState: 'collecting_order', orderDraft: draft,
+      products: anaCatalog, stateUpdates, history,
+      updatedOrder: () => assert.fail('No debe modificar un pedido registrado'),
+    });
+    const result = await pipeline.processMessage(1, 71, message, null, { now: new Date('2027-01-02T12:29:00Z') });
+    assert.equal(result.orderCreated, undefined);
+    assert.equal(result.newState, 'collecting_order');
+    if (index === (scenario.replyAt ?? 0)) response = result.response;
+    draft = stateUpdates.at(-1)?.draft || draft;
+    history.push({ direction: 'outbound', content: result.response });
+  }
+  assert.equal(draft.items.length, 1);
+  assert.equal(draft.items[0].quantity, scenario.quantity);
+  if (scenario.product) assert.equal(draft.items[0].product_id, scenario.product);
+  if (scenario.reply) assert.match(response, scenario.reply);
+});
+
+for (const [name, input, expected, mustOmit, route] of [
+  ['atraso en dos mensajes, después de una fórmula de cortesía', 'No hay problema con el color.\nSigo esperando el reparto, todavía no llegan.', /#DR-88.*ruta iniciada.*Repartos/iu, /todo en orden/iu, { status: 'in_progress' }],
+  ['atraso sobre otro número escrito como «pedido 999»', 'Todavía no llega el pedido 999, ¿qué pasó?', /no pude verificar.*Repartos/iu, /#DR-88/u, { status: 'in_progress' }],
+  ['ruta iniciada con parada reprogramada', 'Hola\n¿Hay algún atraso con mi pedido? No ha pasado nadie todavía.', /#DR-88.*reprogramad.*Repartos/iu, /figura en una ruta iniciada/iu, { status: 'in_progress', stop_statuses: { bot_88: 'postponed' } }],
+]) test('Lote de diez / ' + name, async () => {
+  const stateUpdates = [], poolQueries = [];
+  const pipeline = buildPipeline('2027-01-02', 'en_camino', {
+    activeRoute: route, deliveryEnabled: true, stateUpdates, poolQueries,
+  });
+  const result = await pipeline.processMessage(1, 71, input, null, { now: new Date('2027-01-02T23:16:00Z') });
+  assert.match(result.response, expected);
+  assert.doesNotMatch(result.response, mustOmit);
+  assert.equal(result.switchToHuman, true);
+  assert.equal(result.orderCreated, undefined);
+  assert.deepEqual(stateUpdates, []);
+  assert.ok(poolQueries.every(({ sql }) => !/^\s*(?:INSERT|UPDATE|DELETE)\b/iu.test(sql)));
+});
