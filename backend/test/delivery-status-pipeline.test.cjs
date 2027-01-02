@@ -20,7 +20,9 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
         ? [{ slug: options.storeSlug }]
         : String(sql).includes("COALESCE(r.started_at") && options.todayRoute
           ? [options.todayRoute]
-          : [],
+          : String(sql).includes("r.status IN ('sent','in_progress')") && options.activeRoute
+            ? [options.activeRoute]
+            : [],
       rowCount: 0,
     };
   };
@@ -67,6 +69,7 @@ function buildPipeline(deliveryDate, status = 'draft', options = {}) {
       shipping_address: { address: 'Gobernador Demetrio Reygada 4005', city: 'Coquimbo' },
       ...(options.activeOrder || {}),
     }),
+    getRecentDeliveredOrder: async () => options.recentDeliveredOrder || null,
     updateOrder: async (id, values, orgId) => { options.updatedOrder?.({ id, values, orgId }); return { id, ...values }; },
     updatePipelineState: async (_id, state, draft) => stateUpdates.push({ state, draft }),
     beginSalesClosing: options.beginSalesClosing
@@ -927,3 +930,89 @@ test('registra la encuesta y responde una cotización en el mismo turno con el t
   assert.match(result.response, /comentario sobre el precio[\s\S]*bandeja XL de prueba cuesta \$10\.392/iu);
   assert.equal(result.skipped, false);
 });
+
+
+const anaTray = {
+  items: [{ product_name: 'Huevos XL · Bandeja de 30', quantity: 1 }],
+  _egg_color_pending: 'XL-30',
+  city: 'Coquimbo',
+  delivery_date: '2027-01-02',
+};
+const anaCatalog = [
+  { id: 'xl-c', sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30', priceMin: 9900, inventoryQuantity: 5 },
+  { id: 'xl-m', sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', priceMin: 9900, inventoryQuantity: 5 },
+  { id: 'goat', title: 'Queso fresco de cabra pasteurizado', priceMin: 8000, inventoryQuantity: 5 },
+  { id: 'olives', title: 'Aceitunas moradas 500 g', priceMin: 5000, inventoryQuantity: 5 },
+];
+
+test('Ana María: responde por el queso y retoma el color de la misma bandeja; verifica el atraso del pedido anterior', async () => {
+  const options = { orderDraft: anaTray, pipelineState: 'collecting_order',
+    products: anaCatalog, stateUpdates: [], activeOrder: false };
+  const sales = buildPipeline(null, 'draft', options);
+  const reply = await sales.processMessage(1, 71, 'Disculpe que tipo de queso de cabra tiene?',
+    null, { now: new Date('2027-01-02T12:28:00Z') });
+  assert.match(reply.response, /Queso fresco de cabra pasteurizado.*la bandeja de 30 huevos XL.*prefieres/iu);
+  assert.equal(reply.newState, 'collecting_order');
+  assert.equal(reply.orderCreated, undefined);
+  assert.deepEqual(options.stateUpdates, []);
+  const delivery = buildPipeline('2026-12-23', 'en_camino', {
+    activeOrder: { id: 1274, delivery_note: 'Preferencia: a las 19:30' },
+    activeRoute: { status: 'in_progress', stop_statuses: {} }, deliveryEnabled: true,
+    history: [{ direction: 'outbound', content: 'Anoté tu preferencia para la entrega a las 19:30.' }],
+    stateUpdates: options.stateUpdates,
+  });
+  const delay = await delivery.processMessage(1, 71, 'Disculpa, hubo algun problema?\nPorque aun no llegan',
+    null, { now: new Date('2026-12-23T23:16:00Z') });
+  assert.match(delay.response, /#DR-1274.*ruta iniciada.*Repartos/iu);
+  assert.doesNotMatch(delay.response, /19:30|todo en orden/iu);
+  assert.equal(delay.switchToHuman, true);
+  assert.deepEqual(options.stateUpdates, []);
+
+  const resumed = await sales.processMessage(1, 71, 'Café por favor', null,
+    { now: new Date('2027-01-02T12:29:00Z') });
+  assert.equal(resumed.orderCreated, undefined);
+  const draft = options.stateUpdates.at(-1)?.draft;
+  assert.equal(draft?.items?.length, 1);
+  assert.equal(String(draft.items[0].product_id), 'xl-c');
+  assert.equal(draft.items[0].quantity, 1);
+});
+
+const anaVariants = [
+  ['queso sin stock', '¿Tienen queso de cabra?', { products: anaCatalog.map(p => p.id === 'goat' ? { ...p, inventoryQuantity: 0 } : p) },
+    /no tenemos disponible: queso de cabra.*la bandeja de 30/iu],
+  ['precio de aceitunas', '¿Cuánto cuestan las aceitunas moradas?', {}, /Aceitunas moradas 500 g: \$5\.000.*la bandeja de 30/iu],
+  ['dos consultas juntas', '¿Tienen aceitunas y queso de cabra?', {}, /Queso fresco de cabra.*Aceitunas moradas.*la bandeja de 30/iu],
+  ['dos bandejas en lugar de una', '¿Hay queso de cabra?', { orderDraft: { ...anaTray, items: [{ ...anaTray.items[0], quantity: 2 }] } },
+    /queso fresco.*las 2 bandejas de 30/iu],
+  ['pedido en revisión', '¿Qué tipo de queso venden?', { orderDraft: { ...anaTray, _egg_color_pending: null, _reviewed_order: 'reviewed' } },
+    /queso fresco[\s\S]*confirmo el pedido/iu],
+  ['ruta asignada sin iniciar', 'Sigo esperando el pedido', { activeOrder: { id: 88 }, activeRoute: { status: 'sent' }, status: 'asignado_ruta' },
+    /#DR-88.*sin iniciar.*Repartos/u],
+  ['en camino sin ruta verificable', 'Todavía no ha llegado', { activeOrder: { id: 88 }, status: 'en_camino' },
+    /#DR-88.*figura en camino.*no encuentro una ruta activa/iu],
+  ['parada fallida en ruta iniciada', 'Mi pedido se atrasó, aún no llega', { activeOrder: { id: 88 },
+    activeRoute: { status: 'in_progress', stop_statuses: { bot_88: 'not_delivered' } }, status: 'en_camino' },
+    /#DR-88.*intento de entrega que no se completó/iu],
+  ['entregado en Resel pero la clienta no lo recibió', 'No me ha llegado el pedido #DR-90',
+    { recentDeliveredOrder: { id: 90, status: 'entregado' } },
+    /#DR-90.*figura como entregado.*Repartos/iu],
+  ['referencia no verificable con otro pedido activo', 'Aún no llega el #DR-999', { activeOrder: { id: 88 }, status: 'en_camino' },
+    /no pude verificar.*Repartos/iu],
+];
+for (const [name, message, override, expected] of anaVariants) {
+  test('Ana María / ' + name, async () => {
+    const stateUpdates = [];
+    const delivery = Boolean(override.activeOrder || override.recentDeliveredOrder);
+    const result = await buildPipeline('2027-01-02', override.status, {
+      products: anaCatalog, orderDraft: anaTray, pipelineState: 'collecting_order',
+      activeOrder: false, stateUpdates, deliveryEnabled: delivery,
+      updatedOrder: () => assert.fail('La consulta no modifica un pedido'),
+      ...override,
+    }).processMessage(1, 71, message, null, { now: new Date('2027-01-02T23:16:00Z') });
+    assert.match(result.response, expected);
+    assert.equal(result.newState, 'collecting_order');
+    assert.equal(Boolean(result.switchToHuman), delivery);
+    assert.equal(result.orderCreated, undefined);
+    assert.deepEqual(stateUpdates, []);
+  });
+}
