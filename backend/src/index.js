@@ -190,7 +190,7 @@ app.use((err, _req, res, _next) => {
 const PORT = process.env.PORT || 3001;
 let eggRepurchaseTimer;
 
-const { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensurePaymentAccountRefunds, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails } = require('./db/setup');
+const { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureMessageVisibilityColumns, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensurePaymentAccountRefunds, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails } = require('./db/setup');
 
 require('./services/database-startup').prepareDatabase(setupDatabase, process.env, () =>
   ensureDispatchAddressColumns(require('./db/database').getPool())
@@ -224,6 +224,7 @@ require('./services/database-startup').prepareDatabase(setupDatabase, process.en
   if (process.env.SKIP_DATABASE_SETUP === '1') await ensureBillingProfilesSchema(pool);
   await ensureMessageReactionsColumn(pool);
   await ensureMessageReplyQuoteColumn(pool);
+  await ensureMessageVisibilityColumns(pool);
   // Producción omite el bootstrap general, pero necesita migrar el catálogo vigente.
   if (process.env.SKIP_DATABASE_SETUP === '1') {
     await pool.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'db', 'egg-boxes-120.sql'), 'utf8'));

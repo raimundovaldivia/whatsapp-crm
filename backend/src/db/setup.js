@@ -5,6 +5,17 @@ const addMessageReactionsColumn = "ALTER TABLE messages ADD COLUMN IF NOT EXISTS
 
 const addMessageReplyQuoteColumn = 'ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_quote JSONB';
 
+const addMessageVisibilityColumns = `ALTER TABLE messages
+  ADD COLUMN IF NOT EXISTS hidden_from_chat_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS hidden_from_chat_by INTEGER`;
+
+async function ensureMessageVisibilityColumns(client) {
+  const result = await client.query(`SELECT 1 FROM pg_attribute
+    WHERE attrelid = 'messages'::regclass
+      AND attname IN ('hidden_from_chat_at', 'hidden_from_chat_by') AND NOT attisdropped`);
+  if (result.rowCount !== 2) await client.query(addMessageVisibilityColumns);
+}
+
 async function ensureMessageReplyQuoteColumn(client) {
   const result = await client.query(`SELECT 1 FROM pg_attribute
     WHERE attrelid = 'messages'::regclass AND attname = 'reply_quote' AND NOT attisdropped`);
@@ -459,8 +470,7 @@ async function setupDatabase() {
       -- Migración: media_id para mensajes con imagen o audio
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS media_id TEXT;
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS delivery_error JSONB;
-      ALTER TABLE messages ADD COLUMN IF NOT EXISTS hidden_from_chat_at TIMESTAMPTZ;
-      ALTER TABLE messages ADD COLUMN IF NOT EXISTS hidden_from_chat_by INTEGER;
+      ${addMessageVisibilityColumns};
       ${addMessageReactionsColumn};
       ${addMessageReplyQuoteColumn};
       ALTER TABLE messages ADD COLUMN IF NOT EXISTS ai_provider TEXT;
@@ -2253,4 +2263,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensurePaymentAccountRefunds, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };
+module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureMessageVisibilityColumns, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensurePaymentAccountRefunds, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };
