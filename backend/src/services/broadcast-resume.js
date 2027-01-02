@@ -16,7 +16,7 @@ async function reserveCampaignPhones(client, orgId, campaignId, phones) {
 
 // Resume the durable queue; never rebuild recipients from today's audience filters.
 // Lock the same campaign row as the worker so simultaneous clicks cannot reset work.
-async function resumeCampaign({ pool, orgId, campaignId, excludeOrdersThisWeek = true, resolveSender }) {
+async function resumeCampaign({ pool, orgId, campaignId, excludeOrdersThisWeek = true, leaveUncertain = false, resolveSender }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -66,7 +66,7 @@ async function resumeCampaign({ pool, orgId, campaignId, excludeOrdersThisWeek =
       COUNT(*) FILTER (WHERE state = 'pending' AND COALESCE(item->>'templateName', '') = '')::int AS missing_template
       FROM broadcast_jobs WHERE campaign_id = $1 AND organization_id = $2`, [campaignId, orgId])).rows[0];
     if (counts.processing) throw conflict('Espera a que termine el mensaje que estaba en envío');
-    if (counts.unknown) throw conflict('Hay envíos por confirmar. Revisa su estado antes de reanudar para evitar duplicados.');
+    if (counts.unknown && !leaveUncertain) throw conflict('Hay envíos por confirmar. Revisa su estado antes de reanudar para evitar duplicados.');
     if (!counts.pending) throw conflict('No quedan destinatarios pendientes para reanudar');
     if (['kapso', 'meta'].includes(campaign.sending_provider) && counts.missing_template) {
       throw conflict('La cola antigua de Kapso no conserva la plantilla y sus variables. Prepara un nuevo envío con los pendientes.');
@@ -86,7 +86,7 @@ async function resumeCampaign({ pool, orgId, campaignId, excludeOrdersThisWeek =
     // Keep available_at and scheduled_for: resumption must respect existing waits.
     // Failed, accepted, skipped and uncertain jobs are never reset to pending.
     await client.query('COMMIT');
-    return { campaign: updated, pending: counts.pending };
+    return { campaign: updated, pending: counts.pending, heldForReview: counts.unknown };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw error;
