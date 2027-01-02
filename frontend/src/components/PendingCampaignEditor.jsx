@@ -22,6 +22,7 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
   const [replacement, setReplacement] = useState('');
   const [phonesToRemove, setPhonesToRemove] = useState('');
   const [error, setError] = useState('');
+  const [updatedMessage, setUpdatedMessage] = useState('');
   const url = `/reengagement/campaigns/${campaignId}/pending-messages`;
 
   useEffect(() => {
@@ -147,6 +148,19 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
     }
   }
 
+  async function refreshExpired() {
+    setSaving(true);
+    setError('');
+    try {
+      const { data } = await api.post(`${url}/refresh-expired`, { message: updatedMessage });
+      onSaved(0, data);
+    } catch (error) {
+      setError(error.response?.data?.error || 'No se pudieron actualizar los destinatarios.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function save() {
     if (busy || (!changed.length && !hasSettings) || invalid || unresolved || senderUnavailable) return;
     setSaving(true);
@@ -181,6 +195,16 @@ export default function PendingCampaignEditor({ campaignId, colors, onClose, onS
     <section aria-label="Editar campaña" style={{ padding: 10, display: 'grid', gap: 8,
       border: `1px solid ${colors.border}`, borderRadius: 8, backgroundColor: colors.bgPanel }}>
       <strong>Editar campaña</strong>
+      {campaign && canEditOffers && <details>
+        <summary>Actualizar mensaje y recuperar ofertas vencidas</summary>
+        <label>Mensaje para pendientes y omitidos por oferta vencida
+          <textarea value={updatedMessage} onChange={event => setUpdatedMessage(event.target.value)}
+            rows={4} maxLength={4096} disabled={busy} style={fieldStyle} />
+        </label>
+        <span>Este texto reemplaza los borradores elegibles y retira sus ofertas asociadas. Guardar deja la campaña detenida.</span>
+        <button type="button" disabled={busy || !updatedMessage.trim() || changed.length > 0 || hasSettings}
+          onClick={refreshExpired}>Guardar mensaje actualizado y recuperar vencidos</button>
+      </details>}
       {campaign && messages.length > 0 && <fieldset style={{ display: 'grid', gap: 8, border: 'none', padding: 0, margin: 0 }} disabled={busy}>
         <legend>Ajustes de la campaña</legend>
         <label>Nombre de la campaña
