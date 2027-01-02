@@ -156,8 +156,7 @@ function activeOrderRequest(message) {
 }
 
 function activeCatalogOptions(request, products) {
-  return pricing.flattenCatalog(products.filter(product => product && product.active !== false
-    && product.available !== false && Number(product.stock ?? product.inventoryQuantity ?? 1) !== 0))
+  return require('./live-product-catalog').selections(products)
     .filter(item => {
       const title = folded(item.title).replace(/\b(cafes|verdes|negras|sevillanas|[sz]ajadas|bandejas|cajas)\b/gu, word => word.slice(0, -1))
         .replace(/\b(morad|blanc|mixt)[ao]s?\b/gu, '$1o');
@@ -175,9 +174,13 @@ function unavailableCheeseReply(message, products, priceOptions) {
     : /\bvaca\b/u.test(input) ? '¿Tienen queso de vaca?' : '¿Tienen queso?');
   if (activeCatalogOptions(cheese, products).length) return null;
 
-  const name = cheese.qualifiers.length ? 'queso de ' + cheese.qualifiers[0] : 'queso';
-  const unavailable = 'Por ahora no tenemos ' + name + ' disponible.';
-  if (!/\baceitunas?\b/u.test(input)) return unavailable;
+  const asksOlives = /\baceitunas?\b/u.test(input);
+  const unavailable = cheese.qualifiers.includes('cabra')
+    ? checkout.cheeseAvailability(products, { goat: true })
+    : cheese.qualifiers.length
+      ? 'Por ahora no tenemos queso de ' + cheese.qualifiers[0] + ' disponible.'
+      : asksOlives ? 'Por ahora no tenemos queso disponible.' : 'Por ahora no tenemos quesos disponibles.';
+  if (!asksOlives) return unavailable;
   const olives = activeCatalogOptions(activeOrderRequest('¿Tienen aceitunas?'), products);
   if (!olives.length) return unavailable + ' Tampoco tenemos aceitunas disponibles por ahora.';
   const showPrice = /\b(?:precios?|valor|cuanto|cuesta|sale)\b/u.test(input);
@@ -1453,7 +1456,8 @@ Reglas estrictas:
       maxDiscountPct: promotionContext?.discountPct ? 100 : undefined,
     });
     if (reply) return {
-      response: reply + (activeOrder ? '\nTu pedido ' + crmOrderLabel(activeOrder.id) + ' sigue registrado.' : ''),
+      response: [reply, activeOrder ? 'Tu pedido ' + crmOrderLabel(activeOrder.id) + ' sigue registrado.'
+        : orderDraft?._reviewed_order && checkout.QUESTION_REVIEW_SUFFIX].filter(Boolean).join('\n\n'),
       agentType: 'sales',
       newState: currentState,
     };
@@ -2777,6 +2781,16 @@ REGLAS ABSOLUTAS:
   }
   if (autoConfirmReview) return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
 
+  if (!chargeOrder && (!activeOrder || orderDraft?.editing_order_id)
+      && !orderDraft?.campaign_combo && !orderDraft?.keyword_quantity && !orderDraft?.awaiting_free_gift) {
+    const categorySelection = require('./order-category-selection').selectCategory(userMessage,
+      pricing.normalizeDraft(orderDraft || {}), orderCtx.products);
+    if (categorySelection) {
+      return handleOrderCollection(orgId, conversationId, conversation, userMessage, history,
+        orderDraft, productosTexto, { ...orderCtx, categorySelection });
+    }
+  }
+
   // ── Agente de escalación - corre en paralelo con la clasificación ──
   const effectiveState = isTemplateReply ? 'interested' : currentState;
   const [escalationResult, intentResult] = await Promise.all([
@@ -3749,6 +3763,15 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     return { response: 'Por ahora atendemos consultas. Las ventas están pendientes de habilitación por la tienda; todavía no puedo crear ni confirmar pedidos.', agentType: 'orders', newState: 'collecting_order' };
   }
 
+  const categorySelection = orderCtx.categorySelection;
+  if (categorySelection?.response) {
+    const nextDraft = { ...orderDraft, ...categorySelection.draft };
+    delete nextDraft._reviewed_order;
+    if (!categorySelection.draft._catalog_category_pending) delete nextDraft._catalog_category_pending;
+    await db.updatePipelineState(conversationId, 'collecting_order', nextDraft);
+    return { response: categorySelection.response, agentType: 'orders', newState: 'collecting_order' };
+  }
+
   const handoffCheckout = async () => {
     await db.setAgentMode(conversationId, 'coordinating');
     return {
@@ -3760,7 +3783,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   if (orderInputPolicy.isRepeatedSummaryComplaint(userMessage)) return handoffCheckout();
   const asksPrice = orderDraft.items.length > 0 && orderInputPolicy.isCheckoutPriceQuestion(userMessage);
   const cheeseQuestion = orderDraft.items.length && orderInputPolicy.checkoutCheeseQuestion(userMessage);
-  const paymentOptions = orderDraft.items.length && orderInputPolicy.checkoutPaymentOptions(userMessage);
+  const paymentOptions = (orderDraft.items.length || orderDraft._catalog_category_pending)
+    && (orderInputPolicy.checkoutPaymentOptions(userMessage)
+      || (orderDraft._catalog_category_pending && orderInputPolicy.isCheckoutPaymentQuestion(userMessage)));
   const paymentAnswer = paymentOptions && (orderCtx.hasTransferInstructions
     ? 'Puedes pagar en efectivo al recibir o por transferencia.'
     : 'Puedes pagar en efectivo al recibir. La opción de transferencia está pendiente de verificar.');
@@ -3859,7 +3884,11 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const trayChoice = resolvingTray && eggOrderColor.resolveTrayGrade(products, resolvingTray,
     eggOrderColor.trayGradeChoice(previousTraySize?.content) ? previousTraySize.content : userMessage);
   let extractedDraft;
-  if (gradeCorrection && correctedTrayUnits) {
+  if (categorySelection) {
+    extractedDraft = { ...orderDraft, ...categorySelection.draft };
+    delete extractedDraft._catalog_category_pending;
+    delete extractedDraft._reviewed_order;
+  } else if (gradeCorrection && correctedTrayUnits) {
     extractedDraft = { ...orderDraft, items: [{ product_name: `Huevos ${gradeCorrection[1].toUpperCase()} · Bandeja de ${correctedTrayUnits}`,
       quantity: genericTray.quantity }] };
   } else if (hasContactPhoneUpdate) {
@@ -3873,6 +3902,9 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       [catalogReference, orderCtx.locationGuidance].filter(Boolean).join('\n\n'));
   }
   const updatedDraft = checkout.normalizeDraft(preserveFreshnessPreference(extractedDraft, userMessage));
+  if (!categorySelection && orderDraft._catalog_category_pending) {
+    updatedDraft._catalog_category_pending = orderDraft._catalog_category_pending;
+  }
   delete updatedDraft.campaign_combo;
   if (comboSelection) {
     updatedDraft.campaign_combo = comboSelection;
@@ -4040,7 +4072,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
       ? { product_name: item.product_name || item.name, quantity: item.quantity || 1 }
       : item);
   }
-  if (promotionApplies && promotionContext.templateName !== keywordOffers.TEMPLATE && !orderCtx.limitedCampaignOffers?.length) {
+  if (promotionApplies && promotionContext.templateName !== keywordOffers.TEMPLATE && !orderCtx.limitedCampaignOffers?.length && !categorySelection) {
     const inboundChoices = [
       userMessage,
       ...history.slice().reverse().filter(m => m.direction === 'inbound').map(m => m.content),
@@ -4228,9 +4260,30 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     return { response: null, skipped: true, reason: 'ORDER_REVIEW_CHANGED' };
   }
   if (productIssue) {
+    const category = !categorySelection && !comboSelection && !orderCtx.keywordSelection
+      && priced.items.find(item => {
+        if (item.matched || item.ambiguous) return false;
+        const generic = require('./order-category-selection').parse(item.name);
+        return generic?.mentioned && !Object.keys(generic.fields).length;
+      });
+    const clarification = category
+      && require('./order-category-selection').selectCategory(category.name, updatedDraft, products);
+    if (clarification?.response) {
+      await db.updatePipelineState(conversationId, 'collecting_order', clarification.draft);
+      return { response: clarification.response, agentType: 'orders', newState: 'collecting_order' };
+    }
     delete updatedDraft._reviewed_order;
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
     return { response: productIssue, agentType: 'orders', newState: 'collecting_order' };
+  }
+  if (updatedDraft._catalog_category_pending) {
+    delete updatedDraft._reviewed_order;
+    await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
+    return {
+      response: paymentAnswer || cheeseAnswer || (asksPrice && checkout.priceReply(priced, products))
+        || 'Sigo con tu pedido. Dime qué opción prefieres para el producto que falta.',
+      agentType: 'orders', newState: 'collecting_order',
+    };
   }
   // Los precios vigentes/promociones se calculan arriba. Si cambiaron desde el
   // resumen, se solicita una nueva confirmación en vez de recuperar texto viejo.
@@ -4291,7 +4344,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const pricingText   = promoPricing + pricing.pricingContext(priced);
   const changesEggColor = correctsEggColor && updatedDraft.items.some((item, index) =>
     String(item.product_id) !== String(orderDraft.items[index]?.product_id));
-  if (!ready && allMatched && (paymentAnswer || changesEggColor || orderCtx.acceptedTrayQuote)) {
+  if (!ready && allMatched && (paymentAnswer || changesEggColor || orderCtx.acceptedTrayQuote || categorySelection)) {
     const missing = ordersAgent.missingFields(updatedDraft);
     return {
       response: [updatedDraft.city ? pricing.summaryBlock(priced) : pricing.itemLines(priced.items), paymentAnswer,
