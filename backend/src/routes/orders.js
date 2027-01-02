@@ -18,7 +18,7 @@ const { installmentTotal, transferAmount } = require('../services/order-installm
 const { recordPaymentHistory } = require('../services/order-payment-history');
 const shopifyApi  = require('../services/shopify-api');
 const collection  = require('../services/payment-collection');
-const { CARD_PAYMENT_METHODS, isCardPayment, paymentBreakdown, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, dispatchCashReceiver } = require('../utils/payment-breakdown');
+const { CARD_PAYMENT_METHODS, isCardPayment, paymentBreakdown, canResetCashPayment, isResetCashPayment, canEditOrderPaymentMethod, canEditOrderProducts, dispatchCashReceiver } = require('../utils/payment-breakdown');
 const { isValidISODate, todayISOChile } = require('../services/business-date');
 const { recordRouteOutcome } = require('../services/delivery-attempts');
 const { syncOrderIntoUnstartedRoutes } = require('../services/delivery-items');
@@ -1235,24 +1235,36 @@ router.patch('/reschedule', async (req, res) => {
  * GET /api/orders/order-items?source=bot|shopify&id=...
  * Devuelve los items del pedido con su precio y el total, para editarlos.
  */
-router.get('/order-items', async (req, res) => {
-  const { source, id } = req.query;
+router.get('/order-items', (req, res, next) => {
+  if (req.query.includeCatalog !== '1') return next();
+  return requireRole('owner', 'admin', 'supervisor', 'coordinador')(req, res, next);
+}, async (req, res) => {
+  const { source, id, includeCatalog } = req.query;
   if (!['bot', 'shopify'].includes(source)) return res.status(400).json({ success: false, error: 'source inválido' });
   try {
     const pool = getPool();
     const table = source === 'shopify' ? 'shopify_orders' : 'orders';
     const idCol = source === 'shopify' ? 'shopify_order_id' : 'id';
     const idVal = source === 'shopify' ? String(id) : parseInt(id);
+    const statusColumns = source === 'shopify' ? 'financial_status, crm_status' : 'status, shipping_address';
     const { rows: [row] } = await pool.query(
-      `SELECT items, total_price FROM ${table} WHERE ${idCol} = $1 AND organization_id = $2`,
+      `SELECT items, total_price, customer_phone, ${statusColumns} FROM ${table} WHERE ${idCol} = $1 AND organization_id = $2`,
       [idVal, req.orgId]
     );
     if (!row) return res.status(404).json({ success: false, error: 'Pedido no encontrado' });
+    const withCatalog = includeCatalog === '1';
+    if (withCatalog && !canEditOrderProducts(source, row)) {
+      return res.status(409).json({ success: false, error: 'Los productos de este pedido ya no se pueden editar.' });
+    }
+    const catalog = withCatalog ? {
+      products: await manualPricing.orderOptions(db, req.orgId, row.customer_phone),
+      deliveryFee: source === 'bot' ? orderDeliveryFee(row.shipping_address) : 0,
+    } : {};
     let items = [];
     try { items = Array.isArray(row.items) ? row.items : (typeof row.items === 'string' ? JSON.parse(row.items || '[]') : (row.items || [])); } catch { items = []; }
     if (!Array.isArray(items)) items = [];
-    const norm = items.map(i => ({ name: i.name || i.title || '', quantity: Number(i.quantity) || 0, price: Number(i.price) || 0, extra: !!i._deliveryExtra }));
-    res.json({ success: true, items: norm, total: Math.round(parseFloat(row.total_price) || 0) });
+    const norm = items.map(i => ({ name: i.name || i.title || i.product_name || '', quantity: Number(i.quantity) || 0, price: Number(i.price) || 0, extra: !!i._deliveryExtra }));
+    res.json({ success: true, items: norm, total: Math.round(parseFloat(row.total_price) || 0), ...catalog });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -1292,6 +1304,10 @@ router.patch('/set-items', async (req, res) => {
     if (!before) {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, error: 'Pedido no encontrado' });
+    }
+    if (!canEditOrderProducts(source, before)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, error: 'Los productos de este pedido ya no se pueden editar.' });
     }
     const deliveryFee = source === 'bot' ? orderDeliveryFee(before.shipping_address) : 0;
     const total = itemsTotal + deliveryFee;
@@ -1366,12 +1382,9 @@ router.patch('/history-edit', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, error: 'Pedido no encontrado' });
     }
-    if (editingItems) {
-      const status = String(source === 'shopify' ? before.financial_status : before.status).toUpperCase();
-      if (['PAID', 'PAYMENT_RECEIVED', 'CANCELLED', 'VOIDED', 'REFUNDED'].includes(status) || before.crm_status === 'cancelled') {
-        await client.query('ROLLBACK');
-        return res.status(409).json({ success: false, error: 'Los productos de este pedido ya no se pueden editar. Vuelve a abrir el historial.' });
-      }
+    if (editingItems && !canEditOrderProducts(source, before)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ success: false, error: 'Los productos de este pedido ya no se pueden editar. Vuelve a abrir el historial.' });
     }
     const deliveryFee = source === 'bot' ? orderDeliveryFee(before.shipping_address) : 0;
     const total = editingItems ? itemsTotal + deliveryFee : before.total_price;
