@@ -579,6 +579,7 @@ async function getAllConversations(orgId, { unreadOnly = false, conversationIds 
          c.*,
          ${customerNameSql} AS contact_name,
          co.notes AS contact_notes,
+         CASE WHEN last_msg.hidden_from_chat_at IS NOT NULL THEN 'Mensaje eliminado' ELSE c.last_message END AS last_message,
          last_msg.direction AS last_message_direction,
          last_msg.sent_by AS last_message_sent_by,
          last_msg.created_at AS last_message_created_at,
@@ -606,7 +607,7 @@ async function getAllConversations(orgId, { unreadOnly = false, conversationIds 
        LEFT JOIN whatsapp_channels wc ON wc.id = c.whatsapp_channel_id
        LEFT JOIN whatsapp_configs cfg ON cfg.organization_id = c.organization_id
        LEFT JOIN LATERAL (
-         SELECT m.direction, m.sent_by, m.created_at
+         SELECT m.direction, m.sent_by, m.created_at, m.hidden_from_chat_at
            FROM messages m
           WHERE m.conversation_id = c.id
           ORDER BY m.created_at DESC NULLS LAST, m.id DESC
@@ -676,6 +677,7 @@ async function getInboxPage(orgId, { limit, before = null }) {
 
 async function getConversationById(id, orgId = null) {
   const select = `SELECT c.*, ${customerNameSql} AS contact_name, co.notes AS contact_notes,
+      CASE WHEN last_msg.hidden_from_chat_at IS NOT NULL THEN 'Mensaje eliminado' ELSE c.last_message END AS last_message,
       last_msg.direction AS last_message_direction,
       last_msg.sent_by AS last_message_sent_by,
       last_msg.created_at AS last_message_created_at,
@@ -686,7 +688,7 @@ async function getConversationById(id, orgId = null) {
     LEFT JOIN whatsapp_channels wc ON wc.id = c.whatsapp_channel_id
     LEFT JOIN whatsapp_configs cfg ON cfg.organization_id = c.organization_id
     LEFT JOIN LATERAL (
-      SELECT m.direction, m.sent_by, m.created_at
+      SELECT m.direction, m.sent_by, m.created_at, m.hidden_from_chat_at
         FROM messages m
        WHERE m.conversation_id = c.id
        ORDER BY m.created_at DESC NULLS LAST, m.id DESC

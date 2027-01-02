@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { formatTime } from '../utils/dates.js';
 import { Bot, User, FileText, Image, SmilePlus, Reply, MapPin, X } from 'lucide-react';
 import MessageStatusIcon from './MessageStatusIcon.jsx';
+import DeleteChatMessageButton from './DeleteChatMessageButton.jsx';
 import { useTheme } from '../theme.js';
 import { API_BASE, conversationsAPI, paymentProofsAPI } from '../utils/api.js';
 import { authSession } from '../utils/browser-session.js';
@@ -63,7 +64,7 @@ function ChatImage({ src, alt, onError, style }) {
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🙌'];
 
-export default function MessageBubble({ message, conversation, onReact, onReply }) {
+export default function MessageBubble({ message, conversation, onReact, onReply, onDeleteMessage }) {
   const { colors, isDark } = useTheme();
   const [mediaFailed, setMediaFailed] = useState(false);
   const [queueError, setQueueError] = useState('');
@@ -127,6 +128,13 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
     : '';
 
   const time = message.created_at ? formatTime(message.created_at) : '';
+  if (message.hidden_from_chat_at) {
+    return (
+      <div style={{ textAlign: isOutbound ? 'right' : 'left', color: colors.textSecondary, fontSize: 12, padding: '6px 0' }}>
+        <em>Mensaje eliminado</em>{time && <span> · {time}</span>}
+      </div>
+    );
+  }
 
   const getOutboundBg = () => {
     if (isAI) return isDark ? colors.bgAccent : colors.greenTint;
@@ -406,7 +414,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
             </>
           )}
         </div>
-        {(canReply || canReact || ownReaction || customerReaction) && (
+        {(canReply || canReact || ownReaction || customerReaction || onDeleteMessage) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
             {customerReaction && (
               <span role="img" title="Reacción del cliente" aria-label={`Cliente: ${customerReaction}`} style={{ padding: '1px 5px', borderRadius: '10px', background: colors.bgPanel }}>
@@ -418,6 +426,7 @@ export default function MessageBubble({ message, conversation, onReact, onReply 
                 {ownReaction}
               </span>
             )}
+            <DeleteChatMessageButton message={message} onDeleteMessage={onDeleteMessage} />
             {canReply && (
               <button
                 type="button" title="Responder" aria-label="Responder"

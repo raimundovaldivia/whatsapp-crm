@@ -216,6 +216,17 @@ router.get('/:id/profile-picture', async (req, res) => {
   }
 });
 
+function chatMessage({ hidden_from_chat_at, hidden_from_chat_by, ...message }) {
+  if (!hidden_from_chat_at) return message;
+  return {
+    id: message.id,
+    conversation_id: message.conversation_id,
+    direction: message.direction,
+    created_at: message.created_at,
+    hidden_from_chat_at,
+  };
+}
+
 /**
  * GET /api/conversations/:id/messages
  */
@@ -224,7 +235,7 @@ router.get('/:id/messages', async (req, res) => {
     const conv = await db.getConversationById(parseInt(req.params.id), req.orgId);
     if (!conv) return res.status(404).json({ success: false, error: 'No encontrada' });
     let messages = await db.getMessagesByConversation(conv.id, parseInt(req.query.limit) || 50);
-    if (req.query.preview === '1') return res.json({ success: true, data: { conversation: conv, messages } });
+    if (req.query.preview === '1') return res.json({ success: true, data: { conversation: conv, messages: messages.map(chatMessage) } });
     const wc = await outboundConfig(req.orgId, conv);
     const recovered = await reconcilePendingMessages(req.orgId, messages, wc).catch(err => {
       console.warn(`[Conv] No se pudieron verificar estados pendientes del chat ${conv.id}:`, err.message);
@@ -241,7 +252,7 @@ router.get('/:id/messages', async (req, res) => {
       }
     }
     await db.markConversationAsRead(conv.id);
-    res.json({ success: true, data: { conversation: conv, messages } });
+    res.json({ success: true, data: { conversation: conv, messages: messages.map(chatMessage) } });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -516,6 +527,34 @@ router.put('/:id/messages/:messageId/reaction', requireRole('owner', 'admin', 's
   } catch (error) {
     console.error('[Conv] Error enviando reacción:', error.response?.status || error.code || error.name);
     res.status(502).json({ success: false, error: 'No se pudo enviar la reacción por Evolution' });
+  }
+});
+
+router.delete('/:id/messages/:messageId', requireRole('owner', 'admin'), async (req, res) => {
+  const conversationId = Number(req.params.id);
+  const messageId = Number(req.params.messageId);
+  if (![conversationId, messageId].every(id => Number.isSafeInteger(id) && id > 0)) {
+    return res.status(400).json({ error: 'Mensaje inválido' });
+  }
+  try {
+    const { rows: [message] } = await getPool().query(
+      `UPDATE messages AS m
+          SET hidden_from_chat_by = CASE WHEN m.hidden_from_chat_at IS NULL THEN $4 ELSE m.hidden_from_chat_by END,
+              hidden_from_chat_at = COALESCE(m.hidden_from_chat_at, NOW())
+         FROM conversations AS c
+        WHERE c.organization_id = $1 AND c.id = $2 AND m.conversation_id = c.id AND m.id = $3
+          AND (m.hidden_from_chat_at IS NOT NULL
+            OR COALESCE(m.outbound_queue->>'state', '') NOT IN ('queued', 'processing', 'uncertain'))
+        RETURNING m.id, m.conversation_id, m.direction, m.created_at, m.hidden_from_chat_at`,
+      [req.orgId, conversationId, messageId, req.userId],
+    );
+    if (!message) return res.status(409).json({ error: 'El mensaje no está disponible o su envío sigue pendiente.' });
+    const conversation = await db.getConversationById(conversationId, req.orgId);
+    if (conversation) io?.to(`org_${req.orgId}`).emit(`new_message_${req.orgId}`, { message, conversation });
+    return res.json({ success: true, data: message });
+  } catch (error) {
+    console.error('[Conv] Error ocultando mensaje:', error.message);
+    return res.status(500).json({ error: 'No se pudo eliminar el mensaje de Resel.' });
   }
 });
 
@@ -1366,6 +1405,7 @@ router.get('/search-messages', async (req, res) => {
       ${lineParam ? `LEFT JOIN whatsapp_channels wc ON wc.id = c.whatsapp_channel_id AND wc.organization_id = c.organization_id
       LEFT JOIN whatsapp_configs cfg ON cfg.organization_id = c.organization_id` : ''}
       WHERE c.organization_id = $1
+        AND m.hidden_from_chat_at IS NULL
         AND m.content ILIKE $2
         ${lineParam ? `AND c.source_channel = 'whatsapp'
         AND COALESCE(wc.provider, cfg.provider, 'meta') = 'evolution'
