@@ -34,3 +34,12 @@ test('la misma revalidación omite presentaciones agotadas y ofertas con stock q
   const live = products.map(product => product.id === 1 ? { ...product, stock: 0 } : product);
   assert.match(mismatch(message, forAudience(live, 'natural'), [offer]), /producto de la oferta/);
 });
+
+test('la ficha vigente de 700 g se ofrece como queso de cabra solo mientras tenga stock', () => {
+  const product = { id: 68, title: 'Queso fresco · pieza de 700 g', price: 10000, stock: 4 };
+  const message = 'Tenemos queso de cabra para el próximo reparto.';
+  const available = forAudience([product], 'natural');
+  assert.equal(available[0].title, 'Queso de cabra fresco · pieza de 700 g');
+  assert.equal(mismatch(message, available), null);
+  assert.match(mismatch(message, forAudience([{ ...product, stock: 0 }], 'natural')), /queso/);
+});

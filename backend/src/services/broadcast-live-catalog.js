@@ -1,15 +1,15 @@
-const { availableProducts, normalize, selections } = require('./live-product-catalog');
+const { availableProducts, localProductTitle, normalize, selections } = require('./live-product-catalog');
 const { details, categoryOf } = require('./order-category-selection');
 const { offerCatalogForAudience, offerProductIds } = require('./campaign-offers');
 
 function forAudience(products, audience) {
   return offerCatalogForAudience(availableProducts(products).map(product => ({
-    ...product, product_id: String(product.id), available: true,
+    ...product, title: localProductTitle(product), product_id: String(product.id), available: true,
   })), audience);
 }
 
 const EGG_MENTION = /\b(?:huevos?|huevitos?|bandejas?\s+(?:de\s+)?(?:jumbo|xl|l|m|s|20|30)|cajas?\s+(?:de\s+)?(?:jumbo|xl|l|m|s|100|120|180))\b/;
-const CHEESE_MENTION = /\bquesos?\b/;
+const CHEESE_MENTION = /\b(?:quesos?|quesitos?)\b/;
 const OLIVE_MENTION = /\baceitunas?\b/;
 
 function mismatch(message, catalog, offers = []) {

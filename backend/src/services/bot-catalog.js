@@ -1,3 +1,5 @@
+const { localProductTitle } = require('./live-product-catalog');
+
 // Catálogo compartido por WhatsApp y el simulador. Nunca consulta Shopify en
 // vivo ni vuelve a su caché cuando la tienda eligió el catálogo local.
 async function loadBotCatalog(db, orgId, { business = false } = {}) {
@@ -17,13 +19,13 @@ async function loadBotCatalog(db, orgId, { business = false } = {}) {
   const config = await quantityPricing.loadConfig(db, orgId);
   const own = quantityPricing.decorate(await db.getProducts(orgId, true), config);
   return visible(own || []).map(p => ({
-    id: String(p.id), title: p.title, description: p.description, sku: p.sku,
+    id: String(p.id), title: localProductTitle(p), description: p.description, sku: p.sku,
     priceMin: Number(p.price) || 0, priceMax: Number(p.price) || 0,
     compare_price: p.compare_price ?? null, bulk_price: p.bulk_price ?? null,
     bulk_min_qty: p.bulk_min_qty ?? null, inventoryQuantity: p.stock ?? null,
     quantity_prices: p.quantity_prices, box_size: p.box_size, units_per_tray: p.units_per_tray,
     imageUrl: p.image_url || null, handle: p.handle || p.title?.toLowerCase().replace(/\s+/g, '-'),
-    productType: p.category || '', active: p.active,
+    productType: p.category || '', active: p.active, deprecated_at: p.deprecated_at,
   }));
 }
 

@@ -130,7 +130,7 @@ function campaignSectorReply({ message, history, zone, promotion, products, spec
 }
 
 function activeOrderRequest(message) {
-  const input = folded(message).trim();
+  const input = folded(message).trim().replace(/\bquesitos?\b/gu, 'queso');
   const question = /[¿?]|\b(?:tienen|venden|hay|cuanto|que precio|esta disponible|aceptan|se puede pagar)\b/u.test(input);
   const conditional = /\b(?:si hay|si tienen|si queda|si es que|cuanto (?:sale|cuesta|queda)|(?:saber|consultar|preguntar) si)\b/u.test(input);
   const cancellation = !question && !/\b(?:no|nunca)\s+(?:lo\s+)?(?:cancel|anul)\w*/u.test(input)
@@ -166,7 +166,7 @@ function activeCatalogOptions(request, products) {
 }
 
 function unavailableCheeseReply(message, products, priceOptions) {
-  const input = folded(message);
+  const input = folded(message).replace(/\bquesitos?\b/gu, 'queso');
   if (!/\bquesos?\b/u.test(input)
       || !/\b(?:tienen|venden|hay|disponib\w*|precios?|valor|cuanto|cuesta|sale|quiero|quisiera|agreg\w*|sum\w*|anad\w*|comprar|encargar)\b/u.test(input)) return null;
   if (/\b(?:no quiero|no agregu\w*|quit\w*|sac\w*|me llego|recibi|falto|devuelv\w*|reclamo)\b/u.test(input)) return null;
@@ -194,17 +194,19 @@ function unavailableCheeseReply(message, products, priceOptions) {
 }
 
 function draftCatalogReply(message, products, priceOptions) {
-  const input = folded(message).trim();
+  const input = folded(message).trim().replace(/\bquesitos?\b/gu, 'queso');
   // Las frases que confirman o cambian el pedido siguen por el flujo de compra.
   if (/\b(?:confirm\w*|quiero|quisiera|agreg\w*|sum\w*|anad\w*|quit\w*|sac\w*|cambi\w*|cancel\w*|dejame|anotame|mandame|enviame|prefiero)\b/u.test(input)
       || /^(?:si|dale|ok)\s*[,.;]/u.test(input)) return null;
   const question = input.replace(/^(?:(?:disculp[ae]|hola|una consulta|consulta|de paso|tambien|y)[,:\s]+|¿\s*)+/u, '');
-  if (!/^(?:que |cual(?:es)? |tienen? |venden? |hay |ofrecen? |precio[s]? |valor |cuanto |cuestan? |el precio |las aceitunas |el queso )/u.test(question)) return null;
+  if (!/^(?:que |cual(?:es)? |tienen? |venden? |hay |ofrecen? |precio[s]? |valor |cuanto |cuestan? |el precio |las aceitunas |el queso )/u.test(question)
+      && !(/\bquesos?\s+(?:frescos?\s+)?(?:de\s+)?cabra\b/u.test(input)
+        && /\b(?:que valor|que precio|cuanto|cuesta|vale|hay|tienen|disponible)\b/u.test(question))) return null;
   if (!/\b(?:tienen?|venden?|hay|disponibles?|ofrecen?|tipo|variedad|clase|precios?|valor|cuanto|cuestan?|valen?)\b/u.test(question)) return null;
 
   const requests = [];
   if (/\bquesos?\b/u.test(input)) {
-    const kind = input.match(/\bquesos?\s+de\s+(cabra|vaca)\b/u)?.[1];
+    const kind = input.match(/\bquesos?\s+(?:frescos?\s+)?(?:de\s+)?(cabra|vaca)\b/u)?.[1];
     requests.push([kind ? 'queso de ' + kind : 'queso', /\bquesos?\b/u, kind ? [kind] : []]);
   }
   if (/\baceitunas?\b/u.test(input)) {
@@ -1448,16 +1450,20 @@ Reglas estrictas:
   }
 
   if (!autoConfirmReview && catalogLoaded) {
-    const reply = unavailableCheeseReply(userMessage, products, {
+    const priceOptions = {
       specialPrices, customerPricing: orderCtx.xlContext,
       campaignDiscounts: promotionContext?.campaignDiscounts || [],
       categoryDiscounts: promotionContext?.categoryDiscounts || [],
       discountPct: promotionContext?.discountPct || 0,
       maxDiscountPct: promotionContext?.discountPct ? 100 : undefined,
-    });
+    };
+    const cheeseQuote = /\b(?:quesos?|quesitos?)\s+(?:frescos?\s+)?(?:de\s+)?cabra\b/u.test(folded(userMessage))
+      && !/\b(?:despach\w*|repart\w*|envio|entreg\w*|delivery|huevos?|bandejas?|cajas?)\b/u.test(folded(userMessage))
+      && !currentOrderRequest.edit && !currentOrderRequest.cancellation
+      && draftCatalogReply(userMessage, products, priceOptions);
+    const reply = unavailableCheeseReply(userMessage, products, priceOptions) || cheeseQuote;
     if (reply) return {
-      response: [reply, activeOrder ? 'Tu pedido ' + crmOrderLabel(activeOrder.id) + ' sigue registrado.'
-        : orderDraft?._reviewed_order && checkout.QUESTION_REVIEW_SUFFIX].filter(Boolean).join('\n\n'),
+      response: reply + (activeOrder ? '\nTu pedido ' + crmOrderLabel(activeOrder.id) + ' sigue registrado.' : ''),
       agentType: 'sales',
       newState: currentState,
     };
@@ -1726,6 +1732,18 @@ Reglas estrictas:
     && /(?:^|[¿\s])(?:algo\s+m[aá]s|(?:te|le)\s+(?:puedo\s+)?ayud[oa]r?\s+(?:con|en)\s+algo\s+m[aá]s)\s*\?\s*$/iu.test(String(previousReply?.content || ''))) {
     L.step('active_order_polite_close', 'el cliente declinó ayuda adicional');
     return { response: '¡De nada! 😊', agentType: 'orchestrator', newState: currentState };
+  }
+
+  if (!autoConfirmReview && catalogLoaded
+    && /\b(?:avisame|avisenme|me avisas|me avisan|me puedes avisar)\s+(?:porfa\s+)?(?:cuando|si)\s+(?:haya|tengan|tengas|llegue|vuelva|repongan|este disponible)\s+(?:(?:el|ese|del)\s+)?(?:quesos?|quesitos?)\b/u.test(folded(userMessage))) {
+    const request = activeOrderRequest(/\bvaca\b/u.test(folded(userMessage)) ? '¿Tienen queso de vaca?' : '¿Tienen queso de cabra?');
+    const options = activeCatalogOptions(request, products);
+    const response = options.length === 1
+      ? 'Tenemos disponible ' + options[0].title + ' a ' + pricing.fmt(options[0].price) + '. ' + (/\baceitunas?\b/u.test(folded(userMessage)) ? '¿Quieres que lo llevemos junto con las aceitunas?' : '¿Quieres que te reserve una pieza?')
+      : options.length ? 'Ya tenemos estas opciones disponibles: ' + options.map(option => option.title).join(', ') + '. ¿Cuál te interesa?'
+        : 'Por ahora no tenemos ' + (request.qualifiers[0] === 'vaca' ? 'queso de vaca' : 'queso de cabra') + ' disponible. Le paso tu consulta al equipo para que pueda avisarte cuando vuelva.';
+    return { response, agentType: 'sales', newState: currentState,
+      ...(!options.length && { switchToHuman: true, escalationReason: 'Cliente solicita aviso de reposición de queso' }) };
   }
 
   if (isSoftFutureIntent(userMessage) && !['scheduled', 'collecting_order', 'confirmed', 'awaiting_payment'].includes(currentState)) {
