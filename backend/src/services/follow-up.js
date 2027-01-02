@@ -268,6 +268,13 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
       }
 
       const stage = salesClosing.closingStage(candidate);
+      const review = stage === 'confirmation' ? checkout.pendingReview(history) : null;
+      if (stage === 'confirmation' && (!review
+          || !/revisa el resumen antes de (?:crear|actualizar) tu pedido/iu.test(review.content || '')
+          || review.prompt_version === checkout.AUTO_CONFIRM_REVIEW)) {
+        skipped++;
+        continue;
+      }
       const claimed = await db.claimHotClosingFollowUp(
         candidate.organization_id, candidate.id, stage, candidate.whatsapp_channel_id
       );
@@ -276,9 +283,7 @@ async function runHotClosingFollowUp(io = null, now = new Date()) {
         continue;
       }
 
-      const lastOutbound = history.findLast(message => message.direction === 'outbound');
-      const message = stage === 'confirmation' && /todo correcto/i.test(lastOutbound?.content || '')
-        ? checkout.REVIEW_REMINDER
+      const message = review ? checkout.REVIEW_REMINDER
         : salesClosing.buildHotFollowUpMessage({ ...candidate, ...claimed }, now, { cutoffTime, weekdaysOnly });
       const providerResult = await whatsappProvider.sendTextMessage(candidate.phone_number, message, whatsappConfig);
       const saved = await db.saveMessage({
