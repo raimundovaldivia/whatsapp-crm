@@ -327,8 +327,8 @@ router.get('/history/:phone', async (req, res) => {
     const variants = await resolveCustomerPhones(pool, req.orgId, phone);
 
     const { rows: shopifyOrders } = await pool.query(`
-      SELECT id, shopify_order_id, shopify_name, customer_name, total_price,
-             financial_status, fulfillment_status, shopify_created_at, items,
+      SELECT id, shopify_order_id, shopify_name, customer_name, customer_phone, total_price,
+             financial_status, fulfillment_status, shopify_created_at, items, delivery_note,
              COALESCE(shipping_address1, raw_json->'shippingAddress'->>'address1') AS shipping_address1,
              COALESCE(shipping_address2, raw_json->'shippingAddress'->>'address2') AS shipping_address2,
              shipping_address_description, shipping_city, manual_delivery_point, payment_method, payment_marked_at,
@@ -342,8 +342,8 @@ router.get('/history/:phone', async (req, res) => {
     `, [req.orgId, variants]);
 
     const { rows: botOrders } = await pool.query(`
-      SELECT id, customer_name, total_price, status, created_at, items, shipping_address, manual_delivery_point,
-             payment_method, payment_marked_at, payment_cash_amount,
+      SELECT id, customer_name, customer_phone, total_price, status, created_at, items, shipping_address, manual_delivery_point,
+             delivery_note, notes, payment_method, payment_marked_at, payment_cash_amount,
              payment_transfer_amount, payment_record_source, delivered_at, delivery_date::text AS delivery_date
       FROM orders
       WHERE organization_id = $1
@@ -1335,11 +1335,12 @@ router.patch('/history-edit', async (req, res) => {
     return res.status(error.status || 400).json({ success: false, error: error.message });
   }
   if (!['bot', 'shopify'].includes(source)) return res.status(400).json({ success: false, error: 'source inválido' });
-  if (!Array.isArray(items)) return res.status(400).json({ success: false, error: 'items debe ser un array' });
+  const editingItems = items !== undefined;
+  if (editingItems && !Array.isArray(items)) return res.status(400).json({ success: false, error: 'items debe ser un array' });
   if (!String(address || '').trim()) return res.status(400).json({ success: false, error: 'La dirección es requerida' });
   if (typeof note !== 'string' || note.trim().length > 1000) return res.status(400).json({ success: false, error: 'La nota no puede superar 1000 caracteres' });
 
-  const clean = items
+  const clean = (items || [])
     .map(item => ({
       name: String(item.name || item.title || '').trim().slice(0, 200),
       title: String(item.name || item.title || '').trim().slice(0, 200),
@@ -1347,7 +1348,7 @@ router.patch('/history-edit', async (req, res) => {
       price: Math.max(0, Math.round(Number(item.price) || 0)),
     }))
     .filter(item => item.name && item.quantity > 0);
-  if (!clean.length) return res.status(400).json({ success: false, error: 'El pedido debe tener al menos un producto' });
+  if (editingItems && !clean.length) return res.status(400).json({ success: false, error: 'El pedido debe tener al menos un producto' });
 
   const client = await getPool().connect();
   try {
@@ -1365,13 +1366,21 @@ router.patch('/history-edit', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(404).json({ success: false, error: 'Pedido no encontrado' });
     }
+    if (editingItems) {
+      const status = String(source === 'shopify' ? before.financial_status : before.status).toUpperCase();
+      if (['PAID', 'PAYMENT_RECEIVED', 'CANCELLED', 'VOIDED', 'REFUNDED'].includes(status) || before.crm_status === 'cancelled') {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ success: false, error: 'Los productos de este pedido ya no se pueden editar. Vuelve a abrir el historial.' });
+      }
+    }
     const deliveryFee = source === 'bot' ? orderDeliveryFee(before.shipping_address) : 0;
-    const total = itemsTotal + deliveryFee;
+    const total = editingItems ? itemsTotal + deliveryFee : before.total_price;
+    const editedItems = editingItems ? JSON.stringify(clean) : null;
     if (source === 'shopify') {
       const { rows } = await client.query(
         `UPDATE shopify_orders
-            SET items = $1::jsonb,
-                total_price = $2,
+            SET items = COALESCE($1::jsonb, items),
+                total_price = COALESCE($2, total_price),
                 shipping_address1 = $3,
                 shipping_city = $4,
                 shipping_address2 = COALESCE($8, shipping_address2), shipping_address_description = COALESCE($9, shipping_address_description),
@@ -1383,14 +1392,14 @@ router.patch('/history-edit', async (req, res) => {
                 synced_at = NOW()
           WHERE shopify_order_id = $6 AND organization_id = $7
           RETURNING *`,
-        [JSON.stringify(clean), total, address.trim(), String(city || '').trim() || null, note.trim() || null, String(id), req.orgId, details.address2 ?? null, details.addressDescription ?? null, pin]
+        [editedItems, editingItems ? total : null, address.trim(), String(city || '').trim() || null, note.trim() || null, String(id), req.orgId, details.address2 ?? null, details.addressDescription ?? null, pin]
       );
       order = rows[0];
     } else {
       const { rows } = await client.query(
         `UPDATE orders
-            SET items = $1,
-                total_price = $2,
+            SET items = COALESCE($1, items),
+                total_price = COALESCE($2, total_price),
                 shipping_address = $3,
                 manual_delivery_point = CASE WHEN $8::jsonb IS NOT NULL THEN NULLIF($8::jsonb, 'null'::jsonb)
                   WHEN shipping_address IS NOT DISTINCT FROM $3 OR $7 THEN manual_delivery_point END,
@@ -1399,8 +1408,8 @@ router.patch('/history-edit', async (req, res) => {
                 updated_at = NOW()
           WHERE id = $5 AND organization_id = $6
           RETURNING *`,
-        [JSON.stringify(clean), String(total), JSON.stringify({
-          ...(deliveryFee ? withOrderDeliveryFee(before.shipping_address, deliveryFee, total) : shippingObject(before.shipping_address)),
+        [editedItems, editingItems ? String(total) : null, JSON.stringify({
+          ...(editingItems && deliveryFee ? withOrderDeliveryFee(before.shipping_address, deliveryFee, total) : shippingObject(before.shipping_address)),
           address: address.trim(), city: String(city || '').trim(), ...details,
         }), note.trim() || null, parseInt(id), req.orgId,
           (shippingObject(before.shipping_address).address || shippingObject(before.shipping_address).address1) === address.trim() && (shippingObject(before.shipping_address).city || '') === String(city || '').trim(), pin]
@@ -1431,10 +1440,10 @@ router.patch('/history-edit', async (req, res) => {
       );
     }
 
-    const syncedRoutes = await syncOrderIntoUnstartedRoutes(client, req.orgId, source, id, clean, total);
+    const syncedRoutes = editingItems ? await syncOrderIntoUnstartedRoutes(client, req.orgId, source, id, clean, total) : 0;
     await client.query('COMMIT');
     const notification = await sendOrderEditNotification(req.orgId, { source, id, before, after: order });
-    res.json({ success: true, total, items: clean, order, notification, syncedRoutes, checklistReset: syncedRoutes > 0 });
+    res.json({ success: true, total, items: editingItems ? clean : order.items, order, notification, syncedRoutes, checklistReset: syncedRoutes > 0 });
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     console.error('[Orders/history-edit]', err.message);
