@@ -821,7 +821,7 @@ test('Meta signature checks whole batch and persists every message/status under 
       '../services/webhook-inbox':worker,'../middleware/webhook-auth':{verifyWebhook:()=>noop},
       '../services/whatsapp':{...wa,markAsRead:async()=>{}},
       '../services/notifications':{notifyAdminHumanPendingReply:async()=>{},notifyAgentsNewMessage:async()=>{}},
-      '../services/conversation-mode':{resumeDivaOnInbound:async()=>false},
+      '../services/conversation-mode':{ ...require('../src/services/conversation-mode'), resumeDivaOnInbound:async()=>false},
       '../db/database':{
         getOrgByPhoneNumberId:async id=>({org:{id:id==='a'?1:2,name:id},whatsappConfig:{provider:'meta'}}),
         touchUserWaWindow:async()=>{},getUserByWhatsappPhone:async()=>null,touchLead:async()=>{},updateLastInbound:async()=>{},getLastMessages:async()=>[],

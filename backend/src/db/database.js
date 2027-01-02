@@ -1207,6 +1207,15 @@ async function setAgentMode(id, mode, { holdForCampaign = false, releaseHold = f
   return result.rowCount > 0;
 }
 
+async function clearStaleCampaignHold(id, orgId) {
+  await pool.query(
+    `UPDATE conversations SET campaign_manual_hold = FALSE
+      WHERE id = $1 AND organization_id = $2
+        AND agent_mode = 'ai' AND campaign_manual_hold = TRUE`,
+    [id, orgId]
+  );
+}
+
 async function claimHumanPendingNotification(conversationId, cooldownMinutes = 5) {
   const row = await queryOne(
     `UPDATE conversations
@@ -3393,7 +3402,7 @@ module.exports = {
   // Conversations
   identityPhoneSql, whatsappChannelPhoneSql,
   upsertConversation, upsertSocialConversation, getAllConversations, getInboxPage, getConversationById, setConversationPinned, setCustomerNote,
-  updateConversationLastMessage, markConversationAsRead, setAgentMode, claimHumanPendingNotification,
+  updateConversationLastMessage, markConversationAsRead, setAgentMode, clearStaleCampaignHold, claimHumanPendingNotification,
   updatePipelineState, calculateLeadQualification, applyLeadQualification, refreshLeadQualification, getOrderDraft, getDueOrderReviews, claimOrderCreation,
   // Scheduled orders
   createScheduledOrder, getPendingScheduledOrders, markScheduledOrderSent, cancelScheduledOrder,
