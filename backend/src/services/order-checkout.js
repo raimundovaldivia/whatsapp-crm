@@ -180,18 +180,22 @@ function canOfferAutoConfirmation(draft, message, history, now) {
   const texts = [...recent.map(m => m.content), message];
   for (const value of texts.reverse()) {
     const text = key(value);
-    if (!text || /[?¿]/u.test(text) || /\b(?:cotiz\w*|precio|cuanto|link|enlace|pero|depende|si (?:hay|llega|pueden)|no (?:lo |las? )?(?:quiero|mand(?:en|es)|envi(?:en|es)|confirm\w*)|cancel\w*|anul\w*|te aviso|quizas|tal vez|solo (?:estoy )?(?:viendo|consultando)|para pensarlo)\b/u.test(text)) return false;
+    if (!text) continue;
+    if (/[?¿]/u.test(text) || /\b(?:cotiz\w*|precio|cuanto|link|enlace|pero|depende|si (?:hay|llega|pueden)|no (?:lo |las? )?(?:quiero|mand(?:en|es)|envi(?:en|es)|confirm\w*|compres?|despach\w*|reserv\w*)|cancel\w*|anul\w*|te aviso|quizas|tal vez|solo (?:estoy )?(?:viendo|consultando)|para pensarlo)\b/u.test(text)) return false;
     if (isPurchaseDecline(value) || isMarketingOptOut(value)
       || /^(?:no|nop|nope)[.!]*$/u.test(text)) return false;
 
     // Recognize a tray selection separately from the address and earlier price inquiry.
-    const selectsTray = /^(?:un[ao]?|dos|tres|cuatro|cinco|[1-9]\d*)\s+bandejas?(?:\s+(?:de\s+(?:20|30)|m|l|xl|jumbo|mixt[ao]s?|blanc[ao]s?|cafes?))*(?:\s+por\s+favor)?[.!]*$/u;
+    const selectsTray = /^(?:un[ao]?|dos|tres|cuatro|cinco|[1-9]\d*)\s+bandejas?(?:\s+(?:(?:de\s+)?(?:20|30)|(?:de\s+)?huev(?:os|itos)|m|l|xl|jumbo|mixt[ao]s?|blanc[ao]s?|cafes?))*(?:\s+para\s+(?:hoy|manana))?[.!]*$/u;
     const selectsEggSize = /^[1-9]\d*\s+de\s+(?:20|30)\s+(?:(?:medianos?|grandes?|extragrandes?)\s+)?(?:m|l|xl|jumbo)(?:\s+\$\s*\d[\d.]*)?[.!]*$/u;
+    const selection = text
+      .replace(/^(?:(?:hola|buen(?:os)? dias?|buenas (?:tardes|noches)|buenas|por favor|porfa|necesito huevos)\b[,!.:\s]*)+/u, '')
+      .replace(/(?:[,!.\s]+(?:por favor|porfa|(?:muchas )?gracias))[.!]*$/u, '');
     const lines = String(value || '').split(/\r?\n/u).map(key).filter(Boolean);
-    const selectionLine = /^necesito\s+huevos\b/u.test(lines[0] || '') ? lines[1] : lines[0];
-    if (selectsTray.test(selectionLine || '') || selectsEggSize.test(text)) return true;
+    const trayWithAddress = /^necesito\s+huevos\b/u.test(lines[0] || '') && selectsTray.test(lines[1] || '');
+    if (trayWithAddress || selectsTray.test(selection) || selectsEggSize.test(selection)) return true;
 
-    const quantity = text.match(/^(?:(?:si+|ok|ya|dale)[ ,.!]+)?(?:quiero|necesito|dame|deme|manda(?:me|nos)|envia(?:me|nos)|anota(?:me|nos)|me llevo|voy a llevar)\s+(?:(?:las?|los?)\s+)?(?:un[ao]?|dos|tres|cuatro|cinco|\d+)\b[ ,.!]*(.*)$/u);
+    const quantity = selection.match(/^(?:(?:si+|ok|ya|dale)[ ,.!]+)?(?:quiero|necesito|dame|deme|manda(?:me|nos)|envia(?:me|nos)|anota(?:me|nos)|me llevo|voy a llevar)\s+(?:(?:las?|los?)\s+)?(?:un[ao]?|dos|tres|cuatro|cinco|\d+)\b[ ,.!]*(.*)$/u);
     if (quantity && /^(?:$|(?:bandejas?|cajas?|packs?|docenas?|huevos?|jumbo|xl|l|m|s|cafes?|blanc[oa]s?|mixt[oa]s?|por ?favor|porfa|gracias|para (?:hoy|manana)|mas adelante compro mas)\b)/u.test(quantity[1])) return true;
   }
   return false;
