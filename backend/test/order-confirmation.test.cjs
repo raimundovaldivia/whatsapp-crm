@@ -1564,3 +1564,79 @@ for (const [text, grade, qty] of [
   assert.equal(saved.customer_phone, original.customer_phone);
   assert.equal(f.calls.orders.length, 0);
 });
+
+const campaignCartProducts = [
+  { id: 61, sku: 'DR-EGG-V2-M-30-CAFE', title: 'Huevos M cafés · Bandeja de 30', price: 8990, stock: 10 },
+  { id: 71, sku: 'DR-EGG-V2-XL-30-MIXTO', title: 'Huevos XL mixtos · Bandeja de 30', price: 11990, stock: 10 },
+  { id: 72, sku: 'DR-EGG-V2-XL-30-CAFE', title: 'Huevos XL cafés · Bandeja de 30', price: 12990, stock: 10 },
+  { id: 81, sku: 'DR-EGG-V2-M-180-CAFE', title: 'Huevos M cafés · Caja de 180', price: 40000, stock: 10 },
+];
+const [campaignM, campaignXL, campaignCoffeeXL, campaignBox] = campaignCartProducts;
+const campaignCartNow = '2027-01-02T01:09:00Z';
+const fixedCartOffer = (product, price, minimum, settings = {}) => ({
+  id: product.id, product_id: String(product.id), product_title: product.title, message_id: 100,
+  offer_price: price, scope: { min_units: minimum }, status: 'sent',
+  sent_at: '2027-01-01T23:44:00Z', expires_at: '2027-01-02T12:12:00Z', ...settings,
+});
+const cartMOffer = fixedCartOffer(campaignM, 5900, 2);
+const cartBoxOffer = fixedCartOffer(campaignBox, 28500, 1);
+const cartLine = (product, quantity) => ({ product_id: String(product.id), product_name: product.title, quantity });
+
+test('campaña M a XL: conversación de Pablo recalcula el pedido con la base vigente', async () => {
+  const history = [
+    { direction: 'outbound', content: '1 bandeja XL a $9.000 o 2 XL a $16.000.', created_at: '2026-12-15T19:53:00Z' },
+    { direction: 'outbound', id: 100, content: 'M cafés a $5.900 desde 2 bandejas y caja M a $28.500.', created_at: '2027-01-01T23:44:00Z' },
+  ];
+  const f = fixture({ history, trackState: true, webPricing: true,
+    products: campaignCartProducts,
+    boxAd: { ad_id: require('../src/services/diez-rios-box-ad').XL_OPENING_AD_IDS[0], message_id: 9 },
+    pool: { query: async sql => ({ rows: sql.includes('FROM box_ad_customers')
+      ? [{ ad_id: require('../src/services/diez-rios-box-ad').XL_OPENING_AD_IDS[0], entry_message_id: 9 }] : [] }) },
+    campaignOffers: [cartMOffer, cartBoxOffer, {
+      id: 99, status: 'sent', sent_at: '2026-12-29T15:00:00Z', expires_at: '2027-01-02T03:00:00Z',
+      scope: { discount_target: 'selected', discount_pct: 20, product_ids: ['61', '71', '72'],
+        meta_adset_id: '120252587156480010', holiday_format: 'trays' },
+    }],
+    draft: { items: [cartLine(campaignM, 2)], city: 'Coquimbo' },
+  });
+  const turn = async content => {
+    history.push({ direction: 'inbound', content, created_at: campaignCartNow });
+    const result = await f.pipeline.processMessage(7, 91, content, null, { now: campaignCartNow });
+    history.push({ direction: 'outbound', content: result.response, created_at: campaignCartNow });
+    return result.response;
+  };
+  assert.match(await turn('XL'), /2 bandejas de 30 huevos XL/);
+  const quote = await turn('Mixtos');
+  assert.match(quote, /2x Huevos XL mixtos.*19\.184/);
+  assert.doesNotMatch(quote, /14\.400|Huevos M cafés/);
+  assert.equal(f.calls.orders.length, 0);
+  assert.equal(f.calls.claims, 0);
+});
+
+for (const { name, items, expected, extra = [], prior = items, message = 'Estos son mis datos', offers = [cartMOffer, cartBoxOffer] } of [
+  { name: 'una bandeja M al precio normal', items: [cartLine(campaignM, 1)], expected: 8990 },
+  { name: 'dos bandejas M al precio de oferta', items: [cartLine(campaignM, 2)], expected: 11800 },
+  { name: 'tres bandejas M al precio de oferta sin tope', items: [cartLine(campaignM, 3)], expected: 17700 },
+  { name: 'una caja M accede a su propio precio', items: [cartLine(campaignBox, 1)], expected: 28500 },
+  { name: 'la caja no cuenta para el mínimo de bandejas', items: [cartLine(campaignM, 1), cartLine(campaignBox, 1)], expected: 37490 },
+  { name: 'una XL no cuenta para el mínimo de M', items: [cartLine(campaignM, 1), cartLine(campaignXL, 1)], expected: 20980 },
+  { name: 'bajar de dos a una elimina el precio guardado', items: [{ ...cartLine(campaignM, 1), locked_quote: true, promotion_offer: true, price: 5900 }],
+    prior: [cartLine(campaignM, 2)], expected: 8990 },
+  { name: 'cambiar M a XL descarta el precio guardado', items: [{ ...cartLine(campaignXL, 1), locked_quote: true, promotion_offer: true, price: 5900 }],
+    prior: [cartLine(campaignM, 1)], message: 'Quiero huevos XL mixtos', expected: 11990 },
+  { name: 'una XL usa su propia oferta vigente', items: [cartLine(campaignCoffeeXL, 1)], extra: [fixedCartOffer(campaignCoffeeXL, 10500, 1)], expected: 10500 },
+  { name: 'una oferta vencida no vuelve desde el texto anterior', items: [cartLine(campaignM, 1)],
+    offers: [{ ...cartMOffer, expires_at: '2027-01-02T00:00:00Z' }], expected: 8990 },
+]) {
+  test('campaña M a XL: ' + name, async () => {
+    const history = [{ id: 100, direction: 'outbound', content: '[Template: oferta campaña]\nHuevos M cafés · Bandeja de 30 a $5.900. ¿Qué cantidad quieres?', created_at: '2027-01-01T23:44:00Z' }];
+    const f = fixture({ history, products: campaignCartProducts, campaignOffers: [...offers, ...extra],
+      draft: { ...draft(), delivery_date: undefined, items: prior },
+      extract: previous => ({ ...previous, items }),
+    });
+    const result = await f.pipeline.processMessage(7, 91, message, null, { now: campaignCartNow });
+    assert.ok(result.response.includes('Total: $' + expected.toLocaleString('es-CL')), result.response);
+    assert.equal(f.calls.orders.length, 0);
+    assert.equal(f.calls.claims, 0);
+  });
+}

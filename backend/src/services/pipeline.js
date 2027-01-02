@@ -94,7 +94,7 @@ function folded(value) {
 
 function campaignSectorReply({ message, history, zone, promotion, products, specialPrices }) {
   if (promotion?.templateName !== campaignOffers.TEMPLATE || !promotion.active
-      || promotion.campaignDiscounts?.length || !promotion.offers.length) return null;
+      || !promotion.offers.length) return null;
 
   const previous = history.findLast(entry => entry.direction === 'outbound')?.content || '';
   if (!/¿[^?]*\b(?:sector|comuna|zona)\b[^?]*\?/iu.test(previous) || !previous.includes('$')) return null;
@@ -726,16 +726,6 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
           allowManual: !isEmpresa,
           inbound,
         });
-        if (customerPrices) {
-          xlContext = { ...xlContext, adCustomerPrices: customerPrices.specialPrices };
-          products = customerPrices.products;
-          productosTexto = shopifyApi.formatProductsForAI(products);
-          Object.assign(specialPrices, customerPrices.specialPrices);
-          specialPricesSection = [specialPricesSection, customerPrices.reply, customerPrices.salesGuidance].filter(Boolean).join('\n');
-          if (customerPrices.fresh || boxCampaign.concernsBoxes(userMessage, orderDraft, customerPrices)) {
-            boxOffer = customerPrices;
-          }
-        }
       }
       const adCopy = [ad?.headline, ad?.body].filter(Boolean).join('\n').trim();
       if (adCopy && ![...boxCampaign.EVOLUTION_AD_IDS, ...(boxCampaign.XL_OPENING_AD_IDS || []), boxCampaign.PREVIOUS_AD_ID, boxCampaign.KAPSO_EGG_AD].includes(ad.ad_id)) {
@@ -775,7 +765,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   const sentCampaignOffers = sentOffers.filter(offer => !campaignCombos.groupsOf(offer));
   const sentCampaignCombos = sentOffers.filter(campaignCombos.groupsOf);
   const structuredMessageIds = new Set(campaignOfferRows
-    .filter(offer => campaignCombos.groupsOf(offer) || campaignOffers.isDiscountOffer(offer))
+    .filter(offer => offer.message_id != null)
     .map(offer => String(offer.message_id)));
   if (structuredMessageIds.size) {
     promotionContext = promotions.fromHistory(promotionHistory.filter(entry => !structuredMessageIds.has(String(entry.id))), products, nowCl)
@@ -785,6 +775,24 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
   if (sentCampaignOffers.length) {
     personalOffer = null;
     promotionContext = campaignOffers.toPromotionContextMany(sentCampaignOffers, nowCl);
+  }
+  // A fixed-price tray campaign must use the current catalog as its baseline.
+  // Keep manually negotiated prices, but do not stack legacy ad tariffs with
+  // the campaign (including on products to which the customer switches).
+  const { isPurchasedEggTray } = require('./quantity-pricing');
+  const hasFixedTrayCampaign = sentCampaignOffers.some(offer => !campaignOffers.isDiscountOffer(offer)
+    && campaignOffers.offerProductIds(offer).some(id => products.some(product =>
+      String(product.id) === id && isPurchasedEggTray({ title: product.title, quantity: 1 }))));
+  if (hasFixedTrayCampaign && !customerPrices?.manual) customerPrices = null;
+  if (customerPrices) {
+    xlContext = { ...xlContext, adCustomerPrices: customerPrices.specialPrices };
+    products = customerPrices.products;
+    productosTexto = shopifyApi.formatProductsForAI(products);
+    Object.assign(specialPrices, customerPrices.specialPrices);
+    specialPricesSection = [specialPricesSection, customerPrices.reply, customerPrices.salesGuidance].filter(Boolean).join('\n');
+    if (!sentCampaignOffers.length && (customerPrices.fresh || boxCampaign.concernsBoxes(userMessage, orderDraft, customerPrices))) {
+      boxOffer = customerPrices;
+    }
   }
   if (personalOffer && promotionContext?.oneHourTieredGift && promotionContext.active) personalOffer = null;
   else if (personalOffer) promotionContext = null;
@@ -846,7 +854,7 @@ async function processMessageInternal(orgId, conversationId, userMessage, log, o
     && 'Diez Ríos está en Altovalsol, La Serena. Responde con esa ubicación si preguntan dónde estamos o de dónde somos, aunque también consulten por precios o despacho. La ubicación del campo y la cobertura de despacho son datos distintos. Nuestros huevos son de gallinas libres criadas en ese campo.';
   const promotionSection = [promotions.promptSection(promotionContext),
     promotionContext?.active && promotionContext.templateName === campaignOffers.TEMPLATE
-      && 'Al confirmar el sector, conserva la oferta vigente de cada producto. Si vuelves a cotizar, usa cada precio promocional con su mínimo y tope propios. La ubicación no cambia el precio. Si la cantidad de ese producto no alcanza el mínimo, da el precio ordinario para esa cantidad y menciona cómo acceder a su oferta.',
+      && 'Al confirmar el sector, conserva la oferta vigente de cada producto. Si el cliente cambia de producto, reemplaza la selección anterior y cotiza el nuevo producto con sus propias condiciones. Si vuelves a cotizar, usa cada precio promocional con su mínimo y tope propios. La ubicación no cambia el precio. Si la cantidad de ese producto no alcanza el mínimo, da el precio ordinario para esa cantidad y menciona cómo acceder a su oferta.',
     holidayBoxOfferIds.size && `Las cajas elegibles tienen ${holidayWhatsappOffer.BOX_DISCOUNT_PCT}% navideño hasta el 1 de enero inclusive. Usa los precios que calcula el pedido.`,
     holidayPrices.length && [
     'La oferta navideña para bandejas XL, L y M es válida hasta el 1 de enero inclusive.',
@@ -885,6 +893,7 @@ Trata este mensaje como continuación directa del hilo que aparece en el histori
   // Contexto que necesita el agente de pedidos para valorizar el carrito
   const orderCtx = {
     campaignProductOffers: sentCampaignOffers,
+    hasFixedTrayCampaign,
     limitedCampaignOffers: sentOffers.filter(offer => offer.scope?.shipping?.max_units != null),
     products, specialPrices, baseSpecialPrices, sentCampaignCombos, isLead: eligibleForLeadPricing && !boxOffer && promotionContext?.templateName !== keywordOffers.TEMPLATE, promotionContext,
     newEggBoxes, promotionsEnabled, recoveryHistory: options.recoveryHistory, autoConfirmReview,
@@ -3641,7 +3650,12 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const hasContactPhoneUpdate = orderDraft.items?.length && contactPhone && ordersAgent.isValidCustomerPhone(contactPhone);
   const genericTray = orderDraft.items.length === 1 && orderDraft.items[0];
   const trayUnits = genericTray && folded(genericTray.product_name || genericTray.name).match(/^bandeja(?: de)? (20|30)(?: huevos?)?$/u);
-  const trayGrade = trayUnits && folded(userMessage).trim().match(/^(?:(?:tamano|calibre) )?(jumbo|xl|l|m|s)[.!]*$/u);
+  const gradeCorrection = !autoConfirmReview && !comboSelection && !orderCtx.keywordSelection && genericTray
+    && folded(userMessage).trim().match(/^(?:(?:mejor|tamano|calibre)\s+)?(jumbo|xl|l|m|s)[.!]*$/u);
+  const existingTray = genericTray && folded(genericTray.product_name || genericTray.name)
+    .match(/\bhuevos\s+(jumbo|xl|l|m|s)\b.*\bbandeja de (20|30)\b/u);
+  const changedTrayGrade = gradeCorrection && existingTray && gradeCorrection[1] !== existingTray[1];
+  const correctedTrayUnits = trayUnits?.[1] || (changedTrayGrade && existingTray[2]);
   const unspecifiedTray = !autoConfirmReview && !comboSelection && !orderCtx.keywordSelection && !orderDraft.editing_order_id
     && eggOrderColor.trayColorWithoutGrade(userMessage);
   const pendingTrayGrade = orderDraft._tray_grade_pending;
@@ -3652,8 +3666,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const trayChoice = resolvingTray && eggOrderColor.resolveTrayGrade(products, resolvingTray,
     eggOrderColor.trayGradeChoice(previousTraySize?.content) ? previousTraySize.content : userMessage);
   let extractedDraft;
-  if (trayGrade) {
-    extractedDraft = { ...orderDraft, items: [{ product_name: `Huevos ${trayGrade[1].toUpperCase()} · Bandeja de ${trayUnits[1]}`,
+  if (gradeCorrection && correctedTrayUnits) {
+    extractedDraft = { ...orderDraft, items: [{ product_name: `Huevos ${gradeCorrection[1].toUpperCase()} · Bandeja de ${correctedTrayUnits}`,
       quantity: genericTray.quantity }] };
   } else if (hasContactPhoneUpdate) {
     extractedDraft = { ...orderDraft, customer_phone: contactPhone };
@@ -3823,7 +3837,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   // conserva la elección en los turnos siguientes ("sí", "gracias", etc.).
   const promotionApplies = promotions.appliesToDelivery(promotionContext, updatedDraft.delivery_date);
   const campaignApplies = promotionApplies && promotionContext.templateName === campaignOffers.TEMPLATE;
-  if (campaignApplies && promotionContext.campaignDiscounts?.length) {
+  if (campaignApplies) {
     updatedDraft.items = updatedDraft.items.map(item => item.locked_quote && !item.free_gift
       ? { product_name: item.product_name || item.name || item.title, quantity: item.quantity }
       : item);
@@ -3977,7 +3991,7 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
   const offerShipping = campaignShipping.apply(priced, shippingPromotion, updatedDraft.city, orderCtx.deliveryZone);
   priced = offerShipping || require('./quantity-pricing').withShipping(priced, orderCtx.shippingRule);
   let appliedTrayMenu = false;
-  if (orderCtx.promotionsEnabled && !comboOffer && !updatedDraft.editing_order_id) {
+  if (orderCtx.promotionsEnabled && !orderCtx.hasFixedTrayCampaign && !comboOffer && !updatedDraft.editing_order_id) {
     const trayMenu = require('./tray-menu-offer');
     if (trayMenu.cartFormat(priced, products)) {
       const quoteMenu = messages => trayMenu.quote(priced, products, updatedDraft, messages, orderNow, orderCtx.shippingRule);
