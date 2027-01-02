@@ -4,7 +4,8 @@ const EGG = /\b(?:huev[oa]s?|huevitos?)\b/;
 const CHEESE = /\bquesos?\b/;
 const NUMBERS = ['una|uno|un', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez'];
 const QUANTITY = new RegExp('^(\\d{1,3}|' + NUMBERS.join('|') + ')\\b');
-const LABELS = { format: 'formato', grade: 'calibre', color: 'color', pack: 'cantidad de huevos por envase', type: 'tipo', weight: 'presentación' };
+const LABELS = { format: 'formato', grade: 'calibre', color: 'color', pack: 'cantidad de huevos por envase', milk: 'tipo de leche', type: 'tipo', weight: 'presentación' };
+const CHEESE_MILK = /\b(cabra|oveja|vaca)\b/;
 const ORDER_INTRO = /^(?:(?:si|hola|buenos dias|buenas tardes|bien|perfecto|ya|entonces|y|tambien)\s+)*(?:(?:quiero|queremos|necesito|necesitamos|quisiera|quisieramos|me gustaria|nos gustaria|deme|dame|vendame|mandame|enviame|agrega|agregame|suma|sumame|anota|anotame|me llevas|me das|me interesa|prefiero|dejame|serian|la|el|los|las)\s+)*/;
 
 function categoryOf(text) {
@@ -15,9 +16,10 @@ function categoryOf(text) {
 
 function details(category, text) {
   if (category === 'cheese') {
-    const type = text.match(/\b(cabra|fresco|mantecoso|chanco|gauda|gouda|oveja|vaca)\b/)?.[1];
+    const milk = text.match(CHEESE_MILK)?.[1];
+    const type = text.match(/\b(fresco|maduro|mantecoso|chanco|gauda|gouda)s?\b/)?.[1];
     const weight = text.match(/\b(\d{2,4})\s*(?:g|gr|gramos?)\b/)?.[1];
-    return { ...(type && { type }), ...(weight && { weight }) };
+    return { ...(milk && { milk }), ...(type && { type }), ...(weight && { weight }) };
   }
   const label = text.match(/\b(cajas?|bandejas?|docenas?)\b/)?.[1];
   const format = label?.replace(/s$/, '');
@@ -30,7 +32,8 @@ function details(category, text) {
 
 function parse(message, pending) {
   if (/[¿?]/.test(message)) return null;
-  const input = normalize(message).replace(ORDER_INTRO, '').replace(/\b(?:por favor|porfa|gracias)$/, '').trim();
+  const input = normalize(message).replace(/\bquesitos?\b/g, 'queso')
+    .replace(ORDER_INTRO, '').replace(/\b(?:por favor|porfa|gracias)$/, '').trim();
   const mentioned = categoryOf(input);
   const category = mentioned || pending?.category;
   if (!category || (EGG.test(input) && CHEESE.test(input))) return null;
@@ -44,7 +47,7 @@ function parse(message, pending) {
   const fields = details(category, body);
   const allowed = category === 'eggs'
     ? /^(?:huev[oa]s?|huevitos?|de|del|la|el|campo|gallinas?|libres?|para|casa|cajas?|bandejas?|docenas?|jumbo|xl|l|m|s|cafes?|blanc[oa]s?|mixt[oa]s?|solo|tamano|calibre|formato|unidades?|12|20|30|100|120|180)$/
-    : /^(?:quesos?|de|del|la|el|piezas?|unidades?|cabra|fresco|mantecoso|chanco|gauda|gouda|oveja|vaca|g|gr|gramos?|\d{2,4})$/;
+    : /^(?:quesos?|de|del|la|el|leche|piezas?|unidades?|cabra|frescos?|maduros?|mantecosos?|chancos?|gaudas?|goudas?|oveja|vaca|g|gr|gramos?|\d{2,4})$/;
   if (body && !body.split(' ').every(word => allowed.test(word))) return null;
   if (!mentioned && !pending) return null;
   if (!mentioned && !Object.keys(fields).length && !hasQuantity) return null;
@@ -81,7 +84,12 @@ function selectCategory(message, draft, products) {
     const exact = catalog.some(item => Object.entries(request.fields).every(([key, value]) => details(category, normalize(item.title))[key] === value));
     if (exact) return null;
   }
-  const fields = { ...(!startsNew && previous.fields), ...request.fields };
+  const previousFields = { ...(!startsNew && previous.fields) };
+  if (category === 'cheese' && CHEESE_MILK.test(previousFields.type || '')) {
+    previousFields.milk = previousFields.type;
+    delete previousFields.type;
+  }
+  const fields = { ...previousFields, ...request.fields };
   const quantity = request.quantity ?? (!startsNew ? previous.quantity : undefined);
   const draftForSelection = { ...draft, items };
   delete draftForSelection._reviewed_order;
@@ -89,11 +97,11 @@ function selectCategory(message, draft, products) {
   const choices = catalog.map(item => ({ item, fields: details(category, normalize(item.title)) }))
     .filter(choice => Object.entries(fields).every(([key, value]) => choice.fields[key] === value));
   if (!choices.length) {
-    const name = category === 'eggs' ? 'huevos' : fields.type ? 'queso ' + (fields.type === 'cabra' ? 'de cabra' : fields.type) : 'queso';
+    const name = category === 'eggs' ? 'huevos' : ['queso', fields.type, fields.milk && 'de ' + fields.milk].filter(Boolean).join(' ');
     const options = [...new Set(catalog.map(item => item.title))].slice(0, 4);
     const response = options.length
       ? 'Esa opción de ' + name + ' no está disponible. ¿Te sirve ' + options.join(' o ') + '?'
-      : 'Por ahora no tenemos ' + (category === 'cheese' && !fields.type ? 'quesos' : name) + ' disponibles.';
+      : 'Por ahora no tenemos ' + (name === 'queso' ? 'quesos' : name) + ' disponibles.';
     if (options.length) draftForSelection._catalog_category_pending = { category, fields: {}, quantity };
     return { draft: draftForSelection, response };
   }
@@ -103,7 +111,7 @@ function selectCategory(message, draft, products) {
       product_name: item.title, product_id: item.product_id, variant_id: item.variant_id, quantity,
     }] } };
   }
-  const dimension = (category === 'eggs' ? ['format', 'grade', 'pack', 'color'] : ['type', 'weight'])
+  const dimension = (category === 'eggs' ? ['format', 'grade', 'pack', 'color'] : ['type', 'milk', 'weight'])
     .map(field => ({ field, values: [...new Set(choices.map(choice => choice.fields[field]).filter(Boolean))] }))
     .find(({ values }) => values.length > 1);
   const awaitingQuantity = choices.length === 1 && !quantity;
