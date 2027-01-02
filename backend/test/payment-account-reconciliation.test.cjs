@@ -447,3 +447,80 @@ test('transfer credit stays on the customer account across months and does not m
     assert.equal(accounts.find(row => row.customer_name === 'Cliente C').credit_balance, 300);
   }
 });
+
+test('partial and full credit refunds preserve the original payment and post the outgoing movements once', async t => {
+  const { engine, db } = await database();
+  t.after(() => engine.close());
+  await engine.exec(`
+    INSERT INTO organizations(id,name,slug) VALUES(1,'A','a'), (2,'B','b');
+    INSERT INTO users(id,organization_id,email,password_hash,name) VALUES
+      (11,1,'caja@example.test','fixture','Caja principal'),
+      (12,2,'otra@example.test','fixture','Otra caja'),
+      (13,1,'admin@example.test','fixture','Operador');
+    INSERT INTO conversations(id,organization_id,phone_number) VALUES(11,1,'56912345678');
+    INSERT INTO orders(id,organization_id,conversation_id,customer_phone,customer_name,items,total_price,status,payment_method,created_at,delivered_at)
+      VALUES (741,1,11,'56912345678','Cliente de prueba','[]',10000,'paid','transferencia','2026-11-10','2026-11-10'),
+             (892,1,11,'56912345678','Cliente de prueba','[]',19184,'entregado','transferencia','2026-12-08','2026-12-09');
+    INSERT INTO payment_proofs(id,organization_id,conversation_id,order_id,media_id,status,verification_method,created_at)
+      VALUES (100,1,11,741,'transferencia-original','verified','chat_payment','2026-11-10');
+    INSERT INTO payment_account_credits (proof_id,organization_id,order_id,customer_phone,customer_name,amount,created_at)
+      VALUES (100,1,741,'56912345678','Cliente de prueba',128,'2026-11-10T12:00:00Z');
+  `);
+  const { randomUUID } = require('node:crypto');
+  const { recordCreditRefund, getRefundReceipt, listBankRefunds } = require('../src/services/payment-account-refunds');
+  const { report } = require('../src/services/cash-register');
+  const { getAccounts } = load('src/services/payment-accounts.js', { '../db/database': db });
+  const pool = db.getPool();
+  const first = {
+    proofId: 100, amount: 28, expectedBalance: 128, method: 'efectivo', refundedOn: '2026-12-10',
+    responsibleId: 11, requestId: randomUUID(), reason: 'Transferencia en exceso',
+  };
+  await assert.rejects(recordCreditRefund(pool, 2, 12, first), { status: 404 });
+  await assert.rejects(recordCreditRefund(pool, 1, 13, { ...first, responsibleId: 12 }), { status: 400 });
+  await assert.rejects(recordCreditRefund(pool, 1, 13, { ...first, amount: 129 }), { status: 409 });
+  await assert.rejects(recordCreditRefund(pool, 1, 13, { ...first, amount: 1.5 }), { status: 400 });
+  await assert.rejects(recordCreditRefund(pool, 1, 13, {
+    ...first, receipt: { type: 'image/jpeg', base64: Buffer.from('archivo incorrecto').toString('base64') },
+  }), { status: 400 });
+  const cashRefund = await recordCreditRefund(pool, 1, 13, first);
+  assert.equal(cashRefund.remaining, 100);
+  assert.deepEqual(await recordCreditRefund(pool, 1, 13, first), { ...cashRefund, alreadyRecorded: true });
+  await assert.rejects(recordCreditRefund(pool, 1, 13, { ...first, amount: 29 }), { status: 409 });
+  await assert.rejects(recordCreditRefund(pool, 1, 13, { ...first, requestId: randomUUID() }), { status: 409 });
+  assert.equal((await getAccounts(1, '2026-12')).accounts[0].credit_balance, 100);
+
+  const receipt = { type: 'application/pdf', base64: Buffer.from('%PDF-1.4\n% Fixture').toString('base64') };
+  const second = { ...first, amount: 60, expectedBalance: 100, method: 'transferencia',
+    refundedOn: '2026-12-11', receipt, requestId: randomUUID() };
+  const bankRefund = await recordCreditRefund(pool, 1, 13, second);
+  assert.equal(bankRefund.remaining, 40);
+  const last = { ...second, amount: 40, expectedBalance: 40, requestId: randomUUID() };
+  await assert.rejects(recordCreditRefund(pool, 1, 13, last), { status: 409 });
+  assert.equal((await recordCreditRefund(pool, 1, 13, { ...last, method: 'otro', receipt: null })).remaining, 0);
+  assert.equal((await getAccounts(1, '2026-11')).accounts[0].credit_balance, 128);
+  const { accounts, summary } = await getAccounts(1, '2026-12');
+  const account = accounts[0];
+  assert.equal(account.credit_balance, 0);
+  assert.equal(account.credits[0].original_amount, 128);
+  assert.deepEqual(Array.from(account.credits[0].refunds, refund => refund.amount), [40, 60, 28]);
+  assert.equal(account.orders.find(order => order.id === '892').balance, 19184);
+  assert.equal(summary.receivable, 19184);
+  assert.equal((await getAccounts(1, '2027-01')).accounts[0].credits[0].refunds.length, 3);
+  const proof = (await engine.query('SELECT media_id, status, order_id FROM payment_proofs WHERE id=100')).rows[0];
+  assert.deepEqual(proof, { media_id: 'transferencia-original', status: 'verified', order_id: 741 });
+
+  const cash = await report(pool, 1, '2026-12-10', '2026-12-11');
+  assert.equal(cash.adjustments, -28);
+  assert.equal(cash.byDriver[0].driver, 'Caja principal');
+  assert.equal(cash.byDriver[0].expectedCash, -28);
+  assert.equal(cash.byDay[0].day, '2026-12-10');
+  assert.equal((await report(pool, 1, '2026-12-11', '2026-12-11')).adjustments, 0);
+  const expenses = await listBankRefunds(pool, 1);
+  assert.equal(expenses.length, 1);
+  assert.equal(expenses[0].amount, 60);
+  assert.equal(expenses[0].order_label, '#DR-741');
+  assert.deepEqual(await listBankRefunds(pool, 2), []);
+  const stored = await getRefundReceipt(pool, 1, String(bankRefund.id));
+  assert.equal(Buffer.from(stored.receipt_data).toString('base64'), receipt.base64);
+  assert.equal(await getRefundReceipt(pool, 2, String(bankRefund.id)), undefined);
+});

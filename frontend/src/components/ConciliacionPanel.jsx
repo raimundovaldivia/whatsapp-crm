@@ -11,6 +11,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../utils/api.js';
 import { Upload, RotateCcw, Check, X, Search, Undo2, FileText } from 'lucide-react';
+import { CreditRefundTable } from './CreditRefundHistory.jsx';
 import * as ui from '../ui.js';
 import { crmOrderLabel } from '../utils/order-reference.js';
 
@@ -25,6 +26,7 @@ const CONF = {
 export default function ConciliacionPanel({ colors }) {
   const [view, setView]         = useState('pending');   // pending | matched | ignored | statements
   const [rows, setRows]         = useState([]);
+  const [expenses, setExpenses] = useState([]);
   const [stats, setStats]       = useState(null);
   const [statements, setStatements] = useState([]);
   const [loading, setLoading]   = useState(true);
@@ -37,23 +39,28 @@ export default function ConciliacionPanel({ colors }) {
   const [manualOrders, setManualOrders] = useState([]);
   const [manualSel, setManualSel] = useState({});        // `${source}_${id}` → order
   const fileRef = useRef(null);
+  const loadSequence = useRef(0);
 
   const load = useCallback(async () => {
+    const request = ++loadSequence.current;
     setLoading(true); setError('');
     try {
       const [st, data] = await Promise.all([
         api.get('/reconciliation/stats'),
         view === 'pending'    ? api.get('/reconciliation/suggestions')
         : view === 'statements' ? api.get('/reconciliation/statements')
+        : view === 'expenses' ? api.get('/reconciliation/expenses')
         : api.get(`/reconciliation/movements?status=${view}`),
       ]);
+      if (request !== loadSequence.current) return;
       setStats(st.data.stats);
       if (view === 'pending') setRows(data.data.movements || []);
       else if (view === 'statements') setStatements(data.data.statements || []);
+      else if (view === 'expenses') setExpenses(data.data.movements || []);
       else setRows(data.data.movements || []);
     } catch (e) {
-      setError(e.response?.data?.error || e.message);
-    } finally { setLoading(false); }
+      if (request === loadSequence.current) setError(e.response?.data?.error || e.message);
+    } finally { if (request === loadSequence.current) setLoading(false); }
   }, [view]);
 
   useEffect(() => { load(); }, [load]);
@@ -148,7 +155,7 @@ export default function ConciliacionPanel({ colors }) {
           <Upload size={13} /> {uploading ? 'Leyendo cartola…' : 'Subir cartola (PDF Santander)'}
         </button>
         <div style={{ display: 'flex', gap: '4px', backgroundColor: colors.bgSecondary, borderRadius: '8px', padding: '3px' }}>
-          {[['pending', `Por conciliar${stats ? ` (${stats.pending})` : ''}`], ['matched', `Conciliados${stats ? ` (${stats.matched})` : ''}`], ['ignored', `Ignorados${stats ? ` (${stats.ignored})` : ''}`], ['statements', 'Cartolas']].map(([k, l]) => (
+          {[['pending', `Por conciliar${stats ? ` (${stats.pending})` : ''}`], ['matched', `Conciliados${stats ? ` (${stats.matched})` : ''}`], ['ignored', `Ignorados${stats ? ` (${stats.ignored})` : ''}`], ['statements', 'Cartolas'], ['expenses', 'Egresos bancarios']].map(([k, l]) => (
             <button key={k} onClick={() => setView(k)} style={{ padding: '4px 12px', borderRadius: '6px', fontSize: '12px', fontWeight: 600, border: 'none', cursor: 'pointer', backgroundColor: view === k ? colors.bgPanel : 'transparent', color: view === k ? colors.textPrimary : colors.textMuted }}>{l}</button>
           ))}
         </div>
@@ -170,6 +177,12 @@ export default function ConciliacionPanel({ colors }) {
       {notice && <div style={{ fontSize: '12px', color: colors.green, backgroundColor: colors.green + '12', border: `1px solid ${colors.green}44`, borderRadius: '8px', padding: '8px 12px' }}>{notice}</div>}
       {error  && <div style={{ fontSize: '12px', color: colors.dangerSoft, backgroundColor: colors.dangerSoft + '12', border: `1px solid ${colors.dangerSoft}44`, borderRadius: '8px', padding: '8px 12px' }}>{error}</div>}
       {loading && <div style={{ color: colors.textMuted, fontSize: '13px' }}>Cargando…</div>}
+
+      {!loading && view === 'expenses' && (
+        <section aria-label="Egresos bancarios por devolución">
+          <CreditRefundTable rows={expenses} colors={colors} buttonStyle={btn()} />
+        </section>
+      )}
 
       {/* ── Cartolas subidas ── */}
       {!loading && view === 'statements' && (

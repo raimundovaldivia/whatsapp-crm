@@ -12,6 +12,7 @@ const db            = require('../db/database');
 const { analyzePaymentProof } = require('../services/analyzePaymentProof');
 const { getPaymentProofMedia } = require('../services/payment-proof-media');
 const paymentAccounts = require('../services/payment-accounts');
+const { recordCreditRefund, getRefundReceipt } = require('../services/payment-account-refunds');
 const chatProofs = require('../services/chat-payment-proofs');
 const { recordInstallment } = require('../services/order-installments');
 const { requireAuth, requireRole } = require('../middleware/auth');
@@ -60,6 +61,32 @@ router.post('/accounts/installments', canReviewProofs, async (req, res) => {
   } catch (err) {
     if (!err.status) console.error('[Payments/installments]', err.message);
     res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo registrar el abono.' });
+  }
+});
+
+router.post('/accounts/refunds', canReviewProofs, async (req, res) => {
+  try {
+    const result = await recordCreditRefund(db.getPool(), req.orgId, req.userId, req.body);
+    res.json({ success: true, ...result });
+  } catch (err) {
+    if (!err.status) console.error('[Payments/refunds]', err.message);
+    res.status(err.status || 500).json({ error: err.status ? err.message : 'No se pudo registrar la devolución.' });
+  }
+});
+
+router.get('/accounts/refunds/:id/receipt', canReviewProofs, async (req, res) => {
+  try {
+    const receipt = await getRefundReceipt(db.getPool(), req.orgId, req.params.id);
+    if (!receipt) return res.status(404).json({ error: 'Comprobante no encontrado.' });
+    res.set({
+      'Content-Type': receipt.receipt_type,
+      'Content-Disposition': 'attachment',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    }).send(receipt.receipt_data);
+  } catch (err) {
+    console.error('[Payments/refunds/receipt]', err.message);
+    res.status(500).json({ error: 'No se pudo descargar el comprobante.' });
   }
 });
 

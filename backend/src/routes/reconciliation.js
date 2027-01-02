@@ -14,6 +14,8 @@
 const express = require('express');
 const router  = express.Router();
 const { requireAuth, requireRole } = require('../middleware/auth');
+const { getPool } = require('../db/database');
+const { listBankRefunds } = require('../services/payment-account-refunds');
 const recon   = require('../services/reconciliation');
 
 router.use(requireAuth);
@@ -47,6 +49,16 @@ router.get('/movements', async (req, res) => {
     const { status, from, to } = req.query;
     res.json({ success: true, movements: await recon.listMovements(req.orgId, { status: status || null, from: from || null, to: to || null }) });
   } catch (err) { res.status(500).json({ success: false, error: err.message }); }
+});
+
+router.get('/expenses', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ movements: await listBankRefunds(getPool(), req.orgId) });
+  } catch (err) {
+    console.error('[Reconciliation/expenses]', err.message);
+    res.status(500).json({ error: 'No se pudieron cargar los egresos bancarios.' });
+  }
 });
 
 router.get('/statements', async (req, res) => {

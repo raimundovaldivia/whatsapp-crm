@@ -115,6 +115,10 @@ async function ensurePaymentAccountCredits(client) {
   `);
 }
 
+async function ensurePaymentAccountRefunds(client) {
+  await client.query(require('node:fs').readFileSync(require('node:path').join(__dirname, 'payment-account-refunds.sql'), 'utf8'));
+}
+
 async function ensureCollectionHoldColumns(client) {
   await client.query(`
     ALTER TABLE orders ADD COLUMN IF NOT EXISTS collection_phone TEXT;
@@ -2233,6 +2237,7 @@ async function setupDatabase() {
     await ensureDeliveryCashCollections(client);
     await ensureDeliveryCashTransferStatus(client);
     await ensurePaymentAccountCredits(client);
+    await ensurePaymentAccountRefunds(client);
     await ensurePaymentProofOrderLinks(client);
     await ensureOrderPaymentHistory(client);
     await ensureRepurchaseIntervalColumn(client);
@@ -2246,4 +2251,4 @@ async function setupDatabase() {
   }
 }
 
-module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };
+module.exports = { setupDatabase, ensureDeliveryCashCollections, ensureDeliveryCashTransferStatus, ensureBillingProfilesSchema, ensureMessageReactionsColumn, ensureMessageReplyQuoteColumn, ensureDispatchAddressColumns, ensureWebOrderNoticeWordings, ensureOrderNoticeLanes, ensureCollectionHoldColumns, ensureRepurchaseIntervalColumn, ensurePaymentResetColumns, ensureOrderInstallments, ensurePaymentAccountCredits, ensurePaymentAccountRefunds, ensureOrderPaymentHistory, ensurePaymentProofOrderLinks, ensureBroadcastEvolutionClaims, ensureCustomerStatisticsSchema, ensureWarehouseSalesSchema, ensureDispatchDetails };

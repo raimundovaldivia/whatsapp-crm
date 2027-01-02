@@ -33,6 +33,7 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
   const expenseCash = report ? report.expenses - numbers.outside : 0;
   const expected = report ? numbers.opening + report.cash + (report.adjustments || 0) - expenseCash - numbers.withdrawn : 0;
   const difference = numbers.counted - expected;
+  const creditRefunds = (report?.movements || []).filter(row => row.refund_id != null);
   function download() {
     if (!report || invalid) return;
     const rows = [
@@ -123,6 +124,13 @@ export default function CajaRepartos({ colors, onShowExpenses }) {
         {report.receipts.map(row => <div key={row.key} style={{ padding: '10px 0', borderBottom: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', gap: 12 }}><div>{row.customer} · {row.label}<div style={{ color: colors.textSecondary, fontSize: 12 }}>{row.day} · {row.driver}</div></div><strong>{clp(row.cash)}</strong></div>)}
         {report.unresolved.length > 0 && <p style={{ color: colors.yellow, fontSize: 12 }}>Por revisar: {report.unresolved.map(row => row.label).join(', ')}</p>}
       </div>
+      {creditRefunds.length > 0 && <div style={{ ...box, marginTop: 14 }}>
+        <h4 style={{ marginTop: 0 }}>Devoluciones de saldo a favor en efectivo</h4>
+        {creditRefunds.map(row => <div key={row.refund_id} style={{ padding:'10px 0', borderBottom:`1px solid ${colors.border}`, display:'flex', justifyContent:'space-between', gap:12 }}>
+          <div>{row.customer_name || 'Cliente'} · {row.order_label}<div style={{ color:colors.textSecondary, fontSize:12 }}>{row.day} · {row.driver_name}</div></div>
+          <strong>{clp(row.amount)}</strong>
+        </div>)}
+      </div>}
       {!!report.transferInstallments?.length && <div style={{ ...box, marginTop: 14 }}>
         <h4 style={{ marginTop: 0 }}>Abonos por transferencia ({report.transferInstallments.length})</h4>
         {report.transferInstallments.map(row => <div key={row.key} style={{ padding: '10px 0', borderBottom: `1px solid ${colors.border}`, display: 'flex', justifyContent: 'space-between', gap: 12 }}>

@@ -161,11 +161,19 @@ async function report(pool, orgId, from, to) {
     pool.query(`SELECT amount,driver_user_id,driver_name,TO_CHAR(((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Santiago')::date,'YYYY-MM-DD') AS day
       FROM delivery_expenses WHERE organization_id=$1
       AND ((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date`, [orgId, from, to]),
-    pool.query(`SELECT m.return_id,m.amount,m.created_at,r.driver_user_id,u.name AS driver_name
+    pool.query(`SELECT m.return_id,m.amount,m.created_at,r.driver_user_id,u.name AS driver_name,
+        TO_CHAR((m.created_at AT TIME ZONE 'America/Santiago')::date, 'YYYY-MM-DD') AS day,
+        NULL::bigint AS refund_id, NULL::text AS customer_name, NULL::text AS order_label
       FROM return_money_movements m LEFT JOIN order_returns r ON r.id=m.return_id AND r.organization_id=m.organization_id
       LEFT JOIN users u ON u.id=r.driver_user_id AND u.organization_id=m.organization_id
       WHERE m.organization_id=$1 AND m.method='efectivo'
-      AND (m.created_at AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date ORDER BY m.created_at`, [orgId,from,to]),
+      AND (m.created_at AT TIME ZONE 'America/Santiago')::date BETWEEN $2::date AND $3::date
+      UNION ALL
+      SELECT NULL, -r.amount, r.created_at, r.responsible_id, r.responsible_name, TO_CHAR(r.refunded_on, 'YYYY-MM-DD'),
+        r.id, c.customer_name, CONCAT('#DR-',c.order_id)
+      FROM payment_account_refunds r JOIN payment_account_credits c USING (organization_id, proof_id)
+      WHERE r.organization_id=$1 AND r.method='efectivo' AND r.refunded_on BETWEEN $2::date AND $3::date
+      ORDER BY day, created_at`, [orgId,from,to]),
     pool.query(`SELECT o.id, o.customer_name, o.payment_cash_amount,
       o.warehouse_payment_receiver_id AS driver_user_id, COALESCE(NULLIF(u.name, ''), u.email) AS driver_name,
       o.payment_marked_at AT TIME ZONE 'UTC' AS paid_at,
@@ -191,7 +199,7 @@ async function report(pool, orgId, from, to) {
   const days=new Map(result.byDay.map(row=>[row.day,{...row,adjustments:0}]));
   const drivers=new Map(result.byDriver.map(row=>[row.driverId == null ? `name:${row.driver}` : `id:${row.driverId}`,{...row}]));
   for(const movement of movements.rows){
-    const amount=Number(movement.amount)||0;const day=dayOf(movement.created_at);
+    const amount=Number(movement.amount)||0;const day=movement.day;
     if(!days.has(day))days.set(day,{day,cash:0,expenses:0,adjustments:0});days.get(day).adjustments+=amount;
     const key=movement.driver_user_id==null?`name:${movement.driver_name||'Sin repartidor'}`:`id:${movement.driver_user_id}`;
     if(!drivers.has(key))drivers.set(key,{key,driverId:movement.driver_user_id??null,driver:movement.driver_name||'Sin repartidor',deliveries:0,cashDeliveries:0,cash:0,expenses:0,adjustments:0,unresolved:0,expectedCash:0});

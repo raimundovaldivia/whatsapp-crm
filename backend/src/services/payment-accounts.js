@@ -175,9 +175,21 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
            FROM order_installments WHERE organization_id=$1 ORDER BY payment_at, id`, [orgId]
     ),
     pool.query(
-      `SELECT proof_id, order_id, customer_phone, customer_name, amount, created_at
-         FROM payment_account_credits WHERE organization_id=$1 AND created_at < $2 ORDER BY created_at DESC, proof_id DESC`,
-      [orgId, bounds.end.toISOString()]
+      `SELECT c.proof_id, c.order_id, c.customer_phone, c.customer_name, c.amount, c.created_at,
+              COALESCE(r.total, 0) AS refunded_amount, r.history,
+              (c.created_at < ($2::date::timestamp AT TIME ZONE 'America/Santiago')) AS credit_in_period
+         FROM payment_account_credits c
+         LEFT JOIN LATERAL (
+           SELECT SUM(amount) AS total, jsonb_agg(jsonb_build_object(
+             'id', id::text, 'amount', amount, 'method', method, 'refunded_on', refunded_on,
+             'responsible_name', responsible_name, 'reason', reason, 'has_receipt', receipt_type IS NOT NULL
+           ) ORDER BY refunded_on DESC, id DESC) AS history
+           FROM payment_account_refunds
+           WHERE organization_id=c.organization_id AND proof_id=c.proof_id AND refunded_on < $2::date
+         ) r ON TRUE
+         WHERE c.organization_id=$1 AND (c.created_at < ($2::date::timestamp AT TIME ZONE 'America/Santiago') OR r.total IS NOT NULL)
+         ORDER BY c.created_at DESC, c.proof_id DESC`,
+      [orgId, bounds.end.toISOString().slice(0, 10)]
     ),
     paymentHistoryViewer == null ? null : getPaymentHistory(pool, orgId, bounds.key),
   ]);
@@ -309,8 +321,11 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
     });
     if (!creditsByAccount.has(key)) creditsByAccount.set(key, []);
     creditsByAccount.get(key).push({
-      id: credit.proof_id, order_label: `#DR-${credit.order_id}`,
-      amount: Number(credit.amount), date: asDate(credit.created_at).toISOString(),
+      id: credit.proof_id, order_id: credit.order_id, order_label: `#DR-${credit.order_id}`,
+      original_amount: Number(credit.amount),
+      amount: credit.credit_in_period === false ? 0 : Number(credit.amount) - Number(credit.refunded_amount || 0),
+      refunds: credit.history || [],
+      date: asDate(credit.created_at).toISOString(),
     });
   }
 
@@ -339,7 +354,7 @@ async function getAccounts(orgId, month, { includeDeliveryRoutes = false, canEdi
       }
     }
     const closing = opening + charges - payments;
-    if (!entries.length && closing === 0 && creditBalance === 0) continue;
+    if (!entries.length && closing === 0 && !credits.length) continue;
     result.push({
       ...account, opening_balance: opening, charges, payments,
       cash_payments: cashPayments, transfer_payments: transferPayments, other_payments: otherPayments, closing_balance: closing,

@@ -6,6 +6,8 @@ import { fetchPaymentProofImage } from '../utils/payment-proof-image.js';
 import { useTheme } from '../theme.js';
 import './PaymentAccountsPanel.css';
 import OrderPaymentDialog from './OrderPaymentDialog.jsx';
+import CreditRefundDialog from './CreditRefundDialog.jsx';
+import { CreditRefundReceipt, CreditRefundTable } from './CreditRefundHistory.jsx';
 import PaymentProofPdf from './PaymentProofPdf.jsx';
 import { collectionOrders, groupByDeliveryRoute, matchesCollectionSearch, orderPaymentEditPayload, saveCollectionPayment } from '../utils/account-collection.mjs';
 
@@ -158,6 +160,10 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const [onlyMyPayments, setOnlyMyPayments] = useState(true);
   const [historyQuery, setHistoryQuery] = useState('');
   const viewingHistory = view === 'payment-history';
+  const viewingRefunds = view === 'refunds';
+  const viewingMovements = viewingHistory || viewingRefunds;
+  const [refundCredit, setRefundCredit] = useState(null);
+  const [refundQuery, setRefundQuery] = useState('');
   const [orderSort, setOrderSort] = useState('newest');
   const [chargeFrom, setChargeFrom] = useState('');
   const [chargeTo, setChargeTo] = useState('');
@@ -583,7 +589,8 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
     if (onlyDebtors && Number(account.closing_balance) <= 0) return [];
     if (matchesCollectionSearch(query, { name: account.customer_name, phone: account.customer_phone })) return [account];
     const orders = account.orders.filter(order => matchesCollectionSearch(query, { label: order.label, phone: order.customer_phone }));
-    return orders.length ? [{ ...account, orders }] : [];
+    const credits = (account.credits || []).filter(credit => matchesCollectionSearch(query, { label: credit.order_label }));
+    return orders.length ? [{ ...account, orders }] : credits.length ? [{ ...account, orders, credits }] : [];
   }), [filteredAccounts, onlyDebtors, query]);
 
   const orders = useMemo(() => collectionOrders(filteredAccounts, month, { query, onlyDebtors, from, to, byDelivery }), [filteredAccounts, month, query, onlyDebtors, from, to, byDelivery]);
@@ -634,6 +641,17 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
   const views = [['accounts','Por cuentas'],['orders','Por pedidos'],['dates','Por fechas']];
   if (data?.delivery_routes_available) views.push(['routes','Por rutas']);
   if (data?.payment_history || viewingHistory) views.push(['payment-history', 'Historial de pagos']);
+  if (data?.can_review_proofs || viewingRefunds) views.push(['refunds', 'Devoluciones']);
+  const refundRows = useMemo(() => {
+    if (!viewingRefunds) return [];
+    return (data?.accounts || []).flatMap(account => (account.credits || []).flatMap(credit =>
+      (credit.refunds || []).filter(refund =>
+        refund.refunded_on.startsWith(month) && matchesCollectionSearch(refundQuery, {
+          name: account.customer_name, phone: account.customer_phone, label: credit.order_label,
+        })
+      ).map(refund => ({ ...refund, customer_name: account.customer_name, order_label: credit.order_label }))
+    )).sort((a, b) => b.refunded_on.localeCompare(a.refunded_on) || b.id.length - a.id.length || b.id.localeCompare(a.id));
+  }, [data, month, refundQuery, viewingRefunds]);
   const historyRows = useMemo(() => {
     if (!viewingHistory) return [];
     const search = historyQuery.trim().toLowerCase();
@@ -891,7 +909,17 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           <p>Total pedidos usa la fecha de creación. La cuenta corriente registra el cargo completo de cada entrega y distingue los pagos en efectivo, por transferencia y por otros medios.</p>
         </details>
 
-        {viewingHistory ? (
+        {viewingRefunds ? (
+          <div className="payment-accounts__filters" role="group" aria-label="Filtros de devoluciones">
+            <label className="payment-accounts__field payment-accounts__search">
+              <span>Buscar devoluciones</span>
+              <span className="payment-accounts__search-input">
+                <Search size={16} aria-hidden="true" />
+                <input type="search" value={refundQuery} onChange={e => setRefundQuery(e.target.value)} placeholder="Cliente, teléfono o pedido…" />
+              </span>
+            </label>
+          </div>
+        ) : viewingHistory ? (
           <div className="payment-accounts__filters" role="group" aria-label="Filtros del historial de pagos">
             <label className="payment-accounts__field payment-accounts__search">
               <span>Buscar en el historial</span>
@@ -961,10 +989,10 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center', marginBottom:14 }}>
         {views.map(([key,label]) =>
           <button key={key} aria-pressed={view === key} disabled={busy} onClick={() => {
-            if (key !== view && (key === 'routes' || byDelivery || key === 'payment-history' || viewingHistory)) setSelectedKeys(new Set());
+            if (key !== view && (key === 'routes' || byDelivery || ['payment-history', 'refunds'].includes(key) || viewingMovements)) setSelectedKeys(new Set());
             setView(key);
           }} style={{ ...inputStyle, cursor:'pointer', color:view === key ? colors.green : colors.textSecondary, borderColor:view === key ? colors.green : colors.border }}>{label}</button>)}
-        {!viewingHistory && <label style={{ color:colors.textSecondary }}>
+        {!viewingMovements && <label style={{ color:colors.textSecondary }}>
           Orden de pedidos{' '}
           <select value={orderSort} onChange={e => setOrderSort(e.target.value)} style={inputStyle}>
             <option value="newest">Más recientes</option>
@@ -972,11 +1000,11 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             <option value="pending">Pendientes de pago primero</option>
           </select>
         </label>}
-        {!viewingHistory && view !== 'accounts' && <>
+        {!viewingMovements && view !== 'accounts' && <>
           <label style={{ color:colors.textSecondary }}>{byDelivery ? 'Reparto desde' : 'Cargo desde'} <input aria-label={byDelivery ? 'Reparto desde' : 'Cargo desde'} type="date" value={from} max={to || undefined} onChange={e => setFrom(e.target.value)} style={inputStyle} /></label>
           <label style={{ color:colors.textSecondary }}>Hasta <input aria-label={byDelivery ? 'Reparto hasta' : 'Cargo hasta'} type="date" value={to} min={from || undefined} onChange={e => setTo(e.target.value)} style={inputStyle} /></label>
         </>}
-        {!viewingHistory && (query || statusFilter !== 'all' || methodFilter !== 'all' || clientTypeFilter !== 'all'
+        {!viewingMovements && (query || statusFilter !== 'all' || methodFilter !== 'all' || clientTypeFilter !== 'all'
           || onlyDebtors || (view !== 'accounts' && (from || to))) && (
           <button type="button" style={inputStyle} disabled={busy} onClick={() => {
             setQuery('');
@@ -991,7 +1019,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             setSelectedKeys(new Set());
           }}>Limpiar filtros</button>
         )}
-        {!viewingHistory && !loading && chargeableOrders.length > 0 && (
+        {!viewingMovements && !loading && chargeableOrders.length > 0 && (
           <button type="button" style={inputStyle} disabled={busy}
             onClick={() => selectChargeable(chargeableOrders)}>
             Seleccionar {chargeableOrders.length > MAX_REMINDER_ORDERS ? `primeros ${MAX_REMINDER_ORDERS} cobrables` : `${chargeableOrders.length} cobrables`}
@@ -1003,13 +1031,13 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           Los saldos corresponden al total de cada cuenta. El filtro de medio de pago se aplica al detalle de pedidos.
         </div>
       )}
-      {!viewingHistory && view !== 'accounts' && !loading && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
+      {!viewingMovements && view !== 'accounts' && !loading && <div className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
         {orders.length} pedidos · Pendiente al cierre: <strong style={{ color:colors.amber }}>{CLP(orders.reduce((sum,o) => sum + o.closing_due,0))}</strong>
         <div style={{ marginTop:5 }}>{byDelivery
           ? 'Incluye pedidos de meses anteriores. Las rutas se ordenan por fecha de reparto. Los indicadores superiores corresponden al mes completo.'
           : 'Incluye pedidos de meses anteriores. Fechas según el cargo. Los indicadores superiores corresponden al mes completo.'}</div>
       </div>}
-      {!viewingHistory && selectedOrders.length > 0 && <div className="payment-accounts__selection" style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
+      {!viewingMovements && selectedOrders.length > 0 && <div className="payment-accounts__selection" style={{ backgroundColor:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}>
         <strong>{selectedOrders.length} {selectedOrders.length === 1 ? 'pedido seleccionado' : 'pedidos seleccionados'} · {CLP(selectionTotal)}</strong>
         <button type="button" style={inputStyle} disabled={loading || busy} onClick={() => setSelectedKeys(new Set())}>Limpiar selección</button>
         <button type="button" style={{ ...inputStyle, color:colors.green, borderColor:colors.green }} disabled={loading || busy} onClick={() => batchDialogRef.current.showModal()}>
@@ -1021,7 +1049,7 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
         </button>
         {reminders.length > MAX_REMINDER_ORDERS && <small>Selecciona hasta {MAX_REMINDER_ORDERS} pedidos para enviar recordatorios.</small>}
       </div>}
-      {!viewingHistory && reminderResults && <div role="status" style={{ color:colors.textPrimary, marginBottom:12 }}>
+      {!viewingMovements && reminderResults && <div role="status" style={{ color:colors.textPrimary, marginBottom:12 }}>
         <strong>Recordatorios en cola: {reminderResults.queued}. Aceptados por WhatsApp: {reminderResults.sent}. Sin enviar: {reminderResults.failed}.</strong>
         {reminderResults.failures.length > 0 && <ul>{reminderResults.failures.map(({ label, reason }) =>
           <li key={label}>{label} · {reason}</li>
@@ -1029,7 +1057,12 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
       </div>}
       {paymentNotice && <div role="status" style={{ color:colors.success, marginBottom:12 }}>{paymentNotice}</div>}
       {error && <div role="alert" style={{ color:colors.dangerSoft, padding:'10px', border:`1px solid ${colors.dangerSoft}55`, borderRadius:'8px', whiteSpace:'pre-line' }}>{error}</div>}
-      {viewingHistory ? (
+      {viewingRefunds ? (
+        <section aria-label="Devoluciones">
+          {loading ? <p role="status">Cargando devoluciones…</p> :
+            <CreditRefundTable rows={refundRows} colors={colors} buttonStyle={inputStyle} />}
+        </section>
+      ) : viewingHistory ? (
         <section aria-label="Historial de pagos">
           <p className="payment-accounts__detail" style={{ color:colors.textSecondary, marginBottom:12 }}>
             Movimientos del mes, ordenados por fecha de registro. Las marcas anteriores aparecen si conservan fecha y usuario.
@@ -1116,10 +1149,36 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
             </summary>
             <div style={{ borderTop:`1px solid ${colors.border}` }}>
               {account.credits?.map(credit => (
-                <div className="payment-account__order" key={credit.id} style={{ borderBottom:`1px solid ${colors.border}` }}>
-                  <CircleDollarSign size={16} color={colors.success} />
-                  <span>Saldo a favor por transferencia del pedido {credit.order_label} · {fmtDate(credit.date)}</span>
-                  <strong style={{ color:colors.success }}>{CLP(credit.amount)}</strong>
+                <div key={credit.id} style={{ borderBottom:`1px solid ${colors.border}` }}>
+                  <div className="payment-account__order">
+                    <CircleDollarSign size={16} color={colors.success} />
+                    <div style={{ flex:'1 1 220px' }}>
+                      <strong>Saldo a favor · {credit.order_label}</strong>
+                      <div className="payment-accounts__detail">Original {CLP(credit.original_amount)} · {fmtDate(credit.date)}</div>
+                    </div>
+                    <strong style={{ color:colors.success }}>Disponible {CLP(credit.amount)}</strong>
+                    <button type="button" style={inputStyle} onClick={() => {
+                      setVoucherHistoryFilter('all');
+                      setVoucherHistoryOpen(false);
+                      void openVoucher({ id: credit.id, orderId: credit.order_id });
+                    }}>Ver comprobante original</button>
+                    {data.can_review_proofs && credit.amount > 0 && month === todayMonth() &&
+                      <button type="button" style={inputStyle} disabled={busy || loading}
+                        onClick={() => setRefundCredit({ ...credit, customerName: account.customer_name })}>
+                        Registrar devolución
+                      </button>}
+                  </div>
+                  {(credit.refunds || []).map(refund => (
+                    <div className="payment-account__order" key={refund.id}>
+                      <span style={{ flex:'1 1 220px' }}>
+                        Devolución al cliente · {fmtDate(refund.refunded_on + 'T12:00:00Z')} · {historyMethods[refund.method]} · {refund.responsible_name}
+                        <small style={{ display:'block', color:colors.textSecondary }}>{refund.reason}</small>
+                      </span>
+                      <strong>−{CLP(refund.amount)}</strong>
+                      {data.can_review_proofs && refund.has_receipt &&
+                        <CreditRefundReceipt id={refund.id} buttonStyle={inputStyle} />}
+                    </div>
+                  ))}
                 </div>
               ))}
               {account.orders.map(order => {
@@ -1148,6 +1207,17 @@ export default function PaymentAccountsPanel({ onOpenConversation, refreshKey } 
           </details>;
         })}
       </div>}
+
+      {refundCredit && <CreditRefundDialog credit={refundCredit} colors={colors} inputStyle={inputStyle} today={todayChile()}
+        onClose={() => setRefundCredit(null)}
+        onSaved={async result => {
+          setRefundCredit(null);
+          setPaymentNotice(`Devolución registrada. Saldo disponible ${CLP(result.remaining)}.`);
+          await load({ preserveList: true });
+        }}
+        onStale={async () => {
+          await load({ preserveList: true });
+        }} />}
 
       <dialog ref={cashVisitDialog} className="payment-accounts__confirm" aria-labelledby="cash-visit-title"
         style={{ background:colors.bgPanel, color:colors.textPrimary, borderColor:colors.border }}
