@@ -159,7 +159,7 @@ function activeCatalogOptions(request, products) {
   return pricing.flattenCatalog(products.filter(product => product && product.active !== false
     && product.available !== false && Number(product.stock ?? product.inventoryQuantity ?? 1) !== 0))
     .filter(item => {
-      const title = folded(item.title).replace(/\b(cafes|verdes|bandejas|cajas)\b/gu, word => word.slice(0, -1))
+      const title = folded(item.title).replace(/\b(cafes|verdes|negras|sevillanas|[sz]ajadas|bandejas|cajas)\b/gu, word => word.slice(0, -1))
         .replace(/\b(morad|blanc|mixt)[ao]s?\b/gu, '$1o');
       return item.available && request.category.test(title)
         && request.qualifiers.every(word => new RegExp('\\b' + word + '\\b', 'u').test(title));
@@ -188,6 +188,86 @@ function unavailableCheeseReply(message, products, priceOptions) {
     return quote.items[0]?.matched ? item.title + ': ' + pricing.fmt(quote.total) : item.title;
   });
   return unavailable + ' Tenemos estas aceitunas:\n' + options.map(option => '• ' + option).join('\n');
+}
+
+function draftCatalogReply(message, draft, products, priceOptions) {
+  const input = folded(message).trim();
+  // Las frases que confirman o cambian el pedido siguen por el flujo de compra.
+  if (/\b(?:confirm\w*|quiero|quisiera|agreg\w*|sum\w*|anad\w*|quit\w*|sac\w*|cambi\w*|cancel\w*|dejame|anotame|mandame|enviame|prefiero)\b/u.test(input)
+      || /^(?:si|dale|ok)\s*[,.;]/u.test(input)) return null;
+  const question = input.replace(/^(?:(?:disculp[ae]|hola|una consulta|consulta|de paso|tambien|y)[,:\s]+|¿\s*)+/u, '');
+  if (!/^(?:que |cual(?:es)? |tienen? |venden? |hay |ofrecen? |precio[s]? |valor |cuanto |cuestan? |el precio |las aceitunas |el queso )/u.test(question)) return null;
+  if (!/\b(?:tienen?|venden?|hay|disponibles?|ofrecen?|tipo|variedad|clase|precios?|valor|cuanto|cuestan?|valen?)\b/u.test(question)) return null;
+
+  const requests = [];
+  if (/\bquesos?\b/u.test(input)) {
+    const kind = input.match(/\bquesos?\s+de\s+(cabra|vaca)\b/u)?.[1];
+    requests.push([kind ? 'queso de ' + kind : 'queso', /\bquesos?\b/u, kind ? [kind] : []]);
+  }
+  if (/\baceitunas?\b/u.test(input)) {
+    const variety = input.match(/\baceitunas?\s+(verdes?|negras?|moradas?|sevillanas?|[sz]ajadas?)\b/u)?.[1];
+    requests.push([variety ? 'aceitunas ' + variety : 'aceitunas', /\baceitunas?\b/u, variety ? [variety.replace(/s$/u, '').replace(/morada$/u, 'morado')] : []]);
+  }
+  if (/\bmanjar\b/u.test(input)) requests.push(['manjar', /\bmanjar\b/u, []]);
+  if (!requests.length) return null;
+
+  const showPrice = /\b(?:cuanto|precio[s]?|valor|cuesta[n]?|vale[n]?)\b/u.test(input);
+  const availabilityQuestion = orderInputPolicy.checkoutCheeseQuestion(message);
+  const replies = availabilityQuestion && !showPrice
+    ? [checkout.cheeseAvailability(products, availabilityQuestion)]
+    : requests.map(([label, category, qualifiers]) => {
+      const options = activeCatalogOptions({ category, qualifiers }, products);
+      if (!options.length) return 'Por ahora no tenemos disponible: ' + label + '.';
+      const items = options.slice(0, 4).map(item => {
+        if (!showPrice) return item.title;
+        const quote = pricing.priceItems([{ product_name: item.title, product_id: item.product_id,
+          variant_id: item.variant_id, quantity: 1 }], products, priceOptions);
+        return quote.items[0]?.matched ? item.title + ': ' + pricing.fmt(quote.total) + ' por unidad' : item.title;
+      });
+      return 'Tenemos ' + items.join('; ') + '.';
+    });
+
+  const colorPrompt = draft._egg_color_pending && require('./egg-order-color').chooseColors({
+    products, previous: draft, draft: { ...draft }, message: '',
+  });
+  const nextStep = colorPrompt || (draft._reviewed_order ? checkout.QUESTION_REVIEW_SUFFIX
+    : 'Tengo guardado lo que llevamos de tu pedido.');
+  return [replies.join(' '), nextStep].join(draft._reviewed_order ? '\n\n' : ' ');
+}
+
+function reportsDeliveryDelay(message, order, history) {
+  const input = folded(message);
+  if (/\b(?:si (?:hay|hubo|tienen) (?:alg[uú]n )?problema|no hay problema|agreg\w*|sum\w*|anad\w*|reprogram\w*|no (?:me )?(?:llega|llego) (?:el |la )?(?:link|mensaje|correo|codigo|comprobante))\b/u.test(input)) return false;
+  if (/\b(?:todavia|aun|hasta ahora)\s+no\s+(?:(?:me|nos|lo|la|han|ha)\s+)*(?:lleg\w*|pas\w*|entreg\w*|tra\w*|recib\w*)\b|\bno\s+(?:me\s+)?(?:ha[n]?\s+)?(?:llegado|llego|entregado|traido)\s+(?:(?:el|mi)\s+)?(?:pedido|despacho|reparto)\b|\b(?:sigo|seguimos)\s+esperando\b|\b(?:atras\w*|retras\w*)\b.{0,30}\b(?:pedido|entrega|despacho|reparto|repartidor)\b|\b(?:pedido|entrega|despacho|reparto|repartidor)\b.{0,40}\b(?:atras\w*|retras\w*|no\s+(?:lleg\w*|pas\w*))\b|\b(?:ya\s+)?paso\s+la\s+hora\b/u.test(input)) return true;
+  if (!/\b(?:hubo|hay|paso|ocurrio)\s+(?:algun\s+|un\s+|algo\s+|alguna\s+)?(?:problema|inconveniente|algo)\b/u.test(input)) return false;
+  return Boolean(order && (['asignado_ruta', 'en_camino', 'no_entregado'].includes(order.status)
+    || history.slice(-6).some(turn => turn.direction === 'outbound'
+      && /\b(?:repartidor|preferencia para la entrega|en camino)\b/u.test(folded(turn.content)))));
+}
+
+function deliveryDelayReply(order, route, now) {
+  const label = crmOrderLabel(order.id);
+  const stop = route?.stop_statuses?.['bot_' + order.id];
+  const date = toISODate(order.delivery_date);
+  let status = 'El pedido ' + label + ' figura pendiente de despacho.';
+  if (stop === 'entregado' || order.status === 'entregado') {
+    status = 'El pedido ' + label + ' figura como entregado en Resel.';
+  } else if (order.status === 'paid') {
+    status = 'El pedido ' + label + ' figura pagado. La entrega aún está por verificar.';
+  } else if (['partial', 'cancelled', 'postponed', 'not_delivered'].includes(stop) || order.status === 'no_entregado') {
+    status = 'El pedido ' + label + ' registra un intento de entrega que no se completó.';
+  } else if (date && date > todayISOChile(now)) {
+    status = 'El pedido ' + label + ' tiene como fecha registrada el ' + formatDateEs(date) + '.';
+  } else if (route?.status === 'in_progress') {
+    status = 'El pedido ' + label + ' figura en una ruta iniciada y su entrega sigue pendiente.';
+  } else if (route?.status === 'sent') {
+    status = 'El pedido ' + label + ' está asignado a una ruta que aún figura sin iniciar.';
+  } else if (order.status === 'en_camino') {
+    status = 'El pedido ' + label + ' figura en camino. No encuentro una ruta activa para verificar su avance.';
+  } else if (order.status === 'asignado_ruta') {
+    status = 'El pedido ' + label + ' figura asignado a reparto. Su salida aún está por verificar.';
+  }
+  return status;
 }
 
 function asksStoreLocation(message) {
@@ -1099,7 +1179,7 @@ Este cliente ya tiene un pedido registrado en nuestro sistema:
 - Estado: **${statusLabel}**${itemsLine ? `\n- Productos: ${itemsLine}` : ''}${totalLine ? `\n- Total: ${totalLine}` : ''}${addrLine ? `\n- Dirección registrada: ${addrLine}` : ''}
 
 Reglas estrictas para responder sobre este pedido:
-1. Si el cliente pregunta "¿cuándo llega?", "¿cómo va mi pedido?", "¿ya lo mandaron?" o similar → responde que su pedido está ${statusLabel.replace(/\*\*/g, '').toLowerCase()} y que pronto recibirá más novedades.
+1. Si el cliente pregunta "¿cuándo llega?", "¿cómo va mi pedido?", "¿ya lo mandaron?" o similar → responde que su pedido está ${statusLabel.replace(/\*\*/g, '').toLowerCase()} sin suponer causas, una hora de llegada o que todo está en orden. Si reporta un atraso y el estado no permite aclararlo, solicita revisión a Repartos.
 2. NO vuelvas a pedir datos de entrega, dirección ni de pago — el pedido ya está registrado. No preguntes si pagará en efectivo o transferencia salvo que el cliente consulte explícitamente por el pago.
 3. NO ofrezcas iniciar un nuevo pedido para los mismos productos.
 4. El horario general de reparto NO confirma que este pedido salga hoy. Solo puedes afirmar que sale hoy si aparece en una ruta activa o tiene un estado explícito que lo confirme.
@@ -1248,6 +1328,35 @@ Reglas estrictas:
     };
   }
 
+  const currentOrderRequest = activeOrderRequest(userMessage);
+  if (!autoConfirmReview && !currentOrderRequest.edit && !currentOrderRequest.cancellation
+      && reportsDeliveryDelay(userMessage, activeOrder, history)
+      && postSaleResolution.detectPostSaleResolution(userMessage, {})?.kind !== 'third_party_delivery_status') {
+    const references = [...new Set([...userMessage.matchAll(/(?:\bDR[-\s]*|#)(\d+)\b/giu)].map(match => Number(match[1])))];
+    const matches = order => order && (!references.length || references.length === 1 && references[0] === Number(order.id));
+    let order = matches(activeOrder) ? activeOrder : null;
+    if (!order && typeof db.getRecentDeliveredOrder === 'function') {
+      const delivered = await db.getRecentDeliveredOrder(conversationId, 7).catch(() => null);
+      if (matches(delivered) && (!activeOrder || references.length)) order = delivered;
+    }
+    const status = order ? deliveryDelayReply(order, order === activeOrder ? activeDeliveryRoute : null, nowCl)
+      : 'Todavía no pude verificar el estado de ese despacho.';
+    const question = order || references.length ? '' : ' Si tienes el número de pedido, compártemelo por aquí.';
+    L.step('delivery_delay', order ? crmOrderLabel(order.id) : 'sin pedido verificable');
+    return {
+      response: 'Gracias por avisarnos. ' + status + ' Le pido al equipo de Repartos que revise lo ocurrido y te confirme por aquí.' + question,
+      agentType: 'orchestrator', newState: currentState, switchToHuman: true,
+      escalationReason: 'Cliente reporta atraso o falta de entrega' + (order ? ': ' + crmOrderLabel(order.id) : ''),
+    };
+  }
+
+  if (!autoConfirmReview && catalogLoaded && currentState === 'collecting_order' && orderDraft?.items?.length) {
+    const response = draftCatalogReply(userMessage, orderDraft, products, {
+      specialPrices: baseSpecialPrices, customerPricing: orderCtx.xlContext,
+    });
+    if (response) return { response, agentType: 'sales', newState: currentState };
+  }
+
   if (!autoConfirmReview && catalogLoaded) {
     const reply = unavailableCheeseReply(userMessage, products, {
       specialPrices, customerPricing: orderCtx.xlContext,
@@ -1276,7 +1385,7 @@ Reglas estrictas:
     }
   }
 
-  const activeRequest = activeOrder ? activeOrderRequest(userMessage) : null;
+  const activeRequest = activeOrder ? currentOrderRequest : null;
   const editingActiveOrder = activeOrder && String(orderDraft?.editing_order_id || '') === String(activeOrder.id);
   if (activeRequest && !autoConfirmReview) {
     const label = crmOrderLabel(activeOrder.id);
