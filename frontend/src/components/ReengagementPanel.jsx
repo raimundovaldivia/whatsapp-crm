@@ -4031,9 +4031,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                               sendingMethods={sendingMethods} onRefreshMethods={loadSendingMethods} methodsLoading={methodsLoading}
                               OfferFields={CampaignOfferFields} products={offerProducts} offersLoading={offerProductsLoading}
                               offersError={offerProductsError} onRetryProducts={loadOfferProducts}
-                              canEditOffers={campaign.pacing_settings?.purpose !== 'repurchase'} onClose={() => { setEditingCampaign(null); loadCampaigns(); }} onSaved={excluded => {
+                              canEditOffers={campaign.pacing_settings?.purpose !== 'repurchase'} onClose={() => { setEditingCampaign(null); loadCampaigns(); }} onSaved={(excluded, refreshed) => {
                                 setEditingCampaign(null);
-                                showToast(excluded ? `Cambios guardados. ${excluded} destinatarios omitidos. La campaña sigue detenida.`
+                                if (refreshed) setExcludeOrdersOnResume(true);
+                                showToast(refreshed ? `${refreshed.pending} pendientes actualizados y ${refreshed.recovered} recuperados. La campaña sigue detenida.` : excluded ? `Cambios guardados. ${excluded} destinatarios omitidos. La campaña sigue detenida.`
                                   : 'Cambios guardados. La campaña sigue detenida.');
                                 loadCampaigns();
                               }} />
