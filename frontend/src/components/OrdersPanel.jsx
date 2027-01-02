@@ -20,6 +20,7 @@ import PaymentAccountsPanel from './PaymentAccountsPanel.jsx';
 import OrderPaymentDialog from './OrderPaymentDialog.jsx';
 import OrderChatImage from './OrderChatImage.jsx';
 import OrderChatVoucher from './OrderChatVoucher.jsx';
+import MessageStatusIcon from './MessageStatusIcon.jsx';
 import ClientAddressFields, { addressDetails } from './ClientAddressFields.jsx';
 import { useTheme } from '../theme.js';
 import * as ui from '../ui.js';
@@ -167,7 +168,7 @@ function getShopifyFulfillmentStyle(status, colors) {
 }
 
 // ─── Componente principal ─────────────────────────────────────────
-export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false, chatMessages, onSendChatReply }) {
+export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConversation, onOrderPaid, onOrderUnpaid, paymentsMode = false, chatMessages, onLoadChatMessages, onSendChatReply }) {
   const [returnOrder,setReturnOrder]=useState(null);
   const { colors, isDark } = useTheme();
   const orderCardTheme = {
@@ -248,7 +249,9 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
     setDrawerSendError('');
     setDrawerLoading(true);
     try {
-      const data = await conversationsAPI.getMessages(convId, { preview: paymentsMode });
+      const data = await (onLoadChatMessages
+        ? onLoadChatMessages(convId)
+        : conversationsAPI.getMessages(convId, { preview: paymentsMode }));
       if (requestId !== drawerRequestRef.current) return;
       // getMessages devuelve { conversation, messages } — extraer solo el array
       const msgs = Array.isArray(data) ? data : (data?.messages || []);
@@ -258,7 +261,7 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
     } finally {
       if (requestId === drawerRequestRef.current) setDrawerLoading(false);
     }
-  }, [paymentsMode]);
+  }, [onLoadChatMessages, paymentsMode]);
 
   const openConvDrawer = useCallback((convId, name, phone, orderLabel, voucherRequest) => {
     if (!convId) return;
@@ -1755,10 +1758,11 @@ export default function OrdersPanel({ canRemoveRouteOrder = false, onSelectConve
                         <OrderChatVoucher messageId={msg.id} onUpdated={refreshDrawerAccounts} />
                       )}
                     </div>
-                    <div style={{ color: colors.textSecondary, fontSize: '10px', marginTop: '4px', textAlign: isOut ? 'right' : 'left' }}>
-                      {formatDateTime(msg.created_at)}
-                      {isOut && msg.status === 'failed' ? ' · No enviado'
-                        : isOut && msg.outbound_queue?.state === 'queued' ? ' · En cola' : ''}
+                    <div style={{ color: colors.textSecondary, fontSize: '10px', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px', justifyContent: isOut ? 'flex-end' : 'flex-start' }}>
+                      <span>{formatDateTime(msg.created_at)}</span>
+                      {isOut && (msg.outbound_queue?.state === 'queued' && (!msg.status || msg.status === 'pending')
+                        ? <span>· En cola</span>
+                        : <MessageStatusIcon status={msg.status} size={12} />)}
                     </div>
                   </div>
                 </div>

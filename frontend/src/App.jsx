@@ -76,6 +76,8 @@ export default function App() {
   const [messageLoad, setMessageLoad] = useState(null);
   const [loadingConvs, setLoadingConvs] = useState(true);
   const [inboxLoadFailed, setInboxLoadFailed] = useState(false);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const inboxRequest = useRef(null);
   const inboxLoaded = useRef(false);
   const conversationsRef = useRef(conversations);
@@ -437,6 +439,23 @@ export default function App() {
     }
   }, [isMobile]);
 
+  const loadCollectionChatMessages = useCallback(async conversationId => {
+    const beforeLoad = new Map((messagesRef.current[conversationId] || []).map(message => [message.id, message]));
+    const data = await conversationsAPI.getMessages(conversationId, { preview: true });
+    setMessages(previous => {
+      const byId = new Map((previous[conversationId] || []).map(message => [message.id, message]));
+      for (const message of data.messages) {
+        const cached = byId.get(message.id);
+        // Preserve any socket update received while the preview request was in flight.
+        byId.set(message.id, cached && cached !== beforeLoad.get(message.id)
+          ? { ...message, ...cached }
+          : { ...cached, ...message });
+      }
+      return { ...previous, [conversationId]: [...byId.values()] };
+    });
+    return data;
+  }, []);
+
   const handleSendMessage = useCallback(async (convId, text, replyToMessageId) => {
     const msg = await conversationsAPI.sendMessage(convId, text, replyToMessageId);
     seenMessageIds.current.add(msg.id);
@@ -792,6 +811,7 @@ export default function App() {
         <OrdersPanel
           paymentsMode
           chatMessages={messages}
+          onLoadChatMessages={loadCollectionChatMessages}
           onSendChatReply={handleSendMessage}
           onSelectConversation={(id) => { handleSelectConversation(id); setView('chats'); }}
           onOrderPaid={() => setPendingOrders(n => Math.max(0, n - 1))}
