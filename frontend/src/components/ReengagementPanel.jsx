@@ -2254,8 +2254,10 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
     try {
       const { data } = await api.post(`/reengagement/campaigns/${campaign.id}/resume`, {
         excludeOrdersThisWeek: excludeOrdersOnResume,
+        leaveUncertain: Number(campaign.queue_unknown_count) > 0,
       });
-      showToast(`Campaña reanudada: ${data.pending} pendientes. Los mensajes ya procesados no se repiten.${excludeOrdersOnResume ? ' Se excluirán los pedidos de esta semana.' : ''}`);
+      const held = data.heldForReview ? ` ${data.heldForReview} quedan por revisar.` : '';
+      showToast(data.alreadyRunning ? 'La campaña ya está en curso.' : `Campaña reanudada: ${data.pending} pendientes.${held}${excludeOrdersOnResume ? ' Se excluirán los pedidos de esta semana.' : ''}`);
       await loadCampaigns();
     } catch (error) { showToast(error.response?.data?.error || 'No se pudo reanudar la campaña', 'error'); }
     finally { setResumingCampaign(null); }
@@ -4004,7 +4006,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                 </div>}
                 {campaign.server_managed && <div style={{ padding: '8px 12px', fontSize: 12 }}>
                   {campaign.status === 'processing' ? 'Enviando desde el servidor · puedes cerrar el navegador' : campaign.status === 'completed' ? 'Envío finalizado' : 'Envío detenido'}
-                  {Number(campaign.queue_unknown_count) > 0 && <div style={{ color: colors.yellow }}>Hay mensajes pendientes de revisión. No los reenvíes sin confirmar su estado.</div>}
+                  {Number(campaign.queue_unknown_count) > 0 && <div style={{ color: colors.yellow }}>{campaign.queue_unknown_count} mensajes siguen por confirmar y quedarán fuera de la reanudación.</div>}
                   {campaign.status === 'processing' && <button style={{ marginLeft: 12 }} onClick={() => stopServerCampaign(campaign)}>Detener pendientes</button>}
                   {campaign.status === 'processing' && campaign.sending_provider === 'evolution'
                     && campaign.pacing_settings?.generationMode === 'instruction' && Number(campaign.queue_pending_count) > 0 && (
@@ -4042,7 +4044,7 @@ export function BroadcastPanel({ colors, testPhone, parentTemplates = [], freque
                         disabled={resumingCampaign !== null}
                         onChange={event => setExcludeOrdersOnResume(event.target.checked)} /> Excluir pedidos de esta semana (Chile)</label>
                       <button onClick={() => resumeServerCampaign(campaign)}
-                        disabled={editingCampaign !== null || resumingCampaign !== null || Number(campaign.queue_unknown_count) > 0 || Number(campaign.queue_processing_count) > 0}>
+                        disabled={editingCampaign !== null || resumingCampaign !== null || Number(campaign.queue_processing_count) > 0}>
                         {String(resumingCampaign) === String(campaign.id) ? 'Reanudando…' : `Reanudar ${campaign.queue_pending_count} pendientes`}
                       </button>
                       <span style={{ color: colors.textMuted }}>Conserva el avance. No reenvía aceptados, fallidos ni omitidos.</span>
