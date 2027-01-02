@@ -212,24 +212,27 @@ function draftCatalogReply(message, draft, products, priceOptions) {
   if (!requests.length) return null;
 
   const showPrice = /\b(?:cuanto|precio[s]?|valor|cuesta[n]?|vale[n]?)\b/u.test(input);
-  const replies = requests.map(([label, category, qualifiers]) => {
-    const options = activeCatalogOptions({ category, qualifiers }, products);
-    if (!options.length) return 'Por ahora no tenemos disponible: ' + label + '.';
-    const items = options.slice(0, 4).map(item => {
-      if (!showPrice) return item.title;
-      const quote = pricing.priceItems([{ product_name: item.title, product_id: item.product_id,
-        variant_id: item.variant_id, quantity: 1 }], products, priceOptions);
-      return quote.items[0]?.matched ? item.title + ': ' + pricing.fmt(quote.total) + ' por unidad' : item.title;
+  const availabilityQuestion = orderInputPolicy.checkoutCheeseQuestion(message);
+  const replies = availabilityQuestion && !showPrice
+    ? [checkout.cheeseAvailability(products, availabilityQuestion)]
+    : requests.map(([label, category, qualifiers]) => {
+      const options = activeCatalogOptions({ category, qualifiers }, products);
+      if (!options.length) return 'Por ahora no tenemos disponible: ' + label + '.';
+      const items = options.slice(0, 4).map(item => {
+        if (!showPrice) return item.title;
+        const quote = pricing.priceItems([{ product_name: item.title, product_id: item.product_id,
+          variant_id: item.variant_id, quantity: 1 }], products, priceOptions);
+        return quote.items[0]?.matched ? item.title + ': ' + pricing.fmt(quote.total) + ' por unidad' : item.title;
+      });
+      return 'Tenemos ' + items.join('; ') + '.';
     });
-    return 'Tenemos ' + items.join('; ') + '.';
-  });
 
   const colorPrompt = draft._egg_color_pending && require('./egg-order-color').chooseColors({
     products, previous: draft, draft: { ...draft }, message: '',
   });
   const nextStep = colorPrompt || (draft._reviewed_order ? checkout.QUESTION_REVIEW_SUFFIX
     : 'Tengo guardado lo que llevamos de tu pedido.');
-  return [...replies, nextStep].join(' ');
+  return [replies.join(' '), nextStep].join(draft._reviewed_order ? '\n\n' : ' ');
 }
 
 function reportsDeliveryDelay(message, order, history) {
