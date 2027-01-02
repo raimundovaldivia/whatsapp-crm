@@ -8,7 +8,16 @@ const error = (message, status = 400) => Object.assign(new Error(message), { sta
 async function resolveSender(orgId, provider, channelId) {
   if (provider === 'evolution') {
     if (!Number.isSafeInteger(Number(channelId)) || Number(channelId) < 1) throw error('Selecciona una conexión directa');
-    const { channel, state, warning } = await require('./evolution-connection').refreshChannel(orgId, Number(channelId), { force: true });
+    const { refreshChannel } = require('./evolution-connection');
+    const checkConnection = () => refreshChannel(orgId, Number(channelId), { force: true });
+    let connection = await checkConnection();
+    // A reconnect can briefly report 'connecting' before WhatsApp opens again.
+    // These checks run before any provider send, so retrying them cannot duplicate a message.
+    for (let retry = 0; retry < 2 && connection.state === 'connecting'; retry++) {
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      connection = await checkConnection();
+    }
+    const { channel, state, warning } = connection;
     if (state !== 'connected') throw Object.assign(error(DISCONNECTED_MESSAGE, 409), { code: DISCONNECTED_CODE });
     if (warning) throw error(warning, 503);
     return channel;
