@@ -2261,6 +2261,16 @@ router.post('/campaigns/:id/pending-messages/prepare', async (req, res) => {
   } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
 });
 
+router.post('/campaigns/:id/pending-messages/refresh-expired', async (req, res) => {
+  try {
+    await require('../services/commercial').assertModule(req.orgId, 'marketing');
+    const { updateExpiredCampaign } = require('../services/broadcast-pending-edit');
+    res.json(await updateExpiredCampaign({
+      pool: getPool(), orgId: req.orgId, campaignId: req.params.id, userId: req.userId, message: req.body?.message,
+    }));
+  } catch (error) { res.status(error.status || 500).json({ error: error.message }); }
+});
+
 router.post('/campaigns/:id/pending-messages/regenerate', async (req, res) => {
   try {
     await require('../services/commercial').assertModule(req.orgId, 'marketing');
