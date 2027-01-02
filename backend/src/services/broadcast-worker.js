@@ -71,9 +71,11 @@ function createWorker(sendOne, pool = db.getPool()) {
         await pool.query(`UPDATE broadcast_campaigns SET status = 'interrupted', completed_at = NOW()
           WHERE id = $1 AND status = 'processing'`, [job.campaign_id]);
       } else {
-        await pool.query(`UPDATE broadcast_campaigns SET status = 'completed', completed_at = NOW()
+        await pool.query(`UPDATE broadcast_campaigns SET status = CASE WHEN EXISTS (
+            SELECT 1 FROM broadcast_jobs WHERE campaign_id = $1 AND state = 'unknown'
+          ) THEN 'interrupted' ELSE 'completed' END, completed_at = NOW()
           WHERE id = $1 AND status = 'processing' AND NOT EXISTS (
-            SELECT 1 FROM broadcast_jobs WHERE campaign_id = $1 AND state <> 'done')`, [job.campaign_id]);
+            SELECT 1 FROM broadcast_jobs WHERE campaign_id = $1 AND state IN ('pending', 'processing'))`, [job.campaign_id]);
       }
     } finally { running = false; }
   }
