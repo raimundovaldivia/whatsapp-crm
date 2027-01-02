@@ -4403,7 +4403,8 @@ async function handleOrderCollection(orgId, conversationId, conversation, userMe
     }
     updatedDraft._reviewed_order = checkout.signature(updatedDraft, priced);
     await db.updatePipelineState(conversationId, 'collecting_order', updatedDraft);
-    const autoConfirm = !asksPrice && !changesEggColor && orderCtx.autoConfirmEnabled
+    const correctsReviewedColor = changesEggColor && Boolean(orderDraft._reviewed_order);
+    const autoConfirm = !asksPrice && !correctsReviewedColor && orderCtx.autoConfirmEnabled
       && checkout.canOfferAutoConfirmation(updatedDraft, userMessage, history, orderNow);
     const reviewText = checkout.reviewReply(updatedDraft, priced, autoConfirm);
     const reviewWithDispatch = yearEnd && updatedDraft.delivery_date === yearEnd.deliveryDate
